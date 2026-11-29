@@ -20,4 +20,13 @@ public class CreateProductFromLookupRequest
     public string? Shelf { get; set; }
     public string? Department { get; set; }
     public decimal? Price { get; set; }
+
+    /// <summary>Where the product is kept. Null for the household's default location.</summary>
+    public Guid? LocationId { get; set; }
+
+    /// <summary>The unit it is bought in. Null for the stock unit, or the household's default unit.</summary>
+    public Guid? QuantityUnitIdPurchase { get; set; }
+
+    /// <summary>The unit it is stocked in. Null for the purchase unit, or the household's default unit.</summary>
+    public Guid? QuantityUnitIdStock { get; set; }
 }

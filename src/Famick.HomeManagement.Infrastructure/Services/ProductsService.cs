@@ -921,11 +921,13 @@ public class ProductsService : IProductsService
             productGroupId = productGroup.Id;
         }
 
-        // Get tenant defaults for required FK fields
-        var defaultLocation = await _context.Locations.FirstOrDefaultAsync(cancellationToken)
-            ?? throw new DomainException("No locations configured. Please create at least one location first.");
-        var defaultUnit = await _context.QuantityUnits.FirstOrDefaultAsync(cancellationToken)
-            ?? throw new DomainException("No quantity units configured. Please create at least one quantity unit first.");
+        // The caller's location and units, else the household's defaults. A single unit given is used
+        // for both purchase and stock.
+        var locationId = request.LocationId ?? (await DefaultLocationAsync(null, cancellationToken)).Id;
+        var purchaseUnitId = request.QuantityUnitIdPurchase ?? request.QuantityUnitIdStock
+            ?? (await DefaultQuantityUnitAsync(DefaultQuantityUnitName, cancellationToken)).Id;
+        var stockUnitId = request.QuantityUnitIdStock ?? purchaseUnitId;
+        await ValidateForeignKeysAsync(locationId, purchaseUnitId, stockUnitId, null, null, cancellationToken);
 
         // Build description with brand
         var description = request.Description;
@@ -939,9 +941,9 @@ public class ProductsService : IProductsService
             Id = Guid.NewGuid(),
             Name = request.Name,
             Description = description,
-            LocationId = defaultLocation.Id,
-            QuantityUnitIdPurchase = defaultUnit.Id,
-            QuantityUnitIdStock = defaultUnit.Id,
+            LocationId = locationId,
+            QuantityUnitIdPurchase = purchaseUnitId,
+            QuantityUnitIdStock = stockUnitId,
             QuantityUnitFactorPurchaseToStock = 1.0m,
             IsActive = true,
             ProductGroupId = productGroupId,
@@ -1025,11 +1027,8 @@ public class ProductsService : IProductsService
                 ?? throw new InvalidOperationException("Failed to retrieve existing product");
         }
 
-        // Get tenant defaults for required FK fields
-        var defaultLocation = await _context.Locations.FirstOrDefaultAsync(cancellationToken)
-            ?? throw new DomainException("No locations configured. Please create at least one location first.");
-        var defaultUnit = await _context.QuantityUnits.FirstOrDefaultAsync(cancellationToken)
-            ?? throw new DomainException("No quantity units configured. Please create at least one quantity unit first.");
+        var defaultLocation = await DefaultLocationAsync(null, cancellationToken);
+        var defaultUnit = await DefaultQuantityUnitAsync(DefaultQuantityUnitName, cancellationToken);
 
         var product = new Product
         {
@@ -1069,6 +1068,37 @@ public class ProductsService : IProductsService
                     null, null, dto.FileName) ?? string.Empty;
             }
         }
+    }
+
+    /// <summary>The unit a new product is counted in unless something says otherwise.</summary>
+    private const string DefaultQuantityUnitName = "Piece";
+
+    /// <summary>
+    /// The location a new product is kept in when the caller names none: the active one called
+    /// <paramref name="name"/>, else the first active one in the household's order. The same each time.
+    /// </summary>
+    private async Task<Location> DefaultLocationAsync(string? name, CancellationToken cancellationToken)
+    {
+        var active = _context.Locations
+            .Where(l => l.IsActive)
+            .OrderBy(l => l.SortOrder).ThenBy(l => l.Name).ThenBy(l => l.Id);
+        return (name == null ? null : await active.FirstOrDefaultAsync(l => l.Name == name, cancellationToken))
+            ?? await active.FirstOrDefaultAsync(cancellationToken)
+            ?? throw new DomainException("No locations configured. Please create at least one location first.");
+    }
+
+    /// <summary>
+    /// The unit a new product is bought and stocked in when the caller names none: the active one called
+    /// <paramref name="name"/>, else the first active one by name. The same each time.
+    /// </summary>
+    private async Task<QuantityUnit> DefaultQuantityUnitAsync(string name, CancellationToken cancellationToken)
+    {
+        var active = _context.QuantityUnits
+            .Where(u => u.IsActive)
+            .OrderBy(u => u.Name).ThenBy(u => u.Id);
+        return await active.FirstOrDefaultAsync(u => u.Name == name, cancellationToken)
+            ?? await active.FirstOrDefaultAsync(cancellationToken)
+            ?? throw new DomainException("No quantity units configured. Please create at least one quantity unit first.");
     }
 
     private async Task ValidateForeignKeysAsync(
@@ -1156,18 +1186,8 @@ public class ProductsService : IProductsService
             .FirstOrDefaultAsync(mp => mp.Id == masterProductId, cancellationToken)
             ?? throw new KeyNotFoundException($"Master product {masterProductId} not found");
 
-        // Get default location and quantity unit
-        var defaultLocation = await _context.Locations
-            .Where(l => l.IsActive)
-            .FirstOrDefaultAsync(l => l.Name == (master.DefaultLocationHint ?? "Pantry"), cancellationToken)
-            ?? await _context.Locations.Where(l => l.IsActive).FirstOrDefaultAsync(cancellationToken)
-            ?? throw new InvalidOperationException("No locations configured");
-
-        var defaultUnit = await _context.QuantityUnits
-            .Where(u => u.IsActive)
-            .FirstOrDefaultAsync(u => u.Name == (master.DefaultQuantityUnitHint ?? "Piece"), cancellationToken)
-            ?? await _context.QuantityUnits.Where(u => u.IsActive).FirstOrDefaultAsync(cancellationToken)
-            ?? throw new InvalidOperationException("No quantity units configured");
+        var defaultLocation = await DefaultLocationAsync(master.DefaultLocationHint ?? "Pantry", cancellationToken);
+        var defaultUnit = await DefaultQuantityUnitAsync(master.DefaultQuantityUnitHint ?? DefaultQuantityUnitName, cancellationToken);
 
         // Find or create product group
         Guid? productGroupId = null;
