@@ -128,7 +128,7 @@ public class CatalogChildScanTests : IDisposable
         child.TracksBestBeforeDate.Should().BeTrue();
         child.DefaultBestBeforeDays.Should().Be(90);
         (await _context.ProductBarcodes.SingleAsync(b => b.Barcode == CansUpc)).ProductId.Should().Be(child.Id);
-        _runner.Verify(r => r.Start(_tenantId, child.Id, CansUpc, CansLabel, null), Times.Once);
+        _runner.Verify(r => r.Start(_tenantId, child.Id, CansUpc, CansLabel, null, true), Times.Once);
     }
 
     [Fact]
@@ -140,6 +140,18 @@ public class CatalogChildScanTests : IDisposable
 
         result!.Name.Should().Be($"{generic.Name} ({CaseUpc})");
         result.ParentProductId.Should().Be(generic.Id);
+        _runner.Verify(r => r.Start(_tenantId, result.Id, CaseUpc, result.Name, null, false), Times.Once);
+    }
+
+    [Fact]
+    public async Task A_label_that_is_not_the_catalogs_gives_way_to_the_lookups_name()
+    {
+        // As for a pending child scanned on a list, named after the generic product.
+        var generic = AddGeneric();
+
+        var child = await _catalog.CreateChildAsync(generic.Id, CaseUpc, $"{generic.Name} ({CaseUpc})");
+
+        _runner.Verify(r => r.Start(_tenantId, child.Id, CaseUpc, child.Name, null, false), Times.Once);
     }
 
     [Fact]
@@ -172,7 +184,7 @@ public class CatalogChildScanTests : IDisposable
         second!.Id.Should().Be(first!.Id);
         (await _context.Products.CountAsync(p => p.ParentProductId != null)).Should().Be(1);
         _runner.Verify(r => r.Start(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<string>(),
-            It.IsAny<ProductLookupLocation?>()), Times.Once);
+            It.IsAny<ProductLookupLocation?>(), It.IsAny<bool>()), Times.Once);
     }
 
     [Fact]
@@ -440,7 +452,7 @@ public class CatalogChildScanTests : IDisposable
         _stocked.Should().ContainSingle(s => s.ProductId == child.Id);
         (await _context.ProductBarcodes.SingleAsync(b => b.Barcode == CansUpc)).ProductId.Should().Be(child.Id);
         (await _context.ProductBarcodes.SingleAsync(b => b.Barcode == CaseUpc)).IsCatalogChild.Should().BeTrue();
-        _runner.Verify(r => r.Start(_tenantId, child.Id, CansUpc, CansLabel, null), Times.Once);
+        _runner.Verify(r => r.Start(_tenantId, child.Id, CansUpc, CansLabel, null, true), Times.Once);
     }
 
     [Fact]
@@ -463,23 +475,45 @@ public class CatalogChildScanTests : IDisposable
     [Fact]
     public async Task Lookup_details_replace_the_provisional_name()
     {
+        var generic = AddGeneric();
+        var child = await _catalog.CreateChildAsync(generic.Id, CaseUpc, label: null);
+        LookupReturns(new ProductLookupResult
+        {
+            Name = "Coca-Cola Original Taste Soda, 24 pack",
+            BrandName = "Coca-Cola",
+            Description = "24 x 12 fl oz cans",
+            Barcodes = [Parse(CaseUpc)]
+        });
+
+        await _catalog.EnrichAsync(child.Id, CaseUpc, child.Name);
+
+        var saved = await _context.Products.SingleAsync(p => p.Id == child.Id);
+        saved.Name.Should().Be("Coca-Cola Original Taste Soda, 24 pack");
+        saved.Brand.Should().Be("Coca-Cola");
+        saved.Description.Should().Be("24 x 12 fl oz cans");
+        _lookup.Verify(l => l.SearchAsync(CaseUpc, It.IsAny<int>(), ProductSearchMode.ExternalSourcesOnly,
+            null, It.IsAny<CancellationToken>()), Times.Once);
+        _lookup.Verify(l => l.ApplyLookupResultAsync(child.Id, It.IsAny<ProductLookupResult>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task A_child_named_by_the_catalog_keeps_its_name_and_takes_the_other_details()
+    {
         var child = await CreateChildAsync();
         LookupReturns(new ProductLookupResult
         {
-            Name = "Coca-Cola Original Taste Soda",
+            Name = "Coca cola can cokes LG",
             BrandName = "Coca-Cola",
             Description = "12 x 12 fl oz cans",
             Barcodes = [Parse(CansUpc)]
         });
 
-        await _catalog.EnrichAsync(child.Id, CansUpc, CansLabel);
+        await _catalog.EnrichAsync(child.Id, CansUpc, CansLabel, keepName: true);
 
         var saved = await _context.Products.SingleAsync(p => p.Id == child.Id);
-        saved.Name.Should().Be("Coca-Cola Original Taste Soda");
+        saved.Name.Should().Be(CansLabel);
         saved.Brand.Should().Be("Coca-Cola");
         saved.Description.Should().Be("12 x 12 fl oz cans");
-        _lookup.Verify(l => l.SearchAsync(CansUpc, It.IsAny<int>(), ProductSearchMode.ExternalSourcesOnly,
-            null, It.IsAny<CancellationToken>()), Times.Once);
         _lookup.Verify(l => l.ApplyLookupResultAsync(child.Id, It.IsAny<ProductLookupResult>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 

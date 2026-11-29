@@ -13,7 +13,8 @@ public interface ICatalogChildEnrichmentRunner
     /// Starts <see cref="ICatalogChildProductService.EnrichAsync"/> for the product, as the household
     /// that created it, and returns at once.
     /// </summary>
-    void Start(Guid tenantId, Guid productId, string barcode, string provisionalName, ProductLookupLocation? location);
+    void Start(Guid tenantId, Guid productId, string barcode, string provisionalName, ProductLookupLocation? location,
+        bool keepName);
 }
 
 /// <summary>
@@ -29,15 +30,17 @@ public sealed class CatalogChildEnrichmentRunner(
     /// <summary>The lookup's own limit and the saves after it.</summary>
     public static readonly TimeSpan RunLimit = CatalogChildProductService.LookupLimit + TimeSpan.FromSeconds(30);
 
-    public void Start(Guid tenantId, Guid productId, string barcode, string provisionalName, ProductLookupLocation? location)
+    public void Start(Guid tenantId, Guid productId, string barcode, string provisionalName, ProductLookupLocation? location,
+        bool keepName)
     {
         // Not on the request's execution context: its HttpContext, and the household read from it,
         // end with the response.
         using (ExecutionContext.SuppressFlow())
-            _ = Task.Run(() => RunAsync(tenantId, productId, barcode, provisionalName, location));
+            _ = Task.Run(() => RunAsync(tenantId, productId, barcode, provisionalName, location, keepName));
     }
 
-    private async Task RunAsync(Guid tenantId, Guid productId, string barcode, string provisionalName, ProductLookupLocation? location)
+    private async Task RunAsync(Guid tenantId, Guid productId, string barcode, string provisionalName,
+        ProductLookupLocation? location, bool keepName)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime.ApplicationStopping);
         stop.CancelAfter(RunLimit);
@@ -46,7 +49,7 @@ public sealed class CatalogChildEnrichmentRunner(
             await using var scope = scopeFactory.CreateAsyncScope();
             scope.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(tenantId);
             await scope.ServiceProvider.GetRequiredService<ICatalogChildProductService>()
-                .EnrichAsync(productId, barcode, provisionalName, location, stop.Token);
+                .EnrichAsync(productId, barcode, provisionalName, location, keepName, stop.Token);
         }
         catch (Exception ex)
         {
