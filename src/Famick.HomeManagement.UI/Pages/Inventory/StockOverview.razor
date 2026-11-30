@@ -54,7 +54,7 @@
 
 @* Search Row - full width *@
 <MudStack Row="true" Spacing="2" Class="mb-3" AlignItems="AlignItems.Center">
-    <MudTextField T="string" @bind-Value="_searchTerm" Placeholder="@L["common.search"]"
+    <MudTextField T="string" Value="_searchTerm" ValueChanged="OnSearchTyped" Placeholder="@L["common.search"]"
                   Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search"
                   Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true"
                   DebounceInterval="300" OnDebounceIntervalElapsed="OnSearchChanged"
@@ -571,6 +571,7 @@ else if (!_isLoading)
     {
         var version = ++_loadVersion;
         var scanned = _scannedProduct;
+        var reported = false;
         _isLoading = true;
         StateHasChanged();
 
@@ -606,6 +607,7 @@ else if (!_isLoading)
         catch (Exception ex)
         {
             Snackbar.Add($"Error loading data: {ex.Message}", Severity.Error);
+            reported = true;
         }
         finally
         {
@@ -613,7 +615,19 @@ else if (!_isLoading)
                 _isLoading = false;
         }
 
-        return version == _loadVersion ? LoadOutcome.Failed : LoadOutcome.Superseded;
+        if (version != _loadVersion)
+            return LoadOutcome.Superseded;
+
+        if (scanned != null)
+        {
+            // The rows still showing belong to an earlier search. The product stays selected, so the
+            // next refresh shows its stock without another lookup.
+            _items = [];
+            if (!reported)
+                Snackbar.Add(L["stock.loadFailed"], Severity.Error);
+        }
+
+        return LoadOutcome.Failed;
     }
 
     private string BuildQueryString(StockOverviewFilterRequest filter)
@@ -631,11 +645,20 @@ else if (!_isLoading)
         return parts.Count > 0 ? "?" + string.Join("&", parts) : "";
     }
 
-    private async Task OnSearchChanged(string? value)
+    /// <summary>
+    /// Each keystroke. Typing starts a new search at once, so a scan still under way changes nothing,
+    /// though the load waits for the debounce.
+    /// </summary>
+    private void OnSearchTyped(string? value)
     {
         _searchTerm = value;
         _scannedProduct = null;
         _searchVersion++;
+    }
+
+    private async Task OnSearchChanged(string? value)
+    {
+        _searchTerm = value;
         await LoadDataAsync();
     }
 
@@ -910,21 +933,13 @@ else if (!_isLoading)
             return;
         }
 
+        // Accepted: whichever load shows its stock, the box names it.
         var product = _scannedProduct = result.Data;
+        _searchTerm = product.Name;
         _currentStatus = null;
         var outcome = await LoadDataAsync();
-        if (search != _searchVersion || outcome == LoadOutcome.Superseded)
+        if (search != _searchVersion || outcome != LoadOutcome.Loaded)
             return;
-
-        if (outcome == LoadOutcome.Failed)
-        {
-            // The rows still showing belong to the previous search. The product stays selected, so the
-            // next refresh shows its stock without another lookup.
-            _items = [];
-            _searchTerm = product.Name;
-            Snackbar.Add(L["stock.loadFailed"], Severity.Error);
-            return;
-        }
 
         _searchTerm = _items.FirstOrDefault()?.ProductName ?? product.Name;
         if (_items.Count == 0)
