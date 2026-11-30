@@ -851,6 +851,8 @@
     "barcodeNotFound": "No product found with that barcode",
     "barcodeLookupFailed": "Couldn't look up that barcode. Try again.",
     "barcodeNotInStock": "{0} is not in stock",
+    "barcodeNotInFilters": "No stock of {0} matches the current filters",
+    "loadFailed": "Couldn't load stock. Try again.",
     "viewProduct": "View product",
     "spoil": "Mark as spoiled",
     "confirmSpoil": "Mark as Spoiled?",

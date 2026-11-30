@@ -214,6 +214,14 @@ else if (!_isLoading)
     /// </summary>
     private ProductDto? _scannedProduct;
 
+    /// <summary>Counts searches, typed or scanned, so a scan a newer search overtook changes nothing.</summary>
+    private int _searchVersion;
+
+    /// <summary>Counts loads, so only the newest one updates the list.</summary>
+    private int _loadVersion;
+
+    private enum LoadOutcome { Loaded, Failed, Superseded }
+
     private Guid? _selectedLocationId;
     private Guid? _selectedProductGroupId;
     private string? _currentStatus;
@@ -559,8 +567,10 @@ else if (!_isLoading)
         await LoadDataAsync();
     }
 
-    private async Task LoadDataAsync()
+    private async Task<LoadOutcome> LoadDataAsync()
     {
+        var version = ++_loadVersion;
+        var scanned = _scannedProduct;
         _isLoading = true;
         StateHasChanged();
 
@@ -579,14 +589,18 @@ else if (!_isLoading)
                 LocationId = _selectedLocationId,
                 ProductGroupId = _selectedProductGroupId,
                 Status = _currentStatus,
-                SearchTerm = _scannedProduct == null ? _searchTerm : null
+                SearchTerm = scanned == null ? _searchTerm : null
             };
 
             var queryString = BuildQueryString(filter);
             var itemsResult = await ApiClient.GetAsync<List<StockOverviewItemDto>>($"api/v1/stock/overview{queryString}");
+            if (version != _loadVersion)
+                return LoadOutcome.Superseded;
+
             if (itemsResult.IsSuccess && itemsResult.Data != null)
             {
-                _items = _scannedProduct == null ? itemsResult.Data : [.. ScannedProductRow(itemsResult.Data)];
+                _items = scanned == null ? itemsResult.Data : [.. ScannedProductRow(itemsResult.Data, scanned)];
+                return LoadOutcome.Loaded;
             }
         }
         catch (Exception ex)
@@ -595,8 +609,11 @@ else if (!_isLoading)
         }
         finally
         {
-            _isLoading = false;
+            if (version == _loadVersion)
+                _isLoading = false;
         }
+
+        return version == _loadVersion ? LoadOutcome.Failed : LoadOutcome.Superseded;
     }
 
     private string BuildQueryString(StockOverviewFilterRequest filter)
@@ -618,16 +635,17 @@ else if (!_isLoading)
     {
         _searchTerm = value;
         _scannedProduct = null;
+        _searchVersion++;
         await LoadDataAsync();
     }
 
     /// <summary>
     /// The scanned product's row: its parent's for a child product, whose stock is counted there.
     /// </summary>
-    private IEnumerable<StockOverviewItemDto> ScannedProductRow(List<StockOverviewItemDto> items)
+    private static IEnumerable<StockOverviewItemDto> ScannedProductRow(List<StockOverviewItemDto> items, ProductDto product)
     {
-        var row = items.FirstOrDefault(i => i.ProductId == (_scannedProduct!.ParentProductId ?? _scannedProduct.Id))
-            ?? items.FirstOrDefault(i => i.ProductId == _scannedProduct.Id);
+        var row = items.FirstOrDefault(i => i.ProductId == (product.ParentProductId ?? product.Id))
+            ?? items.FirstOrDefault(i => i.ProductId == product.Id);
         return row == null ? [] : [row];
     }
 
@@ -878,7 +896,13 @@ else if (!_isLoading)
     /// </summary>
     private async Task SearchByBarcodeAsync(string barcode)
     {
+        // Typing while the scan is under way starts a newer search, which the scan must not undo.
+        var search = ++_searchVersion;
+
         var result = await ApiClient.GetAsync<ProductDto>($"api/v1/products/by-barcode/{Uri.EscapeDataString(barcode)}");
+        if (search != _searchVersion)
+            return;
+
         if (!result.IsSuccess || result.Data == null)
         {
             Snackbar.Add(result.StatusCode == 404 ? L["stock.barcodeNotFound"] : L["stock.barcodeLookupFailed"],
@@ -886,14 +910,27 @@ else if (!_isLoading)
             return;
         }
 
-        _scannedProduct = result.Data;
+        var product = _scannedProduct = result.Data;
         _currentStatus = null;
-        await LoadDataAsync();
+        var outcome = await LoadDataAsync();
+        if (search != _searchVersion || outcome == LoadOutcome.Superseded)
+            return;
 
-        _searchTerm = _items.FirstOrDefault()?.ProductName ?? _scannedProduct.Name;
+        if (outcome == LoadOutcome.Failed)
+        {
+            // The rows still showing belong to the previous search. The product stays selected, so the
+            // next refresh shows its stock without another lookup.
+            _items = [];
+            _searchTerm = product.Name;
+            Snackbar.Add(L["stock.loadFailed"], Severity.Error);
+            return;
+        }
+
+        _searchTerm = _items.FirstOrDefault()?.ProductName ?? product.Name;
         if (_items.Count == 0)
         {
-            Snackbar.Add(L["stock.barcodeNotInStock", _scannedProduct.Name], Severity.Info);
+            var filtered = _selectedLocationId.HasValue || _selectedProductGroupId.HasValue;
+            Snackbar.Add(L[filtered ? "stock.barcodeNotInFilters" : "stock.barcodeNotInStock", product.Name], Severity.Info);
         }
     }
 
