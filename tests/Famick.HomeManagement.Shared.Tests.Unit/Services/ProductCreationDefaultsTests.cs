@@ -141,6 +141,22 @@ public class ProductCreationDefaultsTests : IDisposable
     }
 
     [Fact]
+    public async Task An_unknown_location_is_reported_even_when_the_household_has_no_unit_to_default_to()
+    {
+        foreach (var unit in _context.QuantityUnits)
+            unit.IsActive = false;
+        await _context.SaveChangesAsync();
+
+        var create = () => _products.CreateFromLookupAsync(new CreateProductFromLookupRequest
+        {
+            Name = "Crackers",
+            LocationId = Guid.NewGuid()
+        });
+
+        await create.Should().ThrowAsync<EntityNotFoundException>();
+    }
+
+    [Fact]
     public async Task A_rejected_request_does_not_leave_its_new_category_behind()
     {
         var create = () => _products.CreateFromLookupAsync(new CreateProductFromLookupRequest

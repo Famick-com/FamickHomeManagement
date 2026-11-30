@@ -902,12 +902,21 @@ public class ProductsService : IProductsService
 
         // The caller's location and units, else the household's defaults. A single unit given is used
         // for both purchase and stock. Checked before anything is saved, so a rejected request leaves
-        // nothing behind.
+        // nothing behind, and the caller's own first, so one the household doesn't have is reported as
+        // such whatever its defaults.
+        if (request.LocationId is { } namedLocation
+            && !await _context.Locations.AnyAsync(l => l.Id == namedLocation, cancellationToken))
+            throw new EntityNotFoundException(nameof(Location), namedLocation);
+        foreach (var namedUnit in new[] { request.QuantityUnitIdPurchase, request.QuantityUnitIdStock }.OfType<Guid>().Distinct())
+        {
+            if (!await _context.QuantityUnits.AnyAsync(u => u.Id == namedUnit, cancellationToken))
+                throw new EntityNotFoundException(nameof(QuantityUnit), namedUnit);
+        }
+
         var locationId = request.LocationId ?? (await DefaultLocationAsync(null, cancellationToken)).Id;
         var purchaseUnitId = request.QuantityUnitIdPurchase ?? request.QuantityUnitIdStock
             ?? (await DefaultQuantityUnitAsync(null, cancellationToken)).Id;
         var stockUnitId = request.QuantityUnitIdStock ?? purchaseUnitId;
-        await ValidateForeignKeysAsync(locationId, purchaseUnitId, stockUnitId, null, null, cancellationToken);
 
         // Look up or create ProductGroup by category name
         Guid? productGroupId = null;
