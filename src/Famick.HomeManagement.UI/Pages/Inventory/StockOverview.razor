@@ -1,5 +1,6 @@
 @page "/stock"
 @attribute [Authorize]
+@using Famick.HomeManagement.Core.DTOs.Products
 @using Famick.HomeManagement.Core.DTOs.Stock
 @using Famick.HomeManagement.Core.Interfaces
 @using Famick.HomeManagement.UI.Services
@@ -206,6 +207,13 @@ else if (!_isLoading)
     private bool _isLoading = true;
 
     private string? _searchTerm;
+
+    /// <summary>
+    /// The product a barcode scan found. While set, the list shows only the row that owns it, and the
+    /// search box shows its name rather than searching by it.
+    /// </summary>
+    private ProductDto? _scannedProduct;
+
     private Guid? _selectedLocationId;
     private Guid? _selectedProductGroupId;
     private string? _currentStatus;
@@ -571,14 +579,14 @@ else if (!_isLoading)
                 LocationId = _selectedLocationId,
                 ProductGroupId = _selectedProductGroupId,
                 Status = _currentStatus,
-                SearchTerm = _searchTerm
+                SearchTerm = _scannedProduct == null ? _searchTerm : null
             };
 
             var queryString = BuildQueryString(filter);
             var itemsResult = await ApiClient.GetAsync<List<StockOverviewItemDto>>($"api/v1/stock/overview{queryString}");
             if (itemsResult.IsSuccess && itemsResult.Data != null)
             {
-                _items = itemsResult.Data;
+                _items = _scannedProduct == null ? itemsResult.Data : [.. ScannedProductRow(itemsResult.Data)];
             }
         }
         catch (Exception ex)
@@ -609,7 +617,18 @@ else if (!_isLoading)
     private async Task OnSearchChanged(string? value)
     {
         _searchTerm = value;
+        _scannedProduct = null;
         await LoadDataAsync();
+    }
+
+    /// <summary>
+    /// The scanned product's row: its parent's for a child product, whose stock is counted there.
+    /// </summary>
+    private IEnumerable<StockOverviewItemDto> ScannedProductRow(List<StockOverviewItemDto> items)
+    {
+        var row = items.FirstOrDefault(i => i.ProductId == (_scannedProduct!.ParentProductId ?? _scannedProduct.Id))
+            ?? items.FirstOrDefault(i => i.ProductId == _scannedProduct.Id);
+        return row == null ? [] : [row];
     }
 
     private async Task OnLocationChanged(Core.DTOs.Locations.LocationDto? location)
@@ -843,18 +862,38 @@ else if (!_isLoading)
             var barcode = await BarcodeScanner.ScanBarcodeAsync();
             if (!string.IsNullOrEmpty(barcode))
             {
-                _searchTerm = barcode;
-                await LoadDataAsync();
-
-                if (_items.Count == 0)
-                {
-                    Snackbar.Add(L["stock.barcodeNotFound"], Severity.Warning);
-                }
+                await SearchByBarcodeAsync(barcode);
             }
         }
         catch (Exception ex)
         {
             Snackbar.Add($"Camera error: {ex.Message}", Severity.Warning);
+        }
+    }
+
+    /// <summary>
+    /// Shows the stock of the product with the barcode. Product names don't contain barcodes, so the
+    /// product is found by barcode first, as the app does, and the list narrowed to its row. A scan
+    /// means "show me this product", so it also clears the status filter.
+    /// </summary>
+    private async Task SearchByBarcodeAsync(string barcode)
+    {
+        var result = await ApiClient.GetAsync<ProductDto>($"api/v1/products/by-barcode/{Uri.EscapeDataString(barcode)}");
+        if (!result.IsSuccess || result.Data == null)
+        {
+            Snackbar.Add(result.StatusCode == 404 ? L["stock.barcodeNotFound"] : L["stock.barcodeLookupFailed"],
+                Severity.Warning);
+            return;
+        }
+
+        _scannedProduct = result.Data;
+        _currentStatus = null;
+        await LoadDataAsync();
+
+        _searchTerm = _items.FirstOrDefault()?.ProductName ?? _scannedProduct.Name;
+        if (_items.Count == 0)
+        {
+            Snackbar.Add(L["stock.barcodeNotInStock", _scannedProduct.Name], Severity.Info);
         }
     }
 
