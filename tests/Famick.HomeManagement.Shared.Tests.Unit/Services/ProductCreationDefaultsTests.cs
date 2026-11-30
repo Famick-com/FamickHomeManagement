@@ -141,6 +141,33 @@ public class ProductCreationDefaultsTests : IDisposable
     }
 
     [Fact]
+    public async Task A_rejected_request_does_not_leave_its_new_category_behind()
+    {
+        var create = () => _products.CreateFromLookupAsync(new CreateProductFromLookupRequest
+        {
+            Name = "Crackers",
+            Category = "Snacks",
+            LocationId = Guid.NewGuid()
+        });
+
+        await create.Should().ThrowAsync<EntityNotFoundException>();
+        (await _context.ProductGroups.AnyAsync()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_master_unit_hint_the_household_has_no_unit_for_falls_back_to_pieces()
+    {
+        var piece = Guid.NewGuid();
+        _context.QuantityUnits.Add(new QuantityUnit { Id = piece, TenantId = _tenantId, Name = "Piece", NamePlural = "Pieces" });
+        await _context.SaveChangesAsync();
+        var master = AddMaster("Paper towels", locationHint: "Pantry", unitHint: "Roll");
+
+        var created = await _products.EnsureProductFromMasterAsync(master.Id);
+
+        created.QuantityUnitIdStock.Should().Be(piece);
+    }
+
+    [Fact]
     public async Task A_master_product_takes_its_hinted_location_and_unit_else_the_same_defaults()
     {
         var hinted = AddMaster("Motor oil", locationHint: "Garage", unitHint: "Pack");

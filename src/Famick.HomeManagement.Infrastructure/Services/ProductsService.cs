@@ -900,6 +900,15 @@ public class ProductsService : IProductsService
             }
         }
 
+        // The caller's location and units, else the household's defaults. A single unit given is used
+        // for both purchase and stock. Checked before anything is saved, so a rejected request leaves
+        // nothing behind.
+        var locationId = request.LocationId ?? (await DefaultLocationAsync(null, cancellationToken)).Id;
+        var purchaseUnitId = request.QuantityUnitIdPurchase ?? request.QuantityUnitIdStock
+            ?? (await DefaultQuantityUnitAsync(null, cancellationToken)).Id;
+        var stockUnitId = request.QuantityUnitIdStock ?? purchaseUnitId;
+        await ValidateForeignKeysAsync(locationId, purchaseUnitId, stockUnitId, null, null, cancellationToken);
+
         // Look up or create ProductGroup by category name
         Guid? productGroupId = null;
         if (!string.IsNullOrWhiteSpace(request.Category))
@@ -920,14 +929,6 @@ public class ProductsService : IProductsService
 
             productGroupId = productGroup.Id;
         }
-
-        // The caller's location and units, else the household's defaults. A single unit given is used
-        // for both purchase and stock.
-        var locationId = request.LocationId ?? (await DefaultLocationAsync(null, cancellationToken)).Id;
-        var purchaseUnitId = request.QuantityUnitIdPurchase ?? request.QuantityUnitIdStock
-            ?? (await DefaultQuantityUnitAsync(DefaultQuantityUnitName, cancellationToken)).Id;
-        var stockUnitId = request.QuantityUnitIdStock ?? purchaseUnitId;
-        await ValidateForeignKeysAsync(locationId, purchaseUnitId, stockUnitId, null, null, cancellationToken);
 
         // Build description with brand
         var description = request.Description;
@@ -1028,7 +1029,7 @@ public class ProductsService : IProductsService
         }
 
         var defaultLocation = await DefaultLocationAsync(null, cancellationToken);
-        var defaultUnit = await DefaultQuantityUnitAsync(DefaultQuantityUnitName, cancellationToken);
+        var defaultUnit = await DefaultQuantityUnitAsync(null, cancellationToken);
 
         var product = new Product
         {
@@ -1089,14 +1090,16 @@ public class ProductsService : IProductsService
 
     /// <summary>
     /// The unit a new product is bought and stocked in when the caller names none: the active one called
-    /// <paramref name="name"/>, else the first active one by name. The same each time.
+    /// <paramref name="hint"/>, else the active "Piece" unit, else the first active one by name. The same
+    /// each time.
     /// </summary>
-    private async Task<QuantityUnit> DefaultQuantityUnitAsync(string name, CancellationToken cancellationToken)
+    private async Task<QuantityUnit> DefaultQuantityUnitAsync(string? hint, CancellationToken cancellationToken)
     {
         var active = _context.QuantityUnits
             .Where(u => u.IsActive)
             .OrderBy(u => u.Name).ThenBy(u => u.Id);
-        return await active.FirstOrDefaultAsync(u => u.Name == name, cancellationToken)
+        return (hint == null ? null : await active.FirstOrDefaultAsync(u => u.Name == hint, cancellationToken))
+            ?? await active.FirstOrDefaultAsync(u => u.Name == DefaultQuantityUnitName, cancellationToken)
             ?? await active.FirstOrDefaultAsync(cancellationToken)
             ?? throw new DomainException("No quantity units configured. Please create at least one quantity unit first.");
     }
@@ -1187,7 +1190,7 @@ public class ProductsService : IProductsService
             ?? throw new KeyNotFoundException($"Master product {masterProductId} not found");
 
         var defaultLocation = await DefaultLocationAsync(master.DefaultLocationHint ?? "Pantry", cancellationToken);
-        var defaultUnit = await DefaultQuantityUnitAsync(master.DefaultQuantityUnitHint ?? DefaultQuantityUnitName, cancellationToken);
+        var defaultUnit = await DefaultQuantityUnitAsync(master.DefaultQuantityUnitHint, cancellationToken);
 
         // Find or create product group
         Guid? productGroupId = null;
