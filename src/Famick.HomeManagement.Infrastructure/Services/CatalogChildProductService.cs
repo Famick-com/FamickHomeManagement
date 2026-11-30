@@ -51,7 +51,7 @@ public class CatalogChildProductService : ICatalogChildProductService
 
     public async Task<CatalogChildMatch?> FindAsync(string barcode, CancellationToken ct = default)
     {
-        var scan = ScannedBarcode.From(barcode);
+        var scan = CatalogScan(barcode);
         if (scan == null)
             return null;
 
@@ -99,7 +99,7 @@ public class CatalogChildProductService : ICatalogChildProductService
         ProductLookupLocation? location = null,
         CancellationToken ct = default)
     {
-        var scan = ScannedBarcode.From(barcode)
+        var scan = CatalogScan(barcode)
             ?? throw new DomainException($"'{barcode}' is not a product barcode");
 
         // A scan that got here first already created the child.
@@ -272,7 +272,7 @@ public class CatalogChildProductService : ICatalogChildProductService
         if (results.Count == 0)
             return null;
 
-        var scan = ScannedBarcode.From(barcode);
+        var scan = CatalogScan(barcode);
         return results.FirstOrDefault(r => scan != null && r.Barcodes.Any(b => scan.Matches(b.Data)))
             ?? results[0];
     }
@@ -301,7 +301,7 @@ public class CatalogChildProductService : ICatalogChildProductService
 
     public async Task<bool> IsHouseholdBarcodeAsync(string barcode, CancellationToken ct = default)
     {
-        var scan = ScannedBarcode.From(barcode);
+        var scan = CatalogScan(barcode);
         return scan == null
             ? await _context.ProductBarcodes.AnyAsync(pb => pb.Barcode == barcode.Trim(), ct)
             : (await MatchHouseholdBarcodesAsync(scan, ct)).Count > 0;
@@ -320,40 +320,27 @@ public class CatalogChildProductService : ICatalogChildProductService
     private sealed record HouseholdBarcode(Guid ProductId, string Barcode, bool IsCatalogChild, string? Note);
 
     /// <summary>
-    /// The household's barcode rows for the scan: the scan's own variants, then any row whose parsed
-    /// form is the same barcode (a 13-digit EAN stored for a 12-digit UPC, say), as products/by-barcode
-    /// matches them.
+    /// The household's barcode rows for the scan, as products/by-barcode matches them: the scan as read
+    /// or its parsed core, then any row that is the same barcode in another form.
     /// </summary>
-    private async Task<List<HouseholdBarcode>> MatchHouseholdBarcodesAsync(ScannedBarcode scan, CancellationToken ct)
-    {
-        var rows = await _context.ProductBarcodes
-            .Where(pb => scan.Variants.Contains(pb.Barcode))
-            .Select(pb => new HouseholdBarcode(pb.ProductId, pb.Barcode, pb.IsCatalogChild, pb.Note))
-            .ToListAsync(ct);
-        if (rows.Any(r => !r.IsCatalogChild) || !scan.IsParsed)
-            return rows;
-
-        // The substring predicate can't use the barcode index, so it only runs when no product of the
-        // household's own holds one of the scan's variants: on a miss, or when only a copied catalog
-        // child barcode matched, which another product may hold in an equivalent form.
-        var equivalent = await _context.ProductBarcodes
-            .Where(pb => pb.Barcode.Contains(scan.CoreData))
-            .Select(pb => new HouseholdBarcode(pb.ProductId, pb.Barcode, pb.IsCatalogChild, pb.Note))
-            .ToListAsync(ct);
-        return rows.Concat(equivalent.Where(r => scan.Matches(r.Barcode) && !rows.Contains(r))).ToList();
-    }
+    private async Task<List<HouseholdBarcode>> MatchHouseholdBarcodesAsync(ScannedBarcode scan, CancellationToken ct) =>
+        (await _context.MatchProductBarcodesAsync(scan, ct))
+            .Select(m => new HouseholdBarcode(m.ProductId, m.Barcode, m.IsCatalogChild, m.Note))
+            .ToList();
 
     private async Task<CatalogChildMatch?> MatchCatalogChildBarcodeAsync(ScannedBarcode scan, CancellationToken ct)
     {
         var childBarcodes = _context.MasterProductBarcodes.Where(b => b.IsChildCandidate);
+        var variants = scan.Variants.ToList();
         var rows = await childBarcodes
-            .Where(b => scan.Variants.Contains(b.Barcode))
+            .Where(b => variants.Contains(b.Barcode))
             .Select(b => new { b.Barcode, b.MasterProductId, MasterName = b.MasterProduct.Name, b.Note })
             .ToListAsync(ct);
-        if (rows.Count == 0 && scan.IsParsed)
+        if (rows.Count == 0 && scan.HasEquivalentForms)
         {
+            var coreData = scan.CoreData;
             rows = await childBarcodes
-                .Where(b => b.Barcode.Contains(scan.CoreData))
+                .Where(b => b.Barcode.Contains(coreData))
                 .Select(b => new { b.Barcode, b.MasterProductId, MasterName = b.MasterProduct.Name, b.Note })
                 .ToListAsync(ct);
         }
@@ -363,41 +350,16 @@ public class CatalogChildProductService : ICatalogChildProductService
     }
 
     /// <summary>
-    /// A scanned product barcode: what it was read as, the parsed core, and whether a stored barcode
-    /// is the same one. Weight- and price-embedded barcodes and produce PLUs never name a catalog
-    /// child, so they don't parse here.
+    /// The scan, for catalog purposes. Weight- and price-embedded barcodes and produce PLUs never name a
+    /// catalog child, so they give none.
     /// </summary>
-    private sealed class ScannedBarcode
+    private static ScannedBarcode? CatalogScan(string? barcode)
     {
-        private readonly Barcode? _parsed;
-
-        private ScannedBarcode(string raw, Barcode? parsed)
-        {
-            _parsed = parsed;
-            CoreData = parsed?.Data ?? raw;
-            Variants = parsed != null && parsed.Data != raw ? [raw, parsed.Data] : [raw];
-        }
-
-        public string CoreData { get; }
-
-        public bool IsParsed => _parsed != null;
-
-        public List<string> Variants { get; }
-
-        public static ScannedBarcode? From(string? barcode)
-        {
-            var raw = barcode?.Trim();
-            if (string.IsNullOrEmpty(raw)
-                || WeightBarcodeParser.IsType2Barcode(raw)
-                || WeightBarcodeParser.IsProducePlu(raw))
-                return null;
-
-            BarcodeParser.TryParse(raw, out var parsed);
-            return new ScannedBarcode(raw, parsed);
-        }
-
-        public bool Matches(string stored) =>
-            Variants.Contains(stored)
-            || (_parsed != null && BarcodeParser.TryParse(stored, out var other) && other!.Equals(_parsed));
+        var raw = barcode?.Trim();
+        return string.IsNullOrEmpty(raw)
+            || WeightBarcodeParser.IsType2Barcode(raw)
+            || WeightBarcodeParser.IsProducePlu(raw)
+            ? null
+            : ScannedBarcode.From(raw);
     }
 }

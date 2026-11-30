@@ -211,6 +211,64 @@ public class ShoppingListServiceScanBarcodeTests : IDisposable
     }
 
     [Fact]
+    public async Task ScanBarcodeAsync_FindsAn_item_stored_as_UPC_A_from_its_13_digit_EAN_scan()
+    {
+        // iOS reports a US UPC-A as its 13-digit EAN-13 form; products/by-barcode resolves it, and
+        // so must a list scan.
+        var product = CreateProduct("Oat Milk", "012345678905");
+        var item = AddToList(product);
+        await _context.SaveChangesAsync();
+
+        var result = await _service.ScanBarcodeAsync(_listId, "0012345678905");
+
+        result.Found.Should().BeTrue();
+        result.ItemId.Should().Be(item.Id);
+    }
+
+    [Fact]
+    public async Task ScanBarcodeAsync_ChecksOffAChildUnderItsParentOnTheList()
+    {
+        var parent = CreateProduct("Cola", "049000000000");
+        var other = CreateProduct("Chips", "028400000000");
+        var child = CreateProduct("Diet Coke 12 oz", "049000028911", parentProductId: parent.Id);
+        AddToList(other);
+        var parentItem = AddToList(parent);
+        await _context.SaveChangesAsync();
+
+        var result = await _service.ScanBarcodeAsync(_listId, "049000028911");
+
+        result.Found.Should().BeTrue();
+        result.ItemId.Should().Be(parentItem.Id);
+        result.IsChildProduct.Should().BeTrue();
+        result.ChildProductId.Should().Be(child.Id);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task ScanBarcodeAsync_AsksWhichChildOnlyWhenAChildIsSoldAtTheListsStore(bool atThisStore, bool expected)
+    {
+        var store = Guid.NewGuid();
+        (await _context.ShoppingLists.SingleAsync(l => l.Id == _listId)).ShoppingLocationId = store;
+        var parent = CreateProduct("Cola", "049000000000");
+        var child = CreateProduct("Diet Coke 12 oz", "049000028911", parentProductId: parent.Id);
+        _context.ProductStoreMetadata.Add(new ProductStoreMetadata
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantId,
+            ProductId = child.Id,
+            ShoppingLocationId = atThisStore ? store : Guid.NewGuid()
+        });
+        AddToList(parent);
+        await _context.SaveChangesAsync();
+
+        var result = await _service.ScanBarcodeAsync(_listId, "049000000000");
+
+        result.Found.Should().BeTrue();
+        result.NeedsChildSelection.Should().Be(expected);
+    }
+
+    [Fact]
     public async Task ScanBarcodeAsync_DoesNotResolveAgainstAnotherListsProducts()
     {
         // Product resolution is catalogue-wide by design — the shopper can scan anything in the

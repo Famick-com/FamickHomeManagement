@@ -515,92 +515,31 @@ public class ProductSearchService : IProductSearchService
     // ═══════════════════════════════════════════════════════════
 
     /// <summary>
-    /// 4-phase barcode matching: Type 2 item number → exact → variant (EAN-13/UPC-A) → normalized fallback.
+    /// The barcode row that names the scanned product, from the household's rows that are the scan
+    /// (<see cref="ProductBarcodeMatcher"/>): a Type 2 item number, a genuine Type 2 row first; then a
+    /// product of the household's own over a catalog child barcode copied onto a generic product, as
+    /// <see cref="CatalogChildProductService.FindAsync"/> decides; then the barcode as read over another
+    /// form of it.
     /// </summary>
     private async Task<ProductBarcode?> FindByBarcodeAsync(string barcode, CancellationToken ct)
     {
-        // Phase 0: Type 2 (weight/price-embedded) barcode detection
-        if (WeightBarcodeParser.IsType2Barcode(barcode))
-        {
-            // Extract the 5-digit item number from both supported digit positions
-            // (US standard 1-5, and alternate 2-6). These two positions are the full
-            // set ParseType2Barcode accepts, so no per-store position is needed here.
-            var parsed = WeightBarcodeParser.ParseType2Barcode(barcode);
-            var parsedAlt = WeightBarcodeParser.ParseType2Barcode(barcode, 2);
+        var scan = ScannedBarcode.From(barcode);
+        if (scan == null)
+            return null;
 
-            var candidateItemNumbers = new[] { parsed?.ItemNumber, parsedAlt?.ItemNumber }
-                .Where(n => !string.IsNullOrEmpty(n))
-                .Distinct()
-                .ToList();
+        var winner = (await _context.MatchProductBarcodesAsync(scan, ct))
+            .OrderBy(m => m.Kind == ProductBarcodeMatchKind.Type2ItemNumber ? 0 : 1)
+            .ThenByDescending(m => m.Kind == ProductBarcodeMatchKind.Type2ItemNumber && m.IsType2Row)
+            .ThenBy(m => m.IsCatalogChild)
+            .ThenBy(m => m.Kind)
+            .ThenBy(m => m.Barcode == scan.Raw ? 0 : 1)
+            .FirstOrDefault();
 
-            if (candidateItemNumbers.Count > 0)
-            {
-                // Match the stored item-number barcode. Prefer a genuine Type-2 row
-                // (Type2Prefix set) on collision, but do NOT require it — the list-scan
-                // path (ShoppingListService.ScanBarcodeAsync) matches item numbers without
-                // that requirement, and a by-weight product whose barcode row lacks a
-                // Type2Prefix must still resolve here rather than reporting "not found".
-                var match = await ProductBarcodesWithIncludes()
-                    .Where(pb => candidateItemNumbers.Contains(pb.Barcode))
-                    .OrderByDescending(pb => pb.Type2Prefix != null)
-                    .FirstOrDefaultAsync(ct);
-                if (match != null)
-                    return match;
-            }
-        }
-
-        // Phase 1: Exact match (fast path)
-        var productBarcode = await ProductBarcodesWithIncludes()
-            .FirstOrDefaultAsync(pb => pb.Barcode == barcode, ct);
-
-        // Phase 2: Normalized match via BarcodeParser (handles EAN-13 <-> UPC-A and Kroger padding).
-        // Also when the exact match is a catalog child barcode copied onto a generic product: a product
-        // of the household's own holding another form of the barcode owns it, so that every form a scan
-        // can take resolves to that product, as CatalogChildProductService.FindAsync decides.
-        var copiedOnly = productBarcode?.IsCatalogChild == true;
-        if ((productBarcode == null || copiedOnly) && BarcodeParser.TryParse(barcode, out var parsedInput))
-        {
-            // The parsed barcode normalizes format (e.g., 13-digit EAN → UPC-A for US products).
-            // Search candidates that contain the core data, then compare parsed forms.
-            //
-            // Deliberately narrow: the substring predicate cannot use the
-            // (TenantId, Barcode) index, so it reads every barcode row for the tenant.
-            // Projecting to just the two columns the comparison needs keeps that read
-            // cheap — pulling the full Product include graph for each candidate, only to
-            // discard all but one, is what made this lookup expensive. The single winner
-            // is hydrated below.
-            var coreData = parsedInput!.Data;
-            if (!string.IsNullOrEmpty(coreData) && coreData != "0")
-            {
-                var candidates = await _context.ProductBarcodes
-                    .Where(pb => pb.Barcode.Contains(coreData))
-                    .Select(pb => new BarcodeCandidate(pb.Id, pb.Barcode, pb.IsCatalogChild))
-                    .ToListAsync(ct);
-
-                var matchId = candidates
-                    .Where(c =>
-                        (!copiedOnly || !c.IsCatalogChild) &&
-                        BarcodeParser.TryParse(c.Barcode, out var parsedCandidate) &&
-                        parsedCandidate!.Equals(parsedInput))
-                    .OrderBy(c => c.IsCatalogChild)
-                    .Select(c => (Guid?)c.Id)
-                    .FirstOrDefault();
-
-                if (matchId is not null)
-                {
-                    productBarcode = await ProductBarcodesWithIncludes()
-                        .FirstOrDefaultAsync(pb => pb.Id == matchId.Value, ct);
-                }
-            }
-        }
-
-        return productBarcode;
+        // Only the winner is read with the product's include graph.
+        return winner == null
+            ? null
+            : await ProductBarcodesWithIncludes().FirstOrDefaultAsync(pb => pb.Id == winner.Id, ct);
     }
-
-    /// <summary>
-    /// The only columns the normalized-match comparison needs from a candidate row.
-    /// </summary>
-    private sealed record BarcodeCandidate(Guid Id, string Barcode, bool IsCatalogChild);
 
     // ═══════════════════════════════════════════════════════════
     // Shared building blocks — include sets

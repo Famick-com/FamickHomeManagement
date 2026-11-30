@@ -36,8 +36,8 @@ public record BarcodeMatch<TItem>(
 /// the device. This type holds that logic so it can be used on both the online and offline
 /// paths and unit-tested without a page or a MAUI host.
 ///
-/// It deliberately mirrors the server's <c>ScanBarcodeAsync</c> matching rules: raw barcode
-/// first, then Type 2 item numbers at both digit positions stores are known to use.
+/// Whether an item's barcode is the scan is decided by <see cref="ScannedBarcode"/>, as on the
+/// server: the barcode in any form first, then a Type 2 barcode's item number.
 /// </remarks>
 public static class ShoppingListBarcodeMatcher
 {
@@ -57,77 +57,49 @@ public static class ShoppingListBarcodeMatcher
         ArgumentNullException.ThrowIfNull(items);
         ArgumentNullException.ThrowIfNull(barcodesOf);
 
-        if (string.IsNullOrWhiteSpace(barcode))
+        var scan = ScannedBarcode.From(barcode);
+        if (scan == null)
             return null;
 
         var candidates = items as IReadOnlyCollection<TItem> ?? items.ToList();
 
-        // Parse Type 2 up front: the embedded price/weight has to travel with the match even
-        // when the item was found by its raw barcode, otherwise a weighed item records as a
-        // single unit and the shopper's price is silently dropped.
-        var type2 = WeightBarcodeParser.IsType2Barcode(barcode)
-            ? WeightBarcodeParser.ParseType2Barcode(barcode)
-            : null;
-
-        var embeddedPrice = type2?.EmbeddingType == Type2EmbeddingType.Price ? type2.EmbeddedValue : (decimal?)null;
-        var embeddedWeight = type2?.EmbeddingType == Type2EmbeddingType.Weight ? type2.EmbeddedValue : (decimal?)null;
-
-        var direct = FindByBarcode(barcode, candidates, barcodesOf);
-        if (direct is not null)
-            return new BarcodeMatch<TItem>(direct.Value.Item, BarcodeMatchKind.Direct, embeddedPrice, embeddedWeight);
-
-        if (type2 is null)
-            return null;
+        // The embedded price/weight travels with the match even when the item was found by its raw
+        // barcode, otherwise a weighed item records as a single unit and the shopper's price is
+        // silently dropped.
+        if (TryFind(candidates, barcodesOf, scan.Matches, out var direct))
+            return new BarcodeMatch<TItem>(direct, BarcodeMatchKind.Direct, scan.EmbeddedPrice, scan.EmbeddedWeight);
 
         // A Type 2 barcode's trailing digits encode the weight or price, so the raw string is
-        // unique per package and can never match a stored barcode. Fall back to the item
-        // number, trying both digit positions — US standard is 1-5, some stores use 2-6.
-        foreach (var itemNumber in Type2ItemNumbers(barcode, type2))
+        // unique per package and rarely matches a stored barcode. Fall back to the item number,
+        // standard digit position first.
+        foreach (var itemNumber in scan.Type2ItemNumbers)
         {
-            var byItemNumber = FindByBarcode(itemNumber, candidates, barcodesOf);
-            if (byItemNumber is not null)
+            if (TryFind(candidates, barcodesOf, stored => stored == itemNumber, out var byItemNumber))
             {
                 return new BarcodeMatch<TItem>(
-                    byItemNumber.Value.Item, BarcodeMatchKind.Type2ItemNumber, embeddedPrice, embeddedWeight);
+                    byItemNumber, BarcodeMatchKind.Type2ItemNumber, scan.EmbeddedPrice, scan.EmbeddedWeight);
             }
         }
 
         return null;
     }
 
-    /// <summary>
-    /// The distinct Type 2 item numbers worth trying for a barcode, in preference order.
-    /// </summary>
-    private static IEnumerable<string> Type2ItemNumbers(string barcode, Type2BarcodeInfo parsed)
-    {
-        yield return parsed.ItemNumber;
-
-        var alternate = WeightBarcodeParser.ParseType2Barcode(barcode, 2);
-        if (alternate is not null && alternate.ItemNumber != parsed.ItemNumber)
-            yield return alternate.ItemNumber;
-    }
-
-    private static (TItem Item, string Barcode)? FindByBarcode<TItem>(
-        string barcode,
+    private static bool TryFind<TItem>(
         IEnumerable<TItem> items,
-        Func<TItem, IEnumerable<string>> barcodesOf)
+        Func<TItem, IEnumerable<string>> barcodesOf,
+        Func<string, bool> isTheScan,
+        out TItem match)
     {
         foreach (var item in items)
         {
-            var barcodes = barcodesOf(item);
-            if (barcodes is null)
-                continue;
-
-            foreach (var candidate in barcodes)
+            if (barcodesOf(item)?.Any(b => !string.IsNullOrWhiteSpace(b) && isTheScan(b)) == true)
             {
-                if (!string.IsNullOrWhiteSpace(candidate)
-                    && candidate.Equals(barcode, StringComparison.OrdinalIgnoreCase))
-                {
-                    return (item, candidate);
-                }
+                match = item;
+                return true;
             }
         }
 
-        return null;
+        match = default!;
+        return false;
     }
 }

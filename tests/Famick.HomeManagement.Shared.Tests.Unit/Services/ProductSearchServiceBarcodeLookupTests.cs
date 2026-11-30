@@ -15,7 +15,8 @@ using Moq;
 namespace Famick.HomeManagement.Shared.Tests.Unit.Services;
 
 /// <summary>
-/// Pins the resolution semantics of <c>GetByBarcodeAsync</c>'s four-phase matcher.
+/// Pins the resolution semantics of <c>GetByBarcodeAsync</c>: which of the rows
+/// <c>ProductBarcodeMatcher</c> finds for a scan names the product.
 /// </summary>
 /// <remarks>
 /// These exist because the lookup was reworked for performance (FHM-57): the normalized
@@ -82,6 +83,38 @@ public class ProductSearchServiceBarcodeLookupTests
 
         dto.Should().NotBeNull();
         dto!.Id.Should().Be(real.Id, "the substring neighbour does not parse equal to the scanned code");
+    }
+
+    [Fact]
+    public async Task Prefers_a_genuine_type2_row_when_the_item_numbers_point_at_two_products()
+    {
+        // 281234001500 reads as item 81234 (digits 1-5) or 12340 (digits 2-6).
+        var context = CreateContext();
+        SeedProduct(context, "Plain 81234", "81234");
+        var weighed = SeedProduct(context, "Deli turkey", "12340");
+        await context.SaveChangesAsync();
+        (await context.ProductBarcodes.SingleAsync(b => b.Barcode == "12340")).Type2Prefix = "2";
+        await context.SaveChangesAsync();
+
+        var dto = await CreateService(context).GetByBarcodeAsync("281234001500");
+
+        dto!.Id.Should().Be(weighed.Id);
+    }
+
+    [Fact]
+    public async Task Prefers_the_households_own_barcode_over_a_copied_catalog_child_barcode()
+    {
+        // The copied row is the scan as read; the household's own product holds the 13-digit form.
+        var context = CreateContext();
+        SeedProduct(context, "Cola Soda", "012345678905");
+        var own = SeedProduct(context, "Coca-Cola, 12 fl oz can", "0012345678905");
+        await context.SaveChangesAsync();
+        (await context.ProductBarcodes.SingleAsync(b => b.Barcode == "012345678905")).IsCatalogChild = true;
+        await context.SaveChangesAsync();
+
+        var dto = await CreateService(context).GetByBarcodeAsync("012345678905");
+
+        dto!.Id.Should().Be(own.Id);
     }
 
     [Fact]

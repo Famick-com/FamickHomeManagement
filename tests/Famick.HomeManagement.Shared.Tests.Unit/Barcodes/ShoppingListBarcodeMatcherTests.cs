@@ -26,6 +26,24 @@ public class ShoppingListBarcodeMatcherTests
     }
 
     [Fact]
+    public void Match_FindsItemStoredInAnotherFormOfTheBarcode()
+    {
+        var oatMilk = new Item("Oat Milk", "012345678905");
+
+        Match("0012345678905", oatMilk)!.Item.Should().Be(oatMilk);
+        Match("012345678905", new Item("Oat Milk", "0012345678905")).Should().NotBeNull();
+    }
+
+    [Fact]
+    public void Match_WorksForValueTypeItems()
+    {
+        var items = new[] { (Name: "Milk", Barcodes: new[] { "761720051108" }) };
+
+        ShoppingListBarcodeMatcher.Match("761720051108", items, i => i.Barcodes)!.Item.Name.Should().Be("Milk");
+        ShoppingListBarcodeMatcher.Match("012345678905", items, i => i.Barcodes).Should().BeNull();
+    }
+
+    [Fact]
     public void Match_FindsItemByAnySecondaryBarcode()
     {
         // A product can carry several barcodes (different pack sizes, a store-brand reprint).

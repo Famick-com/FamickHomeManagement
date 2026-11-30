@@ -1695,40 +1695,16 @@ public partial class ShoppingListService : IShoppingListService
     {
         _logger.LogInformation("Scanning barcode {Barcode} against shopping list {ListId}", barcode, listId);
 
-        // Type 2 (weight/price-embedded) barcode parsing
-        Type2BarcodeInfo? type2Parsed = null;
-        if (WeightBarcodeParser.IsType2Barcode(barcode))
-        {
-            type2Parsed = WeightBarcodeParser.ParseType2Barcode(barcode);
-        }
+        // The same rules as products/by-barcode: the barcode in any form, then a Type 2 item number.
+        var scan = ScannedBarcode.From(barcode);
+        if (scan == null)
+            return new BarcodeScanResultDto { Found = false };
 
-        // Build barcode matching set: raw barcode + parsed core data
-        var barcodesToMatch = new List<string> { barcode };
-        if (BarcodeParser.TryParse(barcode, out var parsedBarcode) &&
-            !barcodesToMatch.Contains(parsedBarcode!.Data))
-        {
-            barcodesToMatch.Add(parsedBarcode.Data);
-        }
-
-        // Add Type 2 item numbers to matching set
-        if (type2Parsed != null)
-        {
-            if (!barcodesToMatch.Contains(type2Parsed.ItemNumber))
-                barcodesToMatch.Add(type2Parsed.ItemNumber);
-
-            // Also try alternate digit position (2-6)
-            var type2Alt = WeightBarcodeParser.ParseType2Barcode(barcode, 2);
-            if (type2Alt != null && type2Alt.ItemNumber != type2Parsed.ItemNumber
-                && !barcodesToMatch.Contains(type2Alt.ItemNumber))
-                barcodesToMatch.Add(type2Alt.ItemNumber);
-        }
-
-        // Find all products that match any barcode variant
-        var matchingProductIds = await _context.ProductBarcodes
-            .Where(pb => barcodesToMatch.Contains(pb.Barcode))
-            .Select(pb => pb.ProductId)
+        var type2Parsed = scan.Type2;
+        var matchingProductIds = (await _context.MatchProductBarcodesAsync(scan, cancellationToken))
+            .Select(m => m.ProductId)
             .Distinct()
-            .ToListAsync(cancellationToken);
+            .ToList();
 
         if (matchingProductIds.Count == 0)
         {
@@ -1745,9 +1721,21 @@ public partial class ShoppingListService : IShoppingListService
 
         if (directItem != null)
         {
-            var needsChildSelection = directItem.Product?.ChildProducts.Count > 0
-                && directItem.Product.ChildProducts.Any(cp =>
-                    _context.ProductStoreMetadata.Any(psm => psm.ProductId == cp.Id));
+            // The parent's own barcode is ambiguous when any of its children is sold at the list's store,
+            // as the list's HasChildrenAtStore says.
+            var needsChildSelection = false;
+            if (directItem.Product?.ChildProducts.Count > 0)
+            {
+                var childIds = directItem.Product.ChildProducts.Select(cp => cp.Id).ToList();
+                var storeId = await _context.ShoppingLists
+                    .Where(l => l.Id == listId)
+                    .Select(l => l.ShoppingLocationId)
+                    .FirstOrDefaultAsync(cancellationToken);
+                needsChildSelection = storeId != Guid.Empty
+                    && await _context.ProductStoreMetadata.AnyAsync(
+                        psm => childIds.Contains(psm.ProductId) && psm.ShoppingLocationId == storeId,
+                        cancellationToken);
+            }
 
             // A matched product marked SaleType.Weight, an embedded-weight Type-2 barcode,
             // or a bare produce PLU all indicate a by-weight item.
@@ -1762,8 +1750,8 @@ public partial class ShoppingListService : IShoppingListService
                 IsChildProduct = false,
                 NeedsChildSelection = needsChildSelection,
                 IsSoldByWeight = isSoldByWeight,
-                EmbeddedPrice = type2Parsed?.EmbeddingType == Type2EmbeddingType.Price ? type2Parsed.EmbeddedValue : null,
-                EmbeddedWeight = type2Parsed?.EmbeddingType == Type2EmbeddingType.Weight ? type2Parsed.EmbeddedValue : null
+                EmbeddedPrice = scan.EmbeddedPrice,
+                EmbeddedWeight = scan.EmbeddedWeight
             };
         }
 
@@ -1773,11 +1761,18 @@ public partial class ShoppingListService : IShoppingListService
             .Select(p => new { ChildId = p.Id, ChildName = p.Name, ChildSaleType = p.SaleType, ParentId = p.ParentProductId!.Value })
             .ToListAsync(cancellationToken);
 
+        // The parents' items, in one query.
+        var parentIds = matchingChildProducts.Select(c => c.ParentId).Distinct().ToList();
+        var parentItems = parentIds.Count == 0
+            ? []
+            : await _context.ShoppingListItems
+                .Where(sli => sli.ShoppingListId == listId && sli.ProductId != null
+                    && parentIds.Contains(sli.ProductId.Value))
+                .ToListAsync(cancellationToken);
+
         foreach (var child in matchingChildProducts)
         {
-            var parentItem = await _context.ShoppingListItems
-                .Where(sli => sli.ShoppingListId == listId && sli.ProductId == child.ParentId)
-                .FirstOrDefaultAsync(cancellationToken);
+            var parentItem = parentItems.FirstOrDefault(sli => sli.ProductId == child.ParentId);
 
             if (parentItem != null)
             {
@@ -1798,8 +1793,8 @@ public partial class ShoppingListService : IShoppingListService
                     IsSoldByWeight = child.ChildSaleType == ProductSaleType.Weight
                         || type2Parsed?.EmbeddingType == Type2EmbeddingType.Weight
                         || WeightBarcodeParser.IsProducePlu(barcode),
-                    EmbeddedPrice = type2Parsed?.EmbeddingType == Type2EmbeddingType.Price ? type2Parsed.EmbeddedValue : null,
-                    EmbeddedWeight = type2Parsed?.EmbeddingType == Type2EmbeddingType.Weight ? type2Parsed.EmbeddedValue : null
+                    EmbeddedPrice = scan.EmbeddedPrice,
+                    EmbeddedWeight = scan.EmbeddedWeight
                 };
             }
         }
