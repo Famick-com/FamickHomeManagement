@@ -47,8 +47,8 @@ public interface ICatalogChildProductService
     /// </summary>
     /// <param name="parentProductId">The household's copy of the generic product.</param>
     /// <param name="barcode">The scanned barcode.</param>
-    /// <param name="label">The catalog's label for the specific product, used as its name until the
-    /// lookup finds a better one.</param>
+    /// <param name="label">The name to give the product. The catalog's own label for the barcode is kept
+    /// once the lookup fills in the details; any other gives way to the lookup's name.</param>
     /// <param name="childProductId">The id to give the new product, or null for a new one.</param>
     /// <param name="location">The store to ask a store plugin about, if any.</param>
     Task<Product> CreateChildAsync(
@@ -65,10 +65,12 @@ public interface ICatalogChildProductService
     /// from <paramref name="provisionalName"/>, or when no plugin finds the barcode; never throws for a
     /// plugin's failure.
     /// </summary>
+    /// <param name="keepName">The provisional name is the catalog's, so only the other details are filled in.</param>
     Task EnrichAsync(
         Guid productId,
         string barcode,
         string provisionalName,
         ProductLookupLocation? location = null,
+        bool keepName = false,
         CancellationToken ct = default);
 }

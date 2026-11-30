@@ -115,6 +115,11 @@ public class CatalogChildProductService : ICatalogChildProductService
             ? WithBarcode(parent.Name, barcode)
             : await UniqueNameAsync(label.Trim(), null, barcode, ct);
 
+        // The catalog's label for the barcode is curated, so the lookup fills in the rest but keeps it.
+        // Any other label (a pending child's made-up name, say) gives way to the lookup's name.
+        var catalogLabel = (await MatchCatalogChildBarcodeAsync(scan, ct))?.Label?.Trim();
+        var keepName = !string.IsNullOrEmpty(catalogLabel) && label?.Trim() == catalogLabel;
+
         // The child is stocked and bought like its parent until someone says otherwise.
         var child = new Product
         {
@@ -190,7 +195,7 @@ public class CatalogChildProductService : ICatalogChildProductService
             child.Id, child.Name, parent.Id, barcode);
 
         if (_tenantProvider.TenantId is { } tenantId)
-            _enrichmentRunner.Start(tenantId, child.Id, barcode, child.Name, location);
+            _enrichmentRunner.Start(tenantId, child.Id, barcode, child.Name, location, keepName);
 
         return child;
     }
@@ -200,6 +205,7 @@ public class CatalogChildProductService : ICatalogChildProductService
         string barcode,
         string provisionalName,
         ProductLookupLocation? location = null,
+        bool keepName = false,
         CancellationToken ct = default)
     {
         List<ProductLookupResult> results;
@@ -228,7 +234,9 @@ public class CatalogChildProductService : ICatalogChildProductService
 
         // The name is settled first, so as little as possible happens between checking that the product
         // still has its provisional name and saving over it.
-        var name = string.IsNullOrWhiteSpace(best.Name) ? null : await UniqueNameAsync(best.Name.Trim(), productId, barcode, ct);
+        var name = keepName || string.IsNullOrWhiteSpace(best.Name)
+            ? null
+            : await UniqueNameAsync(best.Name.Trim(), productId, barcode, ct);
 
         var product = await _context.Products.FirstOrDefaultAsync(p => p.Id == productId, ct);
         if (product == null || product.Name != provisionalName)
