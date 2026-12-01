@@ -26,8 +26,14 @@
         if (AuthenticationState is null || ReferenceEquals(AuthenticationState, _seen))
             return;
 
-        _seen = AuthenticationState;
-        var user = (await AuthenticationState).User;
+        var state = _seen = AuthenticationState;
+        var user = (await state).User;
+
+        // A newer state arrived while this one was pending, for instance a sign-in while a
+        // session refresh was still running. Its answer is the current one; this one is stale.
+        if (!ReferenceEquals(state, AuthenticationState))
+            return;
+
         var id = user.Identity?.IsAuthenticated == true ? user.FindFirst("sub")?.Value : null;
 
         // A refreshed token for the same user is not a change.
