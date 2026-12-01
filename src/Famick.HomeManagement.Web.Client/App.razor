@@ -1,4 +1,5 @@
 <CascadingAuthenticationState>
+    <SignedInUserAnnouncer />
     <Router AppAssembly="@typeof(App).Assembly" AdditionalAssemblies="new[] { typeof(Famick.HomeManagement.UI._Imports).Assembly }"
             OnNavigateAsync="@(_ => { ServerRouteFallback.NoteNavigation(); return Task.CompletedTask; })">
         <Found Context="routeData">

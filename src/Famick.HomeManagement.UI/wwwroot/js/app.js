@@ -110,6 +110,13 @@ window.downloadBase64File = function (dataUrl, filename) {
     document.body.removeChild(a);
 };
 
+// Who is signed in, for scripts on the page outside Blazor. SignedInUserAnnouncer calls this
+// whenever the user changes: user is { id, email, name }, or null once nobody is signed in.
+window.famickAnnounceSignedInUser = function (user) {
+    window.famickSignedInUser = user;
+    window.dispatchEvent(new CustomEvent('famick:signed-in-user', { detail: user }));
+};
+
 // The error bar in index.html. Wired up here because the page policy blocks inline handlers.
 document.getElementById('blazor-error-reload')?.addEventListener('click', function (e) {
     e.preventDefault();
