@@ -1,0 +1,56 @@
+@inject IJSRuntime JS
+
+@*
+    Tells scripts on the page, outside Blazor, who is signed in.
+
+    Each time the signed-in user changes, including the first answer after a page load, this
+    raises a "famick:signed-in-user" event on window. Its detail is { id, email, name }, or null
+    once nobody is signed in. The latest value also stays on window.famickSignedInUser, for a
+    script that starts listening after the first event.
+
+    Reads the cascading state rather than asking the provider: on a page load the provider
+    answers by exchanging the session cookie, and a second exchange alongside the router's
+    would race it.
+*@
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState>? AuthenticationState { get; set; }
+
+    private Task<AuthenticationState>? _seen;
+    private bool _announced;
+    private string? _announcedId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (AuthenticationState is null || ReferenceEquals(AuthenticationState, _seen))
+            return;
+
+        _seen = AuthenticationState;
+        var user = (await AuthenticationState).User;
+        var id = user.Identity?.IsAuthenticated == true ? user.FindFirst("sub")?.Value : null;
+
+        // A refreshed token for the same user is not a change.
+        if (_announced && id == _announcedId)
+            return;
+
+        _announced = true;
+        _announcedId = id;
+
+        try
+        {
+            await JS.InvokeVoidAsync("famickAnnounceSignedInUser", id is null
+                ? null
+                : new
+                {
+                    id,
+                    email = user.FindFirst("email")?.Value,
+                    name = user.FindFirst("name")?.Value,
+                });
+        }
+        catch (JSException)
+        {
+            // Nothing in the app depends on the announcement.
+        }
+    }
+}
