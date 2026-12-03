@@ -432,7 +432,26 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
         // through as a sibling in the same family, provided the family is still live. A token
         // revoked any other way (logout, a poisoned family) has no ReplacedByTokenId and gets no
         // grace, and a replay after the window still poisons the family below.
-        var concurrentRotation = refreshToken.IsRevoked
+        //
+        // A client whose refresh answer never arrived (the connection dropped on the way back)
+        // still holds the token it sent, and sends it again on its next refresh, which can be
+        // minutes later. If it sends the same retry key as the rotation did, and the replacement
+        // that rotation made has never been used, it is that client retrying: the unused
+        // replacement is retired and new tokens are issued in its place. Without the key, or once
+        // the replacement has been used, it is a replay as before.
+        var retryKeyHash = string.IsNullOrEmpty(request.RetryKey) ? null : HashToken(request.RetryKey);
+        var retriedRotation = refreshToken.IsRevoked
+            && refreshToken.ReplacedByTokenId != null
+            && retryKeyHash != null
+            && refreshToken.RotatedWithKeyHash == retryKeyHash
+            && await _context.RefreshTokens
+                .IgnoreQueryFilters()
+                .AnyAsync(rt => rt.Id == refreshToken.ReplacedByTokenId
+                    && !rt.IsRevoked
+                    && rt.ExpiresAt > DateTime.UtcNow, cancellationToken);
+
+        var concurrentRotation = !retriedRotation
+            && refreshToken.IsRevoked
             && refreshToken.ReplacedByTokenId != null
             && refreshToken.RevokedAt >= DateTime.UtcNow - RotationGracePeriod
             && await _context.RefreshTokens
@@ -442,7 +461,13 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
                     && !rt.IsRevoked
                     && rt.ExpiresAt > DateTime.UtcNow, cancellationToken);
 
-        if (concurrentRotation)
+        if (retriedRotation)
+        {
+            _logger.LogInformation(
+                "Refresh token for user {UserId}, family {FamilyId} presented again with its retry key; replacing its unused successor.",
+                refreshToken.UserId, refreshToken.FamilyId);
+        }
+        else if (concurrentRotation)
         {
             _logger.LogInformation(
                 "Refresh token for user {UserId}, family {FamilyId} presented again within the rotation grace period; issuing a sibling.",
@@ -559,11 +584,23 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
 
         // Revoke old refresh token. A concurrent rotation's parent is already revoked, and it keeps
         // the RevokedAt that started its grace period, so the window cannot be stretched.
-        if (!concurrentRotation)
+        if (retriedRotation)
+        {
+            // The client never received the replacement, so it is retired. The parent now points
+            // at the new token and keeps its key, so another lost answer can be retried the same way.
+            var unused = await _context.RefreshTokens
+                .IgnoreQueryFilters()
+                .SingleAsync(rt => rt.Id == refreshToken.ReplacedByTokenId, cancellationToken);
+            unused.IsRevoked = true;
+            unused.RevokedAt = DateTime.UtcNow;
+            refreshToken.ReplacedByTokenId = newRefreshToken.Id;
+        }
+        else if (!concurrentRotation)
         {
             refreshToken.IsRevoked = true;
             refreshToken.RevokedAt = DateTime.UtcNow;
             refreshToken.ReplacedByTokenId = newRefreshToken.Id;
+            refreshToken.RotatedWithKeyHash = retryKeyHash;
         }
 
         await _context.SaveChangesAsync(cancellationToken);

@@ -128,9 +128,79 @@ public class AuthenticationServiceFamilyPoisonTests : IClassFixture<PostgresCont
             new LoginRequest { Email = harness.Email, Password = harness.PlaintextPassword },
             "127.0.0.1", "test", default);
 
-    private static Task<RefreshTokenResponse> RefreshAsync(TestHarness harness, string token) =>
+    private static Task<RefreshTokenResponse> RefreshAsync(TestHarness harness, string token, string? retryKey = null) =>
         harness.ServiceFactory().RefreshTokenAsync(
-            new RefreshTokenRequest { RefreshToken = token }, "127.0.0.1", "test", default);
+            new RefreshTokenRequest { RefreshToken = token, RetryKey = retryKey }, "127.0.0.1", "test", default);
+
+    [Fact]
+    public async Task A_refresh_whose_answer_was_lost_can_be_retried_with_its_key_after_the_grace_period()
+    {
+        // The client never received `lost`, so it still holds the login's token and its key.
+        var harness = await SeedAsync();
+        var login = await LoginAsync(harness);
+        var lost = await RefreshAsync(harness, login.RefreshToken, "key-1");
+        await AgePastRotationGraceAsync(harness.UserId);
+
+        var retried = await RefreshAsync(harness, login.RefreshToken, "key-1");
+
+        (await harness.MinIatFactory().GetMinIatAsync(harness.UserId)).Should().Be(0L, "nothing was poisoned");
+        (await RefreshAsync(harness, retried.RefreshToken, "key-2")).AccessToken.Should().NotBeNullOrEmpty();
+
+        var lostHash = HashOf(lost.RefreshToken);
+        await using var db = _fixture.CreateDbContext();
+        var lostToken = await db.RefreshTokens.IgnoreQueryFilters()
+            .SingleAsync(rt => rt.TokenHash == lostHash);
+        lostToken.IsRevoked.Should().BeTrue("the replacement the client never received is retired");
+    }
+
+    [Fact]
+    public async Task A_lost_answer_can_be_retried_more_than_once()
+    {
+        var harness = await SeedAsync();
+        var login = await LoginAsync(harness);
+        await RefreshAsync(harness, login.RefreshToken, "key-1");
+        await AgePastRotationGraceAsync(harness.UserId);
+
+        await RefreshAsync(harness, login.RefreshToken, "key-1");
+        var third = await RefreshAsync(harness, login.RefreshToken, "key-1");
+
+        (await RefreshAsync(harness, third.RefreshToken, "key-2")).AccessToken.Should().NotBeNullOrEmpty();
+        (await harness.MinIatFactory().GetMinIatAsync(harness.UserId)).Should().Be(0L);
+    }
+
+    [Theory]
+    [InlineData("another-key")]
+    [InlineData(null)]
+    public async Task A_rotated_token_without_its_retry_key_is_a_replay(string? presentedKey)
+    {
+        var harness = await SeedAsync();
+        var login = await LoginAsync(harness);
+        await RefreshAsync(harness, login.RefreshToken, "key-1");
+        await AgePastRotationGraceAsync(harness.UserId);
+
+        await FluentActions.Awaiting(() => RefreshAsync(harness, login.RefreshToken, presentedKey))
+            .Should().ThrowAsync<InvalidCredentialsException>();
+        (await harness.MinIatFactory().GetMinIatAsync(harness.UserId)).Should().BeGreaterThan(0L);
+    }
+
+    [Fact]
+    public async Task A_rotated_token_is_a_replay_once_its_replacement_has_been_used()
+    {
+        // The client did receive the replacement, and used it, so the old token coming back with
+        // its key is not a lost answer.
+        var harness = await SeedAsync();
+        var login = await LoginAsync(harness);
+        var received = await RefreshAsync(harness, login.RefreshToken, "key-1");
+        await RefreshAsync(harness, received.RefreshToken, "key-2");
+        await AgePastRotationGraceAsync(harness.UserId);
+
+        await FluentActions.Awaiting(() => RefreshAsync(harness, login.RefreshToken, "key-1"))
+            .Should().ThrowAsync<InvalidCredentialsException>();
+        (await harness.MinIatFactory().GetMinIatAsync(harness.UserId)).Should().BeGreaterThan(0L);
+    }
+
+    private static string HashOf(string token) =>
+        Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token)));
 
     [Fact]
     public async Task A_token_presented_again_within_the_grace_period_gets_a_sibling_and_the_family_lives()

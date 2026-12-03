@@ -27,6 +27,9 @@ public class RefreshTokenConfiguration : IEntityTypeConfiguration<RefreshToken>
         builder.Property(rt => rt.ExpiresAt)
             .IsRequired();
 
+        builder.Property(rt => rt.RotatedWithKeyHash)
+            .HasMaxLength(100);
+
         builder.Property(rt => rt.DeviceInfo)
             .HasMaxLength(500);
 
