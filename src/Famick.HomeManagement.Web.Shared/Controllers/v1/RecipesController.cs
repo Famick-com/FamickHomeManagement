@@ -548,7 +548,7 @@ public class RecipesController : ApiControllerBase
     [ProducesResponseType(500)]
     public async Task<IActionResult> UploadImage(
         Guid id,
-        [FromForm] IFormFile file,
+        IFormFile file,
         CancellationToken cancellationToken)
     {
         if (file == null || file.Length == 0)
@@ -677,7 +677,7 @@ public class RecipesController : ApiControllerBase
     public async Task<IActionResult> UploadStepImage(
         Guid id,
         Guid stepId,
-        [FromForm] IFormFile file,
+        IFormFile file,
         CancellationToken cancellationToken)
     {
         if (file == null || file.Length == 0)
