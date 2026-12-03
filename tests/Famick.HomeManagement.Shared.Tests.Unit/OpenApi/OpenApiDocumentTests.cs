@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Famick.HomeManagement.Web.Shared.Controllers.v1;
 using Famick.HomeManagement.Web.Shared.OpenApi;
 using FluentAssertions;
@@ -51,6 +52,19 @@ public class OpenApiDocumentTests
             .Should().Be("Products_GetLowStock");
     }
 
+    [Fact]
+    public void Operations_require_the_bearer_scheme_as_written()
+    {
+        // A scheme reference without its document still reads as Bearer in memory, but is written
+        // out as {}, which says no authentication is needed. So check the JSON.
+        var json = new StringWriter();
+        Document.Value.SerializeAsV3(new OpenApiJsonWriter(json));
+
+        using var written = JsonDocument.Parse(json.ToString());
+        var requirement = written.RootElement.GetProperty("security").EnumerateArray().Should().ContainSingle().Subject;
+        requirement.EnumerateObject().Select(scheme => scheme.Name).Should().Equal("Bearer");
+    }
+
     private static OpenApiDocument Generate()
     {
         var builder = WebApplication.CreateBuilder();
@@ -61,6 +75,11 @@ public class OpenApiDocumentTests
             options.SwaggerDoc("v1", new OpenApiInfo { Title = "Famick Home Management API", Version = "v1" });
             options.CustomSchemaIds(OpenApiIds.DisambiguateSchemaIds(options.SchemaGeneratorOptions.SchemaIdSelector));
             options.CustomOperationIds(OpenApiIds.OperationId);
+            options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme { Type = SecuritySchemeType.Http, Scheme = "bearer" });
+            options.AddSecurityRequirement(document => new OpenApiSecurityRequirement
+            {
+                { new OpenApiSecuritySchemeReference("Bearer", document), new List<string>() }
+            });
         });
 
         using var app = builder.Build();
