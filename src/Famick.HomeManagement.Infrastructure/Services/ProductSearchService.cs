@@ -362,7 +362,7 @@ public class ProductSearchService : IProductSearchService
         List<Product> tenantProducts;
         List<MasterProduct> masterProducts;
 
-        if (BarcodeParser.TryParse(query, out _))
+        if (IsBarcodeQuery(query))
         {
             // Barcode search — tenant products, parents (generic items with children) first.
             tenantProducts = await tenantQuery
@@ -493,6 +493,15 @@ public class ProductSearchService : IProductSearchService
     // Shared building blocks — text search
     // ═══════════════════════════════════════════════════════════
 
+    /// <summary>
+    /// A query is searched as a barcode only when it is one: digits, perhaps grouped with spaces or
+    /// dashes. <see cref="BarcodeParser"/> drops every other character, so on its own it takes a name
+    /// with enough digits in it ("Vitamin D3 5000 IU 360 ct" has eight) for a barcode.
+    /// </summary>
+    public static bool IsBarcodeQuery(string query) =>
+        query.All(c => char.IsAsciiDigit(c) || c is ' ' or '-')
+        && BarcodeParser.TryParse(query, out _);
+
     private static IQueryable<Product> ApplyTextSearch(
         IQueryable<Product> query, string normalizedTerm, ProductSearchFields fields)
     {
@@ -535,10 +544,12 @@ public class ProductSearchService : IProductSearchService
             .ThenBy(m => m.Barcode == scan.Raw ? 0 : 1)
             .FirstOrDefault();
 
-        // Only the winner is read with the product's include graph.
+        // Only the winner is read with the product's include graph, untracked: a tracked read would
+        // hand back the row as this context first loaded it. A scan that lost a race to create the
+        // child read the barcode while it was still on the generic product, and would return that.
         return winner == null
             ? null
-            : await ProductBarcodesWithIncludes().FirstOrDefaultAsync(pb => pb.Id == winner.Id, ct);
+            : await ProductBarcodesWithIncludes().AsNoTrackingWithIdentityResolution().FirstOrDefaultAsync(pb => pb.Id == winner.Id, ct);
     }
 
     // ═══════════════════════════════════════════════════════════

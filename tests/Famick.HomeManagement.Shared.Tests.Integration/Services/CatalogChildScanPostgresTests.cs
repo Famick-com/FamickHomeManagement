@@ -155,13 +155,49 @@ public class CatalogChildScanPostgresTests(PostgresContainerFixture fixture)
     {
         var tenantId = Guid.NewGuid();
         var upc = NewUpc();
-        Guid masterId;
+        var masterId = await SeedFlourCatalogChildAsync(tenantId, upc);
 
+        // Neither scan finds a household copy, so both copy the catalog product in.
+        await using var first = ContextFor(tenantId);
+        await using var second = ContextFor(tenantId);
+        var results = await Task.WhenAll(
+            Services(first, tenantId).Products.GetByBarcodeAsync(upc, createCatalogChild: true),
+            Services(second, tenantId).Products.GetByBarcodeAsync(upc, createCatalogChild: true));
+
+        results[0]!.Id.Should().Be(results[1]!.Id);
+        await using var check = ContextFor(tenantId);
+        (await check.Products.CountAsync(p => p.MasterProductId == masterId)).Should().Be(1);
+        (await check.Products.CountAsync(p => p.ParentProductId != null)).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_scan_that_loses_the_race_returns_the_child_the_other_created()
+    {
+        // The interleaving behind the occasional failure of the concurrent test above, in order: the
+        // second scan reads the household's copy of the generic product, barcode and all, after the
+        // first copied it in but before the first moved that barcode to the new child.
+        var tenantId = Guid.NewGuid();
+        var upc = NewUpc();
+        var masterId = await SeedFlourCatalogChildAsync(tenantId, upc);
+
+        await using var first = ContextFor(tenantId);
+        await using var second = ContextFor(tenantId);
+        var parent = await Services(first, tenantId).Products.EnsureProductFromMasterAsync(masterId);
+        (await Services(second, tenantId).Products.EnsureProductFromMasterAsync(masterId)).Id.Should().Be(parent.Id);
+        var child = await Services(first, tenantId).Catalog.CreateChildAsync(parent.Id, upc, "Flour, 5 lb");
+
+        var scanned = await Services(second, tenantId).Products.GetByBarcodeAsync(upc, createCatalogChild: true);
+
+        scanned!.Id.Should().Be(child.Id);
+    }
+
+    /// <summary>A catalog generic product with one child barcode, and a household with nowhere else to put it.</summary>
+    private async Task<Guid> SeedFlourCatalogChildAsync(Guid tenantId, string upc)
+    {
+        var master = new MasterProduct { Id = Guid.NewGuid(), Name = $"Flour {Guid.NewGuid():N}", Category = $"Baking {Guid.NewGuid():N}" };
         await using (var seed = ContextFor(null))
         {
             seed.Tenants.Add(new Tenant { Id = tenantId, Name = "Household" });
-            var master = new MasterProduct { Id = Guid.NewGuid(), Name = $"Flour {Guid.NewGuid():N}", Category = $"Baking {Guid.NewGuid():N}" };
-            masterId = master.Id;
             seed.MasterProducts.Add(master);
             seed.MasterProductBarcodes.Add(new MasterProductBarcode
             {
@@ -177,17 +213,7 @@ public class CatalogChildScanPostgresTests(PostgresContainerFixture fixture)
             await db.SaveChangesAsync();
         }
 
-        // Neither scan finds a household copy, so both copy the catalog product in.
-        await using var first = ContextFor(tenantId);
-        await using var second = ContextFor(tenantId);
-        var results = await Task.WhenAll(
-            Services(first, tenantId).Products.GetByBarcodeAsync(upc, createCatalogChild: true),
-            Services(second, tenantId).Products.GetByBarcodeAsync(upc, createCatalogChild: true));
-
-        results[0]!.Id.Should().Be(results[1]!.Id);
-        await using var check = ContextFor(tenantId);
-        (await check.Products.CountAsync(p => p.MasterProductId == masterId)).Should().Be(1);
-        (await check.Products.CountAsync(p => p.ParentProductId != null)).Should().Be(1);
+        return master.Id;
     }
 
     private HomeManagementDbContext ContextFor(Guid? tenantId)

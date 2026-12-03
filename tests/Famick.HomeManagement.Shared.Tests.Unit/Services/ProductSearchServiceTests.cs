@@ -293,6 +293,31 @@ public class ProductSearchServiceTests
 
     #endregion
 
+    #region IsBarcodeQuery - barcode or name search
+
+    [Theory]
+    [InlineData("012345678905")]
+    [InlineData("0 12345 67890 5")]
+    [InlineData("0-12345-67890-5")]
+    [InlineData("4006381333931")]
+    [InlineData("01234565")]
+    public void IsBarcodeQuery_WhenTheQueryIsABarcode_IsTrue(string query)
+    {
+        ProductSearchService.IsBarcodeQuery(query).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("Vitamin D3 5000 IU 360 ct")]          // eight digits in all
+    [InlineData("Oat Milk 0a1b2c3d4e5f6a7b8c9d0e1f")]  // a name ending in an id with twelve
+    [InlineData("Milk")]
+    [InlineData("12 pack")]
+    public void IsBarcodeQuery_WhenTheQueryIsAName_IsFalse(string query)
+    {
+        ProductSearchService.IsBarcodeQuery(query).Should().BeFalse();
+    }
+
+    #endregion
+
     #region ProductsService Delegation Tests
 
     [Fact]
