@@ -603,7 +603,9 @@ public class ProductSearchService : IProductSearchService
             .Include(pb => pb.Product)
                 .ThenInclude(p => p.Barcodes)
             .Include(pb => pb.Product)
-                .ThenInclude(p => p.Images);
+                .ThenInclude(p => p.Images)
+            .Include(pb => pb.Product)
+                .ThenInclude(p => p.MasterProduct);
     }
 
     // ═══════════════════════════════════════════════════════════
