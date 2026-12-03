@@ -191,6 +191,22 @@ public class CatalogChildScanPostgresTests(PostgresContainerFixture fixture)
         scanned!.Id.Should().Be(child.Id);
     }
 
+    [Fact]
+    public async Task A_barcode_lookup_names_the_catalog_product_its_product_came_from()
+    {
+        var tenantId = Guid.NewGuid();
+        var upc = NewUpc();
+        var masterId = await SeedFlourCatalogChildAsync(tenantId, upc);
+        await using (var copy = ContextFor(tenantId))
+            await Services(copy, tenantId).Products.EnsureProductFromMasterAsync(masterId);
+
+        await using var scan = ContextFor(tenantId);
+        var product = await Services(scan, tenantId).Products.GetByBarcodeAsync(upc, createCatalogChild: false);
+
+        product!.MasterProductId.Should().Be(masterId);
+        product.MasterProductName.Should().StartWith("Flour ");
+    }
+
     /// <summary>A catalog generic product with one child barcode, and a household with nowhere else to put it.</summary>
     private async Task<Guid> SeedFlourCatalogChildAsync(Guid tenantId, string upc)
     {
