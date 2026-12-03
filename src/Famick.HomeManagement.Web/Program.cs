@@ -349,6 +349,10 @@ builder.Services.AddSwaggerGen(options =>
         Description = "Self-hosted home management API"
     });
 
+    options.CustomSchemaIds(Famick.HomeManagement.Web.Shared.OpenApi.OpenApiIds.DisambiguateSchemaIds(
+        options.SchemaGeneratorOptions.SchemaIdSelector));
+    options.CustomOperationIds(Famick.HomeManagement.Web.Shared.OpenApi.OpenApiIds.OperationId);
+
     // JWT Bearer Authentication
     options.AddSecurityDefinition("Bearer", new Microsoft.OpenApi.OpenApiSecurityScheme
     {
