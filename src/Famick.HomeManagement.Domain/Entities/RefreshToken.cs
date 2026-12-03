@@ -38,6 +38,13 @@ public class RefreshToken : BaseEntity, ITenantEntity
     public Guid? ReplacedByTokenId { get; set; }
 
     /// <summary>
+    /// SHA256 of the retry key sent with the refresh that replaced this token, or null when the
+    /// client sent none. Presenting this token again with the same key, while its replacement is
+    /// still unused, is the client retrying a refresh whose answer it never received.
+    /// </summary>
+    public string? RotatedWithKeyHash { get; set; }
+
+    /// <summary>
     /// Device/User-Agent information for security tracking
     /// </summary>
     public string DeviceInfo { get; set; } = string.Empty;
