@@ -76,13 +76,19 @@ public class AddressServiceAutocompleteTests : IDisposable
             _db = db;
         }
 
-        public override Task<List<AddressDto>> SearchAsync(string query, int limit = 10, CancellationToken ct = default)
+        /// <summary>Awaited before the local search runs, to hold it while a test checks the order.</summary>
+        public Func<Task>? BeforeLocalSearch { get; set; }
+
+        public override async Task<List<AddressDto>> SearchAsync(string query, int limit = 10, CancellationToken ct = default)
         {
+            if (BeforeLocalSearch != null)
+                await BeforeLocalSearch();
+
             if (string.IsNullOrWhiteSpace(query) || query.Trim().Length < 2)
-                return Task.FromResult(new List<AddressDto>());
+                return new List<AddressDto>();
 
             var q = query.Trim();
-            var results = _db.Addresses.ToList()
+            return _db.Addresses.ToList()
                 .Where(a =>
                     Contains(a.AddressLine1, q) ||
                     Contains(a.City, q) ||
@@ -91,7 +97,6 @@ public class AddressServiceAutocompleteTests : IDisposable
                 .Take(Math.Clamp(limit, 1, 25))
                 .Select(Famick.HomeManagement.Core.Mapping.TenantMapper.ToAddressDto)
                 .ToList();
-            return Task.FromResult(results);
         }
 
         private static bool Contains(string? haystack, string needle) =>
@@ -185,20 +190,21 @@ public class AddressServiceAutocompleteTests : IDisposable
     [Fact]
     public async Task AutocompleteAsync_RunsLocalAndProviderInParallel()
     {
+        // The local search can't finish until the provider has been asked, so a service that waited
+        // for one before starting the other would time out here rather than return.
         SeedLocalAddress("123 Main St");
-
+        var providerAsked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _service.BeforeLocalSearch = () => providerAsked.Task.WaitAsync(TimeSpan.FromSeconds(5));
         _provider.Setup(p => p.AutocompleteAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
-            .Returns(async (string _, int _, CancellationToken ct) =>
+            .Returns(() =>
             {
-                await Task.Delay(200, ct);
-                return new List<ExternalAddressSuggestion>();
+                providerAsked.TrySetResult();
+                return Task.FromResult(new List<ExternalAddressSuggestion>());
             });
 
-        var start = DateTime.UtcNow;
-        await _service.AutocompleteAsync("main", 10);
-        var elapsed = DateTime.UtcNow - start;
+        var result = await _service.AutocompleteAsync("main", 10);
 
-        elapsed.Should().BeLessThan(TimeSpan.FromMilliseconds(380));
+        result.Should().ContainSingle(s => s.Source == "Local");
     }
 
     [Fact]
