@@ -1,6 +1,7 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Web.Shared.Authentication;
 
 namespace Famick.HomeManagement.Web.Services;
 
@@ -37,7 +38,8 @@ public class FixedTenantProvider : ITenantProvider
                            ?? user.FindFirst(JwtRegisteredClaimNames.Sub)?.Value
                            ?? user.FindFirst("http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier")?.Value;
 
-            if (userIdClaim == null)
+            // A household device is signed in as the household, not as anyone in it
+            if (userIdClaim == null && !user.IsHouseholdDevice())
             {
                 var claimTypes = string.Join(", ", user.Claims.Select(c => $"{c.Type}={c.Value}"));
                 var authType = user.Identity?.AuthenticationType ?? "null";

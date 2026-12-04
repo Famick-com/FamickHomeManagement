@@ -13,8 +13,8 @@ namespace Famick.HomeManagement.Web.Shared.Authentication;
 /// <remarks>
 /// The credential is looked up on every request rather than trusted until it expires, so revoking
 /// a device takes effect on its next request. The principal carries the household's
-/// <c>tenant_id</c> and no <c>sub</c>, and what it may call is limited separately by
-/// <see cref="HouseholdDeviceGateMiddleware"/>.
+/// <c>tenant_id</c>, the Editor role and no <c>sub</c>; what it may call is limited separately
+/// by <see cref="HouseholdDeviceGateMiddleware"/>.
 /// </remarks>
 public class HouseholdDeviceAuthenticationHandler : AuthenticationHandler<AuthenticationSchemeOptions>
 {
@@ -50,6 +50,10 @@ public class HouseholdDeviceAuthenticationHandler : AuthenticationHandler<Authen
                 new Claim(HouseholdDeviceAuthenticationDefaults.DeviceIdClaim, device.Id.ToString()),
                 new Claim("tenant_id", device.TenantId.ToString()),
                 new Claim("name", device.Name),
+                // The writes a device may make (checking off and adding shopping items) require the
+                // Editor role. Only a member who could make them can approve a device, and the gate
+                // keeps the role from reaching anything off the allowlist.
+                new Claim("role", "Editor"),
             ],
             Scheme.Name,
             nameType: "name",

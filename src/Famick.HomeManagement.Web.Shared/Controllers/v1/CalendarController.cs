@@ -8,6 +8,7 @@ using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Famick.HomeManagement.Web.Shared.Authorization;
+using Famick.HomeManagement.Web.Shared.Authentication;
 
 namespace Famick.HomeManagement.Web.Shared.Controllers.v1;
 
@@ -60,6 +61,7 @@ public class CalendarController : ApiControllerBase
     /// Gets expanded calendar occurrences within a date range
     /// </summary>
     [HttpGet("events")]
+    [AllowHouseholdDevice]
     [ProducesResponseType(typeof(List<CalendarOccurrenceDto>), 200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(401)]
@@ -202,6 +204,7 @@ public class CalendarController : ApiControllerBase
     /// Gets upcoming events for the dashboard widget
     /// </summary>
     [HttpGet("upcoming")]
+    [AllowHouseholdDevice]
     [ProducesResponseType(typeof(List<CalendarOccurrenceDto>), 200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(401)]
@@ -230,6 +233,7 @@ public class CalendarController : ApiControllerBase
     /// Returns all users in the tenant with a flag indicating the current user.
     /// </summary>
     [HttpGet("members")]
+    [AllowHouseholdDevice]
     [ProducesResponseType(typeof(List<CalendarMemberItem>), 200)]
     [ProducesResponseType(401)]
     public async Task<IActionResult> GetMembers(CancellationToken cancellationToken = default)

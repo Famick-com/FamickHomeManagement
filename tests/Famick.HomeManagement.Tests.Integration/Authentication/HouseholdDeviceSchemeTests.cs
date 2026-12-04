@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Web.Shared;
 using Famick.HomeManagement.Web.Shared.Authentication;
 using FluentAssertions;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -43,6 +44,26 @@ public class HouseholdDeviceSchemeTests
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         (await response.Content.ReadAsStringAsync()).Should().Be($"{Device.TenantId} Den TV");
+    }
+
+    [Fact]
+    public async Task A_device_can_make_the_editor_writes_it_is_allowed()
+    {
+        using var host = await StartAsync();
+
+        var response = await Client(host, Credential).PostAsync("/for-devices/write", null);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task The_editor_role_does_not_carry_a_device_past_the_gate()
+    {
+        using var host = await StartAsync();
+
+        var response = await Client(host, Credential).PostAsync("/members/write", null);
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
     }
 
     [Theory]
@@ -116,7 +137,7 @@ public class HouseholdDeviceSchemeTests
                             options.ForwardDefaultSelector = HouseholdDeviceAuthenticationExtensions.SelectScheme;
                         })
                         .AddHouseholdDevice();
-                    services.AddAuthorization();
+                    services.AddAuthorization(AuthorizationPolicies.Configure);
                 })
                 .Configure(app =>
                 {
@@ -130,7 +151,11 @@ public class HouseholdDeviceSchemeTests
                                 $"{user.FindFirst("tenant_id")!.Value} {user.Identity!.Name}")
                             .RequireAuthorization()
                             .WithMetadata(new AllowHouseholdDeviceAttribute());
+                        endpoints.MapPost("/for-devices/write", () => "ok")
+                            .RequireAuthorization("RequireEditor")
+                            .WithMetadata(new AllowHouseholdDeviceAttribute());
                         endpoints.MapGet("/members", () => "ok").RequireAuthorization();
+                        endpoints.MapPost("/members/write", () => "ok").RequireAuthorization("RequireEditor");
                         endpoints.MapGet("/anonymous", () => "ok").AllowAnonymous();
                     });
                 }))
