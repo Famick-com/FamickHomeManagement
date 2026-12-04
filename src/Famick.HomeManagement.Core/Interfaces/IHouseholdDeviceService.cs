@@ -46,7 +46,10 @@ public interface IHouseholdDeviceService
     /// <summary>The current household's devices, most recently approved first.</summary>
     Task<List<HouseholdDeviceDto>> ListAsync(CancellationToken cancellationToken = default);
 
-    /// <summary>Renames one of the current household's devices. Null when there is no such device.</summary>
+    /// <summary>
+    /// Renames one of the current household's devices. Null when there is no such device; throws
+    /// <see cref="ArgumentException"/> when nothing is left of the name once it is cleaned.
+    /// </summary>
     Task<HouseholdDeviceDto?> RenameAsync(Guid id, string name, CancellationToken cancellationToken = default);
 
     /// <summary>

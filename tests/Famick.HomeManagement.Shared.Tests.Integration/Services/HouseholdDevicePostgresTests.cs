@@ -86,6 +86,37 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
     }
 
     [Fact]
+    public async Task A_member_can_still_approve_when_the_device_polls_between_reading_and_answering()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        var codes = await Service(ContextFor(null)).StartAsync("TV", VerificationUri);
+        var pollsOnce = new PollsAfterFirstReadStore(_store, () => Service(ContextFor(null)).RedeemAsync(codes.DeviceCode));
+
+        (await Service(ContextFor(null), pollsOnce).ApproveAsync(codes.UserCode, tenantId, userId, null)).Should().BeTrue();
+
+        pollsOnce.Polled.Should().BeTrue();
+        _clock.Advance(TimeSpan.FromSeconds(5));
+        (await Service(ContextFor(null)).RedeemAsync(codes.DeviceCode)).Token.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task An_approval_survives_a_failed_save_and_the_next_poll_gets_the_credential()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        var codes = await Service(ContextFor(null)).StartAsync("TV", VerificationUri);
+        await Service(ContextFor(null)).ApproveAsync(codes.UserCode, tenantId, userId, null);
+
+        var broken = ContextFor(null);
+        await broken.DisposeAsync();
+        var failed = () => Service(broken).RedeemAsync(codes.DeviceCode);
+        await failed.Should().ThrowAsync<ObjectDisposedException>();
+
+        (await Service(ContextFor(null)).RedeemAsync(codes.DeviceCode)).Token.Should().NotBeNull();
+        await using var db = ContextFor(null);
+        (await db.HouseholdDevices.CountAsync(d => d.TenantId == tenantId)).Should().Be(1);
+    }
+
+    [Fact]
     public async Task Polling_faster_than_the_interval_is_told_to_slow_down_by_five_more_seconds()
     {
         var devices = Service(ContextFor(null));
@@ -208,6 +239,8 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
         (await devices.RevokeAsync(theirs.Id)).Should().BeFalse();
 
         (await devices.RenameAsync(listed[0].Id, "  Kitchen\u0007 TV  "))!.Name.Should().Be("Kitchen TV");
+        var nothingLeft = () => devices.RenameAsync(listed[0].Id, "\u0007 ");
+        await nothingLeft.Should().ThrowAsync<ArgumentException>();
     }
 
     [Fact]
@@ -298,6 +331,38 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
 
         public Task<DeviceAuthorization?> FindByUserCodeAsync(string userCode, CancellationToken cancellationToken = default) =>
             inner.FindByUserCodeAsync(userCode, cancellationToken);
+
+        public Task<bool> TryReplaceAsync(DeviceAuthorization current, DeviceAuthorization updated, CancellationToken cancellationToken = default) =>
+            inner.TryReplaceAsync(current, updated, cancellationToken);
+
+        public Task<bool> TryRemoveAsync(DeviceAuthorization current, CancellationToken cancellationToken = default) =>
+            inner.TryRemoveAsync(current, cancellationToken);
+    }
+
+    /// <summary>
+    /// Lets the device poll once, straight after the first lookup by user code, so a member's
+    /// answer is made against a sign-in that has since changed.
+    /// </summary>
+    private sealed class PollsAfterFirstReadStore(IDeviceAuthorizationStore inner, Func<Task> poll) : IDeviceAuthorizationStore
+    {
+        public bool Polled { get; private set; }
+
+        public async Task<DeviceAuthorization?> FindByUserCodeAsync(string userCode, CancellationToken cancellationToken = default)
+        {
+            var found = await inner.FindByUserCodeAsync(userCode, cancellationToken);
+            if (!Polled)
+            {
+                Polled = true;
+                await poll();
+            }
+            return found;
+        }
+
+        public Task<bool> TryAddAsync(DeviceAuthorization authorization, CancellationToken cancellationToken = default) =>
+            inner.TryAddAsync(authorization, cancellationToken);
+
+        public Task<DeviceAuthorization?> FindByDeviceCodeHashAsync(string deviceCodeHash, CancellationToken cancellationToken = default) =>
+            inner.FindByDeviceCodeHashAsync(deviceCodeHash, cancellationToken);
 
         public Task<bool> TryReplaceAsync(DeviceAuthorization current, DeviceAuthorization updated, CancellationToken cancellationToken = default) =>
             inner.TryReplaceAsync(current, updated, cancellationToken);

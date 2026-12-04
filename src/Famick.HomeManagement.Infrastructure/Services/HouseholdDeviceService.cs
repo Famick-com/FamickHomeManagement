@@ -107,35 +107,24 @@ public class HouseholdDeviceService : IHouseholdDeviceService
     public async Task<bool> ApproveAsync(
         string userCode, Guid tenantId, Guid userId, string? name, CancellationToken cancellationToken = default)
     {
-        var authorization = await FindPendingAsync(userCode, cancellationToken);
-        if (authorization is null)
-        {
-            return false;
-        }
-
-        var approved = authorization with
+        var cleanedName = CleanName(name);
+        var approved = await DecideAsync(userCode, pending => pending with
         {
             Status = DeviceAuthorizationStatus.Approved,
             TenantId = tenantId,
             ApprovedByUserId = userId,
-            DeviceName = CleanName(name) ?? authorization.DeviceName
-        };
-        if (!await _store.TryReplaceAsync(authorization, approved, cancellationToken))
+            DeviceName = cleanedName ?? pending.DeviceName
+        }, cancellationToken);
+
+        if (approved)
         {
-            return false;
+            _logger.LogInformation("User {UserId} approved a device sign-in for tenant {TenantId}", userId, tenantId);
         }
-
-        _logger.LogInformation("User {UserId} approved a device sign-in for tenant {TenantId}", userId, tenantId);
-        return true;
+        return approved;
     }
 
-    public async Task<bool> DenyAsync(string userCode, CancellationToken cancellationToken = default)
-    {
-        var authorization = await FindPendingAsync(userCode, cancellationToken);
-        return authorization is not null
-            && await _store.TryReplaceAsync(
-                authorization, authorization with { Status = DeviceAuthorizationStatus.Denied }, cancellationToken);
-    }
+    public Task<bool> DenyAsync(string userCode, CancellationToken cancellationToken = default) =>
+        DecideAsync(userCode, pending => pending with { Status = DeviceAuthorizationStatus.Denied }, cancellationToken);
 
     public async Task<DeviceTokenResult> RedeemAsync(string deviceCode, CancellationToken cancellationToken = default)
     {
@@ -167,13 +156,22 @@ public class HouseholdDeviceService : IHouseholdDeviceService
                 return DeviceTokenResult.Refused(tooSoon ? DeviceTokenError.SlowDown : DeviceTokenError.AuthorizationPending);
 
             default:
-                // Whoever removes the approval issues the credential; a poll that loses the race
-                // finds the code spent.
+                // The device is saved before the approval is spent, so a save that fails leaves
+                // the approval for the next poll. Of two polls that both get this far, the one that
+                // spends the approval hands out its credential; the other withdraws its device.
+                var issued = await CreateDeviceAsync(authorization, cancellationToken);
                 if (!await _store.TryRemoveAsync(authorization, cancellationToken))
                 {
+                    await _context.HouseholdDevices
+                        .IgnoreQueryFilters()
+                        .Where(d => d.Id == issued.DeviceId)
+                        .ExecuteDeleteAsync(cancellationToken);
                     return DeviceTokenResult.Refused(DeviceTokenError.ExpiredToken);
                 }
-                return DeviceTokenResult.Issued(await CreateDeviceAsync(authorization, cancellationToken));
+
+                _logger.LogInformation("Household device {DeviceId} signed in to tenant {TenantId}",
+                    issued.DeviceId, authorization.TenantId);
+                return DeviceTokenResult.Issued(issued);
         }
     }
 
@@ -252,6 +250,31 @@ public class HouseholdDeviceService : IHouseholdDeviceService
         return true;
     }
 
+    /// <summary>
+    /// Records a member's answer to a waiting sign-in. False when there is none, or another
+    /// answer got there first.
+    /// </summary>
+    private async Task<bool> DecideAsync(
+        string userCode, Func<DeviceAuthorization, DeviceAuthorization> decide, CancellationToken cancellationToken)
+    {
+        // A poll between reading the sign-in and answering it changes the stored value (its last
+        // poll time), so the swap fails although the code is still waiting. Read it again and
+        // retry; a device polling every few seconds can't keep winning.
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            var pending = await FindPendingAsync(userCode, cancellationToken);
+            if (pending is null)
+            {
+                return false;
+            }
+            if (await _store.TryReplaceAsync(pending, decide(pending), cancellationToken))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private async Task<DeviceAuthorization?> FindPendingAsync(string userCode, CancellationToken cancellationToken)
     {
         var normalized = DeviceUserCodes.Normalize(userCode);
@@ -279,8 +302,6 @@ public class HouseholdDeviceService : IHouseholdDeviceService
         };
         _context.HouseholdDevices.Add(device);
         await _context.SaveChangesAsync(cancellationToken);
-
-        _logger.LogInformation("Household device {DeviceId} signed in to tenant {TenantId}", device.Id, device.TenantId);
 
         // The only time the credential exists outside the device: only its hash is kept.
         return new DeviceTokenResponse

@@ -50,12 +50,17 @@ public class HouseholdDevicesController : ApiControllerBase
         [FromBody] RenameHouseholdDeviceRequest request,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(request.Name))
+        HouseholdDeviceDto? device;
+        try
         {
+            device = await _devices.RenameAsync(id, request.Name, cancellationToken);
+        }
+        catch (ArgumentException)
+        {
+            // Blank, or nothing left once control characters are removed
             return ValidationErrorResponse(new() { [nameof(request.Name)] = ["A device needs a name."] });
         }
 
-        var device = await _devices.RenameAsync(id, request.Name, cancellationToken);
         return device is null ? NotFoundResponse("Device not found") : ApiResponse(device);
     }
 
