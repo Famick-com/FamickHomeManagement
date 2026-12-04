@@ -195,6 +195,7 @@ public static class InfrastructureStartup
         AddOutboundHttpFetcher(services, configuration);
         services.AddScoped<ICalendarFeedService, CalendarFeedService>();
         services.AddScoped<IContactFeedService, ContactFeedService>();
+        services.AddScoped<IHouseholdDeviceService, HouseholdDeviceService>();
         services.AddScoped<ICalendarAvailabilityService, CalendarAvailabilityService>();
 
         // Meal planner services
@@ -295,6 +296,10 @@ public static class InfrastructureStartup
         // OAuth state and sign-in nonces, each redeemable once. In-process by default; a
         // multi-instance host replaces it with a shared store (the cloud registers a Redis one).
         services.TryAddSingleton<IOneTimeStore, MemoryOneTimeStore>();
+
+        // Device sign-ins waiting for approval. In-process by default; a multi-instance host
+        // replaces it with a shared store so a device can poll any instance.
+        services.TryAddSingleton<IDeviceAuthorizationStore, MemoryDeviceAuthorizationStore>();
 
         var autocompleteProvider = configuration["AddressAutocomplete:Provider"] ?? "Geoapify";
         if (autocompleteProvider.Equals("Smarty", StringComparison.OrdinalIgnoreCase))

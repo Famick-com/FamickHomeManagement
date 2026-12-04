@@ -169,6 +169,9 @@ public class HomeManagementDbContext : DbContext
     public DbSet<UserCalendarIcsToken> UserCalendarIcsTokens => Set<UserCalendarIcsToken>();
     public DbSet<UserContactVcfToken> UserContactVcfTokens => Set<UserContactVcfToken>();
 
+    // Devices signed in to the household, such as a TV dashboard
+    public DbSet<HouseholdDevice> HouseholdDevices => Set<HouseholdDevice>();
+
     // Data portability — export and restore sessions
     public DbSet<HouseholdDataTransfer> HouseholdDataTransfers => Set<HouseholdDataTransfer>();
     public DbSet<HouseholdDataTransferItem> HouseholdDataTransferItems => Set<HouseholdDataTransferItem>();

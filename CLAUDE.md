@@ -134,7 +134,7 @@ FamickHomeManagement/                  # PUBLIC repo (Elastic License 2.0)
 
 AddressController, ChoresController, ConfigurationController, ContactsController, EquipmentController, HomeController, LocationsController, ProductGroupsController, ProductLookupController, ProductsController, ProfileController, QuantityUnitsController, RecipesController, ShoppingListsController, ShoppingLocationsController, StockController, StorageBinsController, StoreIntegrationsController, TenantController, TodoItemsController, UsersController, VehiclesController, WizardController
 
-Plus base/auth controllers: ApiControllerBase, AuthApiController, ExternalAuthApiController, PasskeyApiController, SetupApiController
+Plus base/auth controllers: ApiControllerBase, AuthApiController, DeviceAuthApiController, ExternalAuthApiController, PasskeyApiController, SetupApiController
 
 ### UI Structure (Razor Class Library)
 
@@ -329,6 +329,11 @@ Each deployment model handles authentication differently:
 - JWT with refresh tokens (`AuthApiController`)
 - Passkey/WebAuthn (`PasskeyApiController`)
 - External auth provider integration (`ExternalAuthApiController`)
+- Device-code sign-in for keyboardless devices such as a TV (`DeviceAuthApiController`, RFC 8628). An approved
+  device gets a **household** credential (`fhd_…`), not a user session: the `HouseholdDevice` scheme looks it up
+  on every request, so revoking takes effect at once, and `HouseholdDeviceGateMiddleware` refuses it every
+  endpoint not marked `[AllowHouseholdDevice]`. A host must wire all three pieces listed on
+  `HouseholdDeviceAuthenticationExtensions`; the scheme without the gate would open every endpoint to a device.
 
 ---
 

@@ -37,6 +37,7 @@ public static class ExportRegistry
         [typeof(UserCalendarIcsToken)] = Secret("Unauthenticated feed URL. Exporting it puts a live public link to the household calendar in a shared file."),
         [typeof(UserContactVcfToken)] = Secret("Unauthenticated feed URL, as above, for contacts."),
         [typeof(RecipeShareToken)] = Secret("Unauthenticated share URL."),
+        [typeof(HouseholdDevice)] = Secret("A household device's sign-in credential. Restoring one would let a revoked device back in."),
         [typeof(AuthProxyPairingConfig)] = Secret("Proxy pairing state. Meaningless off-box and leaks infrastructure identifiers."),
 
         // ── Per-user state, not household data ───────────────────────────────────────────
