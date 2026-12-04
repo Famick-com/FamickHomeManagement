@@ -332,7 +332,7 @@ Each deployment model handles authentication differently:
 - Device-code sign-in for keyboardless devices such as a TV (`DeviceAuthApiController`, RFC 8628). An approved
   device gets a **household** credential (`fhd_…`), not a user session: the `HouseholdDevice` scheme looks it up
   on every request, so revoking takes effect at once, and `HouseholdDeviceGateMiddleware` refuses it every
-  endpoint not marked `[AllowHouseholdDevice]`. A host must wire all three pieces listed on
+  endpoint not marked `[AllowHouseholdDevice]` (the list is pinned in `HouseholdDeviceAllowlistTests`). A host must wire all three pieces listed on
   `HouseholdDeviceAuthenticationExtensions`; the scheme without the gate would open every endpoint to a device.
 
 ---

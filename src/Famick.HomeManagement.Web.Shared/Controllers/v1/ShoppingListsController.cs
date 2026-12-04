@@ -9,6 +9,7 @@ using Famick.HomeManagement.Web.Shared.Controllers;
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Famick.HomeManagement.Web.Shared.Authentication;
 
 namespace Famick.HomeManagement.Web.Shared.Controllers.v1;
 
@@ -60,6 +61,7 @@ public class ShoppingListsController : ApiControllerBase
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>List of shopping lists (summary view)</returns>
     [HttpGet]
+    [AllowHouseholdDevice]
     [ProducesResponseType(typeof(List<ShoppingListSummaryDto>), 200)]
     [ProducesResponseType(401)]
     [ProducesResponseType(500)]
@@ -119,6 +121,7 @@ public class ShoppingListsController : ApiControllerBase
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>Shopping list details with items</returns>
     [HttpGet("{id}")]
+    [AllowHouseholdDevice]
     [ProducesResponseType(typeof(ShoppingListDto), 200)]
     [ProducesResponseType(401)]
     [ProducesResponseType(404)]
@@ -482,6 +485,7 @@ public class ShoppingListsController : ApiControllerBase
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>Created shopping list item</returns>
     [HttpPost("quick-add")]
+    [AllowHouseholdDevice]
     [Authorize(Policy = "RequireEditor")]
     [ProducesResponseType(typeof(ShoppingListItemDto), 201)]
     [ProducesResponseType(400)]
@@ -610,6 +614,7 @@ public class ShoppingListsController : ApiControllerBase
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>Updated shopping list item</returns>
     [HttpPost("{id}/items/{itemId}/toggle-purchased")]
+    [AllowHouseholdDevice]
     [Authorize(Policy = "RequireEditor")]
     [ProducesResponseType(typeof(ShoppingListItemDto), 200)]
     [ProducesResponseType(401)]

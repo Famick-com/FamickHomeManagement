@@ -11,6 +11,7 @@ using FlagNames = Famick.HomeManagement.FeatureFlags.FeatureFlags;
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Famick.HomeManagement.Web.Shared.Authentication;
 
 namespace Famick.HomeManagement.Web.Shared.Controllers.v1;
 
@@ -57,6 +58,7 @@ public class ContactsController : ApiControllerBase
     /// Gets a list of contacts with optional filtering and pagination
     /// </summary>
     [HttpGet]
+    [AllowHouseholdDevice]
     [ProducesResponseType(typeof(PagedResult<ContactSummaryDto>), 200)]
     [ProducesResponseType(401)]
     public async Task<IActionResult> List(
@@ -93,6 +95,7 @@ public class ContactsController : ApiControllerBase
     /// Gets a single contact by ID
     /// </summary>
     [HttpGet("{id}")]
+    [AllowHouseholdDevice]
     [ProducesResponseType(typeof(ContactDto), 200)]
     [ProducesResponseType(401)]
     [ProducesResponseType(404)]
@@ -209,6 +212,7 @@ public class ContactsController : ApiControllerBase
     /// Gets a list of contact groups with optional filtering and pagination
     /// </summary>
     [HttpGet("groups")]
+    [AllowHouseholdDevice]
     [ProducesResponseType(typeof(PagedResult<ContactGroupSummaryDto>), 200)]
     [ProducesResponseType(401)]
     public async Task<IActionResult> ListGroups(

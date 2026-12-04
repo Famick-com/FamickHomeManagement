@@ -9,6 +9,7 @@ using Famick.HomeManagement.Web.Shared.Models;
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Famick.HomeManagement.Web.Shared.Authentication;
 
 namespace Famick.HomeManagement.Web.Shared.Controllers.v1;
 
@@ -829,6 +830,7 @@ public class ProductsController : ApiControllerBase
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>List of products with low stock</returns>
     [HttpGet("low-stock")]
+    [AllowHouseholdDevice]
     [ProducesResponseType(typeof(List<ProductDto>), 200)]
     [ProducesResponseType(401)]
     [ProducesResponseType(500)]
