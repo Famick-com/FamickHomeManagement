@@ -1,0 +1,318 @@
+using Famick.HomeManagement.Core.DTOs.Devices;
+using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Domain.Entities;
+using Famick.HomeManagement.Infrastructure.Data;
+using Famick.HomeManagement.Infrastructure.Services;
+using Famick.HomeManagement.TestSupport.Containers;
+using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+using Xunit;
+
+namespace Famick.HomeManagement.Shared.Tests.Integration.Services;
+
+/// <summary>
+/// The device-code flow against a real database: a device starts, a member approves, the device
+/// polls its credential out once, and the credential works until the device is revoked.
+/// </summary>
+public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixture>
+{
+    private const string VerificationUri = "https://home.example/link";
+
+    private readonly PostgresContainerFixture _fixture;
+    private readonly ManualClock _clock = new();
+    private readonly MemoryDeviceAuthorizationStore _store;
+
+    public HouseholdDevicePostgresTests(PostgresContainerFixture fixture)
+    {
+        _fixture = fixture;
+        _store = new MemoryDeviceAuthorizationStore(_clock);
+    }
+
+    [Fact]
+    public async Task An_approved_device_polls_out_a_credential_that_signs_it_in_to_the_household()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        await using var db = ContextFor(null);
+        var devices = Service(db);
+
+        var codes = await devices.StartAsync("Living Room", VerificationUri);
+        codes.UserCode.Should().MatchRegex("^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$");
+        codes.VerificationUriComplete.Should().Be($"{VerificationUri}?code={codes.UserCode}");
+        codes.Interval.Should().Be(5);
+        codes.ExpiresIn.Should().Be(600);
+
+        (await devices.RedeemAsync(codes.DeviceCode)).Error.Should().Be(DeviceTokenError.AuthorizationPending);
+
+        var pending = await devices.GetPendingAsync(codes.UserCode.ToLowerInvariant().Replace("-", " "));
+        pending!.DeviceName.Should().Be("Living Room");
+
+        (await devices.ApproveAsync(codes.UserCode, tenantId, userId, "Den TV")).Should().BeTrue();
+        _clock.Advance(TimeSpan.FromSeconds(5));
+        var issued = await devices.RedeemAsync(codes.DeviceCode);
+
+        issued.Token!.AccessToken.Should().StartWith(HouseholdDeviceService.CredentialPrefix);
+        issued.Token.DeviceName.Should().Be("Den TV");
+        var signedIn = await devices.AuthenticateAsync(issued.Token.AccessToken);
+        signedIn.Should().Be(new AuthenticatedHouseholdDevice(issued.Token.DeviceId, tenantId, "Den TV"));
+
+        var stored = await db.HouseholdDevices.AsNoTracking().SingleAsync(d => d.Id == issued.Token.DeviceId);
+        stored.TenantId.Should().Be(tenantId);
+        stored.ApprovedByUserId.Should().Be(userId);
+        stored.TokenHash.Should().NotContain(issued.Token.AccessToken, "only the credential's hash is kept");
+    }
+
+    [Fact]
+    public async Task An_approval_is_redeemed_once_even_when_the_device_polls_twice_at_once()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        var codes = await Service(ContextFor(null)).StartAsync("TV", VerificationUri);
+        await Service(ContextFor(null)).ApproveAsync(codes.UserCode, tenantId, userId, null);
+
+        // Both polls read the approval before either acts on it: the interleaving where only the
+        // store's compare-and-swap stands between the household and two credentials.
+        var bothRead = new BothReadStore(_store);
+        await using var first = ContextFor(null);
+        await using var second = ContextFor(null);
+        var results = await Task.WhenAll(
+            Service(first, bothRead).RedeemAsync(codes.DeviceCode),
+            Service(second, bothRead).RedeemAsync(codes.DeviceCode));
+
+        results.Count(r => r.Token is not null).Should().Be(1);
+        results.Single(r => r.Token is null).Error.Should().Be(DeviceTokenError.ExpiredToken);
+        await using var db = ContextFor(null);
+        (await db.HouseholdDevices.CountAsync(d => d.TenantId == tenantId)).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Polling_faster_than_the_interval_is_told_to_slow_down_by_five_more_seconds()
+    {
+        var devices = Service(ContextFor(null));
+        var codes = await devices.StartAsync("TV", VerificationUri);
+
+        (await devices.RedeemAsync(codes.DeviceCode)).Error.Should().Be(DeviceTokenError.AuthorizationPending);
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        (await devices.RedeemAsync(codes.DeviceCode)).Error.Should().Be(DeviceTokenError.SlowDown);
+
+        // The interval is now ten seconds: six is still too soon, ten is not.
+        _clock.Advance(TimeSpan.FromSeconds(6));
+        (await devices.RedeemAsync(codes.DeviceCode)).Error.Should().Be(DeviceTokenError.SlowDown);
+        _clock.Advance(TimeSpan.FromSeconds(15));
+        (await devices.RedeemAsync(codes.DeviceCode)).Error.Should().Be(DeviceTokenError.AuthorizationPending);
+    }
+
+    [Fact]
+    public async Task A_refused_device_is_told_so_once_and_its_code_cannot_then_be_approved()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        var devices = Service(ContextFor(null));
+        var codes = await devices.StartAsync("TV", VerificationUri);
+
+        (await devices.DenyAsync(codes.UserCode)).Should().BeTrue();
+        (await devices.ApproveAsync(codes.UserCode, tenantId, userId, null)).Should().BeFalse();
+
+        (await devices.RedeemAsync(codes.DeviceCode)).Error.Should().Be(DeviceTokenError.AccessDenied);
+        (await devices.RedeemAsync(codes.DeviceCode)).Error.Should().Be(DeviceTokenError.ExpiredToken);
+    }
+
+    [Fact]
+    public async Task Codes_stop_working_after_ten_minutes()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        var devices = Service(ContextFor(null));
+        var codes = await devices.StartAsync("TV", VerificationUri);
+
+        _clock.Advance(TimeSpan.FromMinutes(10));
+
+        (await devices.GetPendingAsync(codes.UserCode)).Should().BeNull();
+        (await devices.ApproveAsync(codes.UserCode, tenantId, userId, null)).Should().BeFalse();
+        (await devices.RedeemAsync(codes.DeviceCode)).Error.Should().Be(DeviceTokenError.ExpiredToken);
+    }
+
+    [Fact]
+    public async Task A_revoked_device_is_refused_on_its_next_request()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        var credential = await SignInDeviceAsync(tenantId, userId);
+        var device = await Service(ContextFor(null)).AuthenticateAsync(credential);
+
+        await using (var db = ContextFor(tenantId))
+        {
+            (await Service(db).RevokeAsync(device!.Id)).Should().BeTrue();
+        }
+
+        (await Service(ContextFor(null)).AuthenticateAsync(credential)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_device_is_refused_while_its_household_is_inactive()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        var credential = await SignInDeviceAsync(tenantId, userId);
+
+        await using (var db = ContextFor(null))
+        {
+            await db.Tenants.Where(t => t.Id == tenantId).ExecuteUpdateAsync(s => s.SetProperty(t => t.IsActive, false));
+        }
+
+        (await Service(ContextFor(null)).AuthenticateAsync(credential)).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("fhd_")]
+    [InlineData("fhd_not-a-credential")]
+    [InlineData("eyJhbGciOiJIUzI1NiJ9.e30.sig")]
+    public async Task Anything_but_an_issued_credential_signs_nobody_in(string credential)
+    {
+        (await Service(ContextFor(null)).AuthenticateAsync(credential)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Last_used_is_recorded_without_writing_on_every_request()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        var credential = await SignInDeviceAsync(tenantId, userId);
+        var start = _clock.GetUtcNow().UtcDateTime;
+
+        await Service(ContextFor(null)).AuthenticateAsync(credential);
+        _clock.Advance(TimeSpan.FromMinutes(4));
+        await Service(ContextFor(null)).AuthenticateAsync(credential);
+        (await LastUsedAsync(tenantId)).Should().BeCloseTo(start, TimeSpan.FromMilliseconds(1));
+
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        await Service(ContextFor(null)).AuthenticateAsync(credential);
+        (await LastUsedAsync(tenantId)).Should().BeCloseTo(start.AddMinutes(5), TimeSpan.FromMilliseconds(1));
+    }
+
+    [Fact]
+    public async Task A_household_lists_renames_and_revokes_only_its_own_devices()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        var (otherTenantId, otherUserId) = await SeedHouseholdAsync();
+        await SignInDeviceAsync(tenantId, userId, "Kitchen");
+        await SignInDeviceAsync(otherTenantId, otherUserId, "Theirs");
+
+        await using var db = ContextFor(tenantId);
+        var devices = Service(db);
+        var listed = await devices.ListAsync();
+
+        listed.Should().ContainSingle();
+        listed[0].Name.Should().Be("Kitchen");
+        listed[0].ApprovedBy.Should().Be("Pat Member");
+
+        await using var other = ContextFor(null);
+        var theirs = await other.HouseholdDevices.AsNoTracking().SingleAsync(d => d.TenantId == otherTenantId);
+        (await devices.RenameAsync(theirs.Id, "Mine now")).Should().BeNull();
+        (await devices.RevokeAsync(theirs.Id)).Should().BeFalse();
+
+        (await devices.RenameAsync(listed[0].Id, "  Kitchen\u0007 TV  "))!.Name.Should().Be("Kitchen TV");
+    }
+
+    [Fact]
+    public async Task A_device_outlives_the_member_who_approved_it()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        var credential = await SignInDeviceAsync(tenantId, userId);
+
+        await using (var db = ContextFor(null))
+        {
+            await db.Users.Where(u => u.Id == userId).ExecuteDeleteAsync();
+        }
+
+        (await Service(ContextFor(null)).AuthenticateAsync(credential)).Should().NotBeNull();
+        await using var scoped = ContextFor(tenantId);
+        (await Service(scoped).ListAsync()).Single().ApprovedBy.Should().BeNull();
+    }
+
+    private async Task<string> SignInDeviceAsync(Guid tenantId, Guid userId, string name = "TV")
+    {
+        var devices = Service(ContextFor(null));
+        var codes = await devices.StartAsync(name, VerificationUri);
+        await devices.ApproveAsync(codes.UserCode, tenantId, userId, null);
+        return (await devices.RedeemAsync(codes.DeviceCode)).Token!.AccessToken;
+    }
+
+    private async Task<DateTime?> LastUsedAsync(Guid tenantId)
+    {
+        await using var db = ContextFor(null);
+        return await db.HouseholdDevices.Where(d => d.TenantId == tenantId).Select(d => d.LastUsedAt).SingleAsync();
+    }
+
+    private async Task<(Guid TenantId, Guid UserId)> SeedHouseholdAsync()
+    {
+        var tenantId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        await using var db = ContextFor(null);
+        db.Tenants.Add(new Tenant { Id = tenantId, Name = "Household" });
+        db.Users.Add(new User
+        {
+            Id = userId,
+            TenantId = tenantId,
+            Username = $"member-{userId:N}",
+            Email = $"member-{userId:N}@example.com",
+            FirstName = "Pat",
+            LastName = "Member",
+            PasswordHash = "unused",
+            IsActive = true
+        });
+        await db.SaveChangesAsync();
+        return (tenantId, userId);
+    }
+
+    private HouseholdDeviceService Service(HomeManagementDbContext db, IDeviceAuthorizationStore? store = null) =>
+        new(db, store ?? _store, NullLogger<HouseholdDeviceService>.Instance, _clock);
+
+    private HomeManagementDbContext ContextFor(Guid? tenantId)
+    {
+        var tenantProvider = new Mock<ITenantProvider>();
+        tenantProvider.SetupGet(t => t.TenantId).Returns(tenantId);
+        return new HomeManagementDbContext(
+            new DbContextOptionsBuilder<HomeManagementDbContext>().UseNpgsql(_fixture.ConnectionString).Options,
+            tenantProvider.Object);
+    }
+
+    /// <summary>
+    /// Holds each lookup by device code until two have been made, so two polls both see the
+    /// sign-in as it was before either changed it.
+    /// </summary>
+    private sealed class BothReadStore(IDeviceAuthorizationStore inner) : IDeviceAuthorizationStore
+    {
+        private readonly TaskCompletionSource _bothRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _reads;
+
+        public async Task<DeviceAuthorization?> FindByDeviceCodeHashAsync(string deviceCodeHash, CancellationToken cancellationToken = default)
+        {
+            var found = await inner.FindByDeviceCodeHashAsync(deviceCodeHash, cancellationToken);
+            if (Interlocked.Increment(ref _reads) == 2)
+            {
+                _bothRead.SetResult();
+            }
+            await _bothRead.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+            return found;
+        }
+
+        public Task<bool> TryAddAsync(DeviceAuthorization authorization, CancellationToken cancellationToken = default) =>
+            inner.TryAddAsync(authorization, cancellationToken);
+
+        public Task<DeviceAuthorization?> FindByUserCodeAsync(string userCode, CancellationToken cancellationToken = default) =>
+            inner.FindByUserCodeAsync(userCode, cancellationToken);
+
+        public Task<bool> TryReplaceAsync(DeviceAuthorization current, DeviceAuthorization updated, CancellationToken cancellationToken = default) =>
+            inner.TryReplaceAsync(current, updated, cancellationToken);
+
+        public Task<bool> TryRemoveAsync(DeviceAuthorization current, CancellationToken cancellationToken = default) =>
+            inner.TryRemoveAsync(current, cancellationToken);
+    }
+
+    private sealed class ManualClock : TimeProvider
+    {
+        // Whole microseconds, which is all a Postgres timestamp keeps
+        private DateTimeOffset _now = new(2026, 12, 3, 12, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow() => _now;
+
+        public void Advance(TimeSpan by) => _now += by;
+    }
+}

@@ -25,6 +25,7 @@ public class ExportRegistryTests
     {
         // Withheld: authenticates somebody.
         ["AuthProxyPairingConfig"] = ExportDisposition.ExcludeSecret,
+        ["HouseholdDevice"] = ExportDisposition.ExcludeSecret,
         ["HouseholdInvitation"] = ExportDisposition.ExcludeSecret,
         ["PasswordResetToken"] = ExportDisposition.ExcludeSecret,
         ["RecipeShareToken"] = ExportDisposition.ExcludeSecret,
@@ -205,6 +206,7 @@ public class ExportRegistryTests
             typeof(UserJwtMinIat), typeof(UserExternalLogin), typeof(TenantIntegrationToken),
             typeof(UserDeviceToken), typeof(UserCalendarIcsToken), typeof(UserContactVcfToken),
             typeof(RecipeShareToken), typeof(AuthProxyPairingConfig), typeof(HouseholdInvitation),
+            typeof(HouseholdDevice),
         ];
 
         foreach (var type in mustNeverExport)

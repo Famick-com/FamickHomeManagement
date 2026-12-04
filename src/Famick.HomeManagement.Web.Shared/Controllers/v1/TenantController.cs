@@ -1,6 +1,7 @@
 using Famick.HomeManagement.Core.DTOs.Tenant;
 using Famick.HomeManagement.Core.Interfaces;
 using FluentValidation;
+using Famick.HomeManagement.Web.Shared.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -31,7 +32,9 @@ public class TenantController : ApiControllerBase
     /// <summary>
     /// Gets the current tenant's information including address
     /// </summary>
+    /// <remarks>A household device calls it to confirm its sign-in and show whose household it is.</remarks>
     [HttpGet]
+    [AllowHouseholdDevice]
     [ProducesResponseType(typeof(TenantDto), 200)]
     [ProducesResponseType(401)]
     [ProducesResponseType(404)]

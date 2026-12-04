@@ -284,7 +284,10 @@ builder.Services.AddAuthentication(options =>
         NameClaimType = "sub",  // Use "sub" claim as the user identifier
         RoleClaimType = "role"  // Match short claim name when MapInboundClaims is false
     };
+    // A household device credential is not a JWT; hand it to the device scheme.
+    options.ForwardDefaultSelector = HouseholdDeviceAuthenticationExtensions.SelectScheme;
 })
+.AddHouseholdDevice()
 .AddHaIngress()
 .AddHaIngressOrFallbackPolicyScheme(JwtBearerDefaults.AuthenticationScheme);
 
@@ -573,6 +576,10 @@ app.UseRouting();
 app.UseMiddleware<TenantResolutionMiddleware>();
 
 app.UseAuthentication();
+
+// A household device may call only the endpoints marked for devices. Straight after AuthN, so
+// nothing later in the pipeline treats a device as a member.
+app.UseHouseholdDeviceGate();
 
 // Phase 1 — destination-side JWT revocation. Runs immediately after AuthN so a
 // stale-iat token is rejected before any flow-specific middleware (must_change_password,
