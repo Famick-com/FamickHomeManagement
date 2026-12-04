@@ -86,15 +86,15 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
     }
 
     [Fact]
-    public async Task A_member_can_still_approve_when_the_device_polls_between_reading_and_answering()
+    public async Task A_member_can_still_approve_however_often_the_device_polls_between_reading_and_answering()
     {
         var (tenantId, userId) = await SeedHouseholdAsync();
         var codes = await Service(ContextFor(null)).StartAsync("TV", VerificationUri);
-        var pollsOnce = new PollsAfterFirstReadStore(_store, () => Service(ContextFor(null)).RedeemAsync(codes.DeviceCode));
+        var pollsBetween = new PollsAfterReadsStore(_store, times: 20, () => Service(ContextFor(null)).RedeemAsync(codes.DeviceCode));
 
-        (await Service(ContextFor(null), pollsOnce).ApproveAsync(codes.UserCode, tenantId, userId, null)).Should().BeTrue();
+        (await Service(ContextFor(null), pollsBetween).ApproveAsync(codes.UserCode, tenantId, userId, null)).Should().BeTrue();
 
-        pollsOnce.Polled.Should().BeTrue();
+        pollsBetween.Polls.Should().Be(20);
         _clock.Advance(TimeSpan.FromSeconds(5));
         (await Service(ContextFor(null)).RedeemAsync(codes.DeviceCode)).Token.Should().NotBeNull();
     }
@@ -340,19 +340,19 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
     }
 
     /// <summary>
-    /// Lets the device poll once, straight after the first lookup by user code, so a member's
-    /// answer is made against a sign-in that has since changed.
+    /// Lets the device poll straight after each of the first <c>times</c> lookups by user code, so
+    /// a member's answer keeps being made against a sign-in that has since changed.
     /// </summary>
-    private sealed class PollsAfterFirstReadStore(IDeviceAuthorizationStore inner, Func<Task> poll) : IDeviceAuthorizationStore
+    private sealed class PollsAfterReadsStore(IDeviceAuthorizationStore inner, int times, Func<Task> poll) : IDeviceAuthorizationStore
     {
-        public bool Polled { get; private set; }
+        public int Polls { get; private set; }
 
         public async Task<DeviceAuthorization?> FindByUserCodeAsync(string userCode, CancellationToken cancellationToken = default)
         {
             var found = await inner.FindByUserCodeAsync(userCode, cancellationToken);
-            if (!Polled)
+            if (Polls < times)
             {
-                Polled = true;
+                Polls++;
                 await poll();
             }
             return found;

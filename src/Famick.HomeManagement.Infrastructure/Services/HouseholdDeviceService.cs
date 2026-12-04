@@ -259,9 +259,11 @@ public class HouseholdDeviceService : IHouseholdDeviceService
     {
         // A poll between reading the sign-in and answering it changes the stored value (its last
         // poll time), so the swap fails although the code is still waiting. Read it again and
-        // retry; a device polling every few seconds can't keep winning.
-        for (var attempt = 0; attempt < 5; attempt++)
+        // retry for as long as it is waiting. Each failed swap means a poll's write landed, so
+        // this only spins while the device keeps polling, and the code expires in minutes.
+        while (true)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var pending = await FindPendingAsync(userCode, cancellationToken);
             if (pending is null)
             {
@@ -272,7 +274,6 @@ public class HouseholdDeviceService : IHouseholdDeviceService
                 return true;
             }
         }
-        return false;
     }
 
     private async Task<DeviceAuthorization?> FindPendingAsync(string userCode, CancellationToken cancellationToken)
