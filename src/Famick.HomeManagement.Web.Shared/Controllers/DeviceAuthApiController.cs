@@ -59,7 +59,8 @@ public class DeviceAuthApiController : ControllerBase
         try
         {
             var verificationUri = PublicBaseUrl.Resolve(Request) + VerificationPath;
-            var codes = await _devices.StartAsync(request?.ClientName, verificationUri, cancellationToken);
+            var codes = await _devices.StartAsync(
+                request?.ClientName, verificationUri, HttpContext.Connection.RemoteIpAddress, cancellationToken);
             NoStore();
             return Ok(codes);
         }
@@ -104,7 +105,7 @@ public class DeviceAuthApiController : ControllerBase
     [ProducesResponseType(404)]
     public async Task<IActionResult> Pending(string userCode, CancellationToken cancellationToken)
     {
-        var pending = await _devices.GetPendingAsync(userCode, cancellationToken);
+        var pending = await _devices.GetPendingAsync(userCode, HttpContext.Connection.RemoteIpAddress, cancellationToken);
         return pending is null ? CodeNotFound() : Ok(pending);
     }
 
@@ -132,7 +133,9 @@ public class DeviceAuthApiController : ControllerBase
             return Unauthorized(new { error_message = "Sign in to approve a device." });
         }
 
-        return await _devices.ApproveAsync(request.UserCode, tenantId, userId, request.Name, cancellationToken) switch
+        var approval = await _devices.ApproveAsync(
+            request.UserCode, tenantId, userId, request.Name, PublicBaseUrl.Resolve(Request), cancellationToken);
+        return approval switch
         {
             DeviceApprovalResult.Approved => NoContent(),
             DeviceApprovalResult.HouseholdFull => Conflict(new

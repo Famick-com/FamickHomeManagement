@@ -31,7 +31,7 @@ public class DeviceAuthApiControllerTests
 
     private Task<IActionResult> ApproveAnswering(DeviceApprovalResult result)
     {
-        _devices.Setup(d => d.ApproveAsync("BCDF-GHJK", It.IsAny<Guid>(), It.IsAny<Guid>(), null, It.IsAny<CancellationToken>()))
+        _devices.Setup(d => d.ApproveAsync("BCDF-GHJK", It.IsAny<Guid>(), It.IsAny<Guid>(), null, It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(result);
         return _controller.Approve(new ApproveDeviceRequest { UserCode = "BCDF-GHJK" }, CancellationToken.None);
     }

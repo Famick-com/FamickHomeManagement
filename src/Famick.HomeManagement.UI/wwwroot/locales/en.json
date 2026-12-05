@@ -2989,7 +2989,12 @@
       "denied": "Device refused",
       "deniedDetail": "It won't get access. To try again, start over on the TV.",
       "manageDevices": "Manage devices",
-      "done": "Done"
-    }
+      "done": "Done",
+      "startedJustNow": "Started just now",
+      "startedMinutesAgo": "Started {0} min ago",
+      "otherNetwork": "This TV doesn't seem to be on the same network as you. If it isn't in front of you, don't approve it: someone may have sent you their code."
+    },
+    "expired": "Expired",
+    "expiredHint": "Not used for 90 days, so it's signed out. Revoke it, and sign the TV in again with a new code."
   }
 }
