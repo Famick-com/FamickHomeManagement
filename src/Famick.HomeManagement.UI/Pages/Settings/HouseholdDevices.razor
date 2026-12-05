@@ -105,9 +105,20 @@
     private async Task LoadAsync()
     {
         _loading = true;
-        var result = await ApiClient.GetAsync<List<HouseholdDeviceDto>>(Endpoint);
-        _devices = result.IsSuccess ? result.Data ?? [] : null;
-        _loading = false;
+        try
+        {
+            var result = await ApiClient.GetAsync<List<HouseholdDeviceDto>>(Endpoint);
+            _devices = result.IsSuccess ? result.Data ?? [] : null;
+        }
+        catch (Exception ex) when (Unreachable(ex))
+        {
+            // Show the error with Retry rather than loading forever
+            _devices = null;
+        }
+        finally
+        {
+            _loading = false;
+        }
     }
 
     private async Task RenameAsync(HouseholdDeviceDto device)
@@ -133,6 +144,10 @@
                 return;
 
             result = await ApiClient.PutAsync($"{Endpoint}/{device.Id}", new RenameHouseholdDeviceRequest { Name = name });
+        }
+        catch (Exception ex) when (Unreachable(ex))
+        {
+            result = ApiResult.Failure(L["common.error"], 0);
         }
         finally
         {
@@ -169,6 +184,10 @@
 
             result = await ApiClient.DeleteAsync($"{Endpoint}/{device.Id}");
         }
+        catch (Exception ex) when (Unreachable(ex))
+        {
+            result = ApiResult.Failure(L["common.error"], 0);
+        }
         finally
         {
             _working = null;
@@ -185,4 +204,7 @@
         }
         await LoadAsync();
     }
+
+    // The API client returns a result for every response; these mean there wasn't one
+    private static bool Unreachable(Exception ex) => ex is HttpRequestException or TaskCanceledException;
 }

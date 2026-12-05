@@ -73,6 +73,18 @@ public class LinkDevicePageTests
     }
 
     [Fact]
+    public async Task An_unreachable_server_on_arrival_says_so_and_stays_on_the_code()
+    {
+        _api.Setup(a => a.GetAsync<PendingDeviceDto>(PendingEndpoint)).ThrowsAsync(new HttpRequestException());
+
+        await ArriveWithCodeAsync();
+
+        Step.Should().Be(LinkDevice.Step.Enter);
+        Field<string>("_problem").Should().Be("common.error");
+        Field<bool>("_busy").Should().BeFalse();
+    }
+
+    [Fact]
     public async Task A_second_approve_while_the_first_is_sent_is_ignored()
     {
         await ArriveWithCodeAsync();

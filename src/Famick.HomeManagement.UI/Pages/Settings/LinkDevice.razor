@@ -184,6 +184,10 @@
                 _problem = Problem(result);
             }
         }
+        catch (Exception ex) when (Unreachable(ex))
+        {
+            _problem = L["common.error"];
+        }
         finally
         {
             _busy = false;
@@ -213,6 +217,10 @@
                 Answered(result);
             }
         }
+        catch (Exception ex) when (Unreachable(ex))
+        {
+            _problem = L["common.error"];
+        }
         finally
         {
             _busy = false;
@@ -238,11 +246,18 @@
                 Answered(result);
             }
         }
+        catch (Exception ex) when (Unreachable(ex))
+        {
+            _problem = L["common.error"];
+        }
         finally
         {
             _busy = false;
         }
     }
+
+    // The API client returns a result for every response; these mean there wasn't one
+    private static bool Unreachable(Exception ex) => ex is HttpRequestException or TaskCanceledException;
 
     /// <summary>
     /// A refused answer. When the code has gone (expired, or answered elsewhere), start over;

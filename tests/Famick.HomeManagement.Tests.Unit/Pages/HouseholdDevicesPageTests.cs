@@ -99,6 +99,29 @@ public class HouseholdDevicesPageTests
     }
 
     [Fact]
+    public async Task An_unreachable_server_shows_the_error_instead_of_loading_forever()
+    {
+        _api.Setup(a => a.GetAsync<List<HouseholdDeviceDto>>(Endpoint)).ThrowsAsync(new HttpRequestException());
+
+        await (Task)typeof(HouseholdDevices).GetMethod("LoadAsync", Private)!.Invoke(_page, null)!;
+
+        typeof(HouseholdDevices).GetField("_devices", Private)!.GetValue(_page).Should().BeNull();
+        ((bool)typeof(HouseholdDevices).GetField("_loading", Private)!.GetValue(_page)!).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_revoke_that_cannot_reach_the_server_is_reported_not_thrown()
+    {
+        _api.Setup(a => a.DeleteAsync($"{Endpoint}/{_device.Id}")).ThrowsAsync(new HttpRequestException());
+        AskedToRevoke().SetResult(true);
+
+        await Call("RevokeAsync", _device);
+
+        Working.Should().BeNull();
+        _api.Verify(a => a.GetAsync<List<HouseholdDeviceDto>>(Endpoint), Times.Once);
+    }
+
+    [Fact]
     public async Task Rename_sends_the_new_name_trimmed()
     {
         RenameHouseholdDeviceRequest? sent = null;
