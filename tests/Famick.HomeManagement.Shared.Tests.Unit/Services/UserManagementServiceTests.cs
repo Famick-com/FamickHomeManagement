@@ -305,6 +305,10 @@ public class UserManagementServiceTests : IDisposable
     {
         var created = await Service(mailConfigured: false).CreateUserAsync(Request("ann@example.com"), BaseUrl);
         AddDevice(created.UserId);
+        // And one redeemed after the update saved its removals, before the sessions ended
+        _jwtMinIat.Setup(j => j.BumpAsync(created.UserId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .Callback(() => AddDevice(created.UserId))
+            .Returns(Task.CompletedTask);
 
         await Service(mailConfigured: false).UpdateUserAsync(created.UserId, new UpdateUserRequest
         {

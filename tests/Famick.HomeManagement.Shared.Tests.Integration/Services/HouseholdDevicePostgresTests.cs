@@ -1,4 +1,5 @@
 using System.Net;
+using System.Runtime.CompilerServices;
 using Famick.HomeManagement.Core.DTOs.Devices;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Domain.Entities;
@@ -431,6 +432,44 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
                 Times.Once);
     }
 
+    [Fact]
+    public async Task Two_approvals_redeeming_at_once_into_the_last_place_do_not_pass_the_cap()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        await AddDevicesAsync(tenantId, HouseholdDeviceService.MaxDevicesPerHousehold - 1);
+        var devices = Service(ContextFor(null));
+        var first = await devices.StartAsync("First", VerificationUri);
+        var second = await devices.StartAsync("Second", VerificationUri);
+        await devices.ApproveAsync(first.UserCode, tenantId, userId, null, BaseUrl);
+        await devices.ApproveAsync(second.UserCode, tenantId, userId, null, BaseUrl);
+        _clock.Advance(TimeSpan.FromSeconds(5));
+
+        // Both have counted 19 before either saves
+        var bothCounted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var arrivals = new StrongBox<int>();
+        var results = await Task.WhenAll(
+            Service(ContextFor(null, new SaveTogether(bothCounted, arrivals))).RedeemAsync(first.DeviceCode),
+            Service(ContextFor(null, new SaveTogether(bothCounted, arrivals))).RedeemAsync(second.DeviceCode));
+
+        results.Count(r => r.Token is not null).Should().BeLessThanOrEqualTo(1);
+        await using (var db = ContextFor(null))
+        {
+            (await db.HouseholdDevices.IgnoreQueryFilters().CountAsync(d => d.TenantId == tenantId))
+                .Should().BeLessThanOrEqualTo(HouseholdDeviceService.MaxDevicesPerHousehold);
+        }
+
+        _clock.Advance(TimeSpan.FromSeconds(5));
+        var again = new[]
+        {
+            await Service(ContextFor(null)).RedeemAsync(first.DeviceCode),
+            await Service(ContextFor(null)).RedeemAsync(second.DeviceCode)
+        };
+        (results.Concat(again).Count(r => r.Token is not null)).Should().Be(1, "the last place goes to one of them");
+        await using var after = ContextFor(null);
+        (await after.HouseholdDevices.IgnoreQueryFilters().CountAsync(d => d.TenantId == tenantId))
+            .Should().Be(HouseholdDeviceService.MaxDevicesPerHousehold);
+    }
+
     private async Task AddDevicesAsync(Guid tenantId, int count)
     {
         await using var db = ContextFor(null);
@@ -639,6 +678,30 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
                 .AddInterceptors(interceptors)
                 .Options,
             tenantProvider.Object);
+    }
+
+    /// <summary>
+    /// Holds each context's first save until two contexts have reached theirs, so two redemptions
+    /// both count the household before either saves its device.
+    /// </summary>
+    private sealed class SaveTogether(TaskCompletionSource bothArrived, StrongBox<int> arrivals) : SaveChangesInterceptor
+    {
+        private bool _held;
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (!_held)
+            {
+                _held = true;
+                if (Interlocked.Increment(ref arrivals.Value) == 2)
+                {
+                    bothArrived.SetResult();
+                }
+                await bothArrived.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+            }
+            return result;
+        }
     }
 
     /// <summary>

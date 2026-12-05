@@ -347,6 +347,18 @@ public class HouseholdDeviceService : IHouseholdDeviceService
                 var issued = await CreateDeviceAsync(authorization, cancellationToken);
                 try
                 {
+                    // Two approvals redeeming at once can both pass the count above. Counted again
+                    // with this device saved, whichever of them counts last sees both and steps
+                    // back, so the cap holds; if both count after both saves, both step back and
+                    // the next poll settles it.
+                    if (await _context.HouseholdDevices
+                            .IgnoreQueryFilters()
+                            .CountAsync(d => d.TenantId == authorization.TenantId, cancellationToken) > MaxDevicesPerHousehold)
+                    {
+                        await WithdrawAsync(issued.DeviceId, cancellationToken);
+                        return DeviceTokenResult.Refused(DeviceTokenError.AuthorizationPending);
+                    }
+
                     // An approval made before the approver's sessions were last ended (a password
                     // change or reset, deactivation, a change of role) is refused. Read after the
                     // device is saved: the password paths sweep the member's devices again once

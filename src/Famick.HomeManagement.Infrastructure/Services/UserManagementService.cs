@@ -169,14 +169,15 @@ public class UserManagementService : IUserManagementService
         // end the tokens already out there. A rename or a reactivation leaves them alone.
         var deactivated = user.IsActive && !request.IsActive;
         var rolesChanged = !user.UserRoles.Select(r => r.Role).ToHashSet().SetEquals(request.Roles);
+        // A device can be approved only by an Editor or Admin, and acts on their standing
+        var losesDevices = deactivated || !request.Roles.Any(r => r is Role.Editor or Role.Admin);
 
         // A member's sign-in email is fixed once their account exists; it is not editable here.
         user.FirstName = request.FirstName.Trim();
         user.LastName = request.LastName.Trim();
         if (deactivated)
             await FeedTokens.RevokeAllForUserAsync(_context, user.Id, cancellationToken);
-        // A device can be approved only by an Editor or Admin, and acts on their standing
-        if (deactivated || !request.Roles.Any(r => r is Role.Editor or Role.Admin))
+        if (losesDevices)
             await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, user.Id, cancellationToken);
         user.IsActive = request.IsActive;
         user.UpdatedAt = DateTime.UtcNow;
@@ -203,6 +204,8 @@ public class UserManagementService : IUserManagementService
 
         if (deactivated || rolesChanged)
             await EndAccessTokensAsync(user.Id, cancellationToken);
+        if (losesDevices)
+            await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, cancellationToken);
 
         _logger.LogInformation("User updated: {Email}, ID: {UserId}", user.Email, user.Id);
 
