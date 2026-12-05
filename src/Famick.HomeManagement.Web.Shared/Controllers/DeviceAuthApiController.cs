@@ -1,5 +1,6 @@
 using Famick.HomeManagement.Core.DTOs.Devices;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Infrastructure.Services;
 using Famick.HomeManagement.Web.Shared.Authorization;
 using Famick.HomeManagement.Web.Shared.Http;
 using Microsoft.AspNetCore.Authorization;
@@ -23,6 +24,12 @@ public class DeviceAuthApiController : ControllerBase
     /// <summary>Where members approve a device; the page lives in the web app.</summary>
     private const string VerificationPath = "/link";
 
+    /// <summary>
+    /// The anonymous requests carry a name or a code, nothing near this size. The default limit is
+    /// 30 MB, which is a lot to accept from anyone who asks.
+    /// </summary>
+    private const long AnonymousBodyLimit = 4 * 1024;
+
     private readonly IHouseholdDeviceService _devices;
     private readonly ITenantProvider _tenantProvider;
     private readonly ILogger<DeviceAuthApiController> _logger;
@@ -42,6 +49,7 @@ public class DeviceAuthApiController : ControllerBase
     /// </summary>
     [HttpPost("code")]
     [AllowAnonymous]
+    [RequestSizeLimit(AnonymousBodyLimit)]
     [ProducesResponseType(typeof(DeviceCodeResponse), 200)]
     [ProducesResponseType(503)]
     public async Task<IActionResult> Code(
@@ -51,13 +59,15 @@ public class DeviceAuthApiController : ControllerBase
         try
         {
             var verificationUri = PublicBaseUrl.Resolve(Request) + VerificationPath;
-            var codes = await _devices.StartAsync(request?.ClientName, verificationUri, cancellationToken);
+            var codes = await _devices.StartAsync(
+                request?.ClientName, verificationUri, HttpContext.Connection.RemoteIpAddress, cancellationToken);
             NoStore();
             return Ok(codes);
         }
         catch (InvalidOperationException ex)
         {
-            _logger.LogWarning(ex, "Refused to start a device sign-in");
+            // Refusals come in floods when they come at all; the message is enough
+            _logger.LogWarning("Refused to start a device sign-in: {Reason}", ex.Message);
             return StatusCode(503, new { error_message = "Too many device sign-ins are in progress. Try again in a few minutes." });
         }
     }
@@ -71,6 +81,7 @@ public class DeviceAuthApiController : ControllerBase
     /// </remarks>
     [HttpPost("token")]
     [AllowAnonymous]
+    [RequestSizeLimit(AnonymousBodyLimit)]
     [ProducesResponseType(typeof(DeviceTokenResponse), 200)]
     [ProducesResponseType(typeof(DeviceTokenError), 400)]
     public async Task<IActionResult> Token(
@@ -94,7 +105,7 @@ public class DeviceAuthApiController : ControllerBase
     [ProducesResponseType(404)]
     public async Task<IActionResult> Pending(string userCode, CancellationToken cancellationToken)
     {
-        var pending = await _devices.GetPendingAsync(userCode, cancellationToken);
+        var pending = await _devices.GetPendingAsync(userCode, HttpContext.Connection.RemoteIpAddress, cancellationToken);
         return pending is null ? CodeNotFound() : Ok(pending);
     }
 
@@ -112,6 +123,7 @@ public class DeviceAuthApiController : ControllerBase
     [ProducesResponseType(401)]
     [ProducesResponseType(403)]
     [ProducesResponseType(404)]
+    [ProducesResponseType(409)]
     public async Task<IActionResult> Approve(
         [FromBody] ApproveDeviceRequest request,
         CancellationToken cancellationToken)
@@ -121,9 +133,17 @@ public class DeviceAuthApiController : ControllerBase
             return Unauthorized(new { error_message = "Sign in to approve a device." });
         }
 
-        return await _devices.ApproveAsync(request.UserCode, tenantId, userId, request.Name, cancellationToken)
-            ? NoContent()
-            : CodeNotFound();
+        var approval = await _devices.ApproveAsync(
+            request.UserCode, tenantId, userId, request.Name, PublicBaseUrl.Resolve(Request), cancellationToken);
+        return approval switch
+        {
+            DeviceApprovalResult.Approved => NoContent(),
+            DeviceApprovalResult.HouseholdFull => Conflict(new
+            {
+                error_message = $"This household already has {HouseholdDeviceService.MaxDevicesPerHousehold} devices. Remove one in Settings, Devices, then approve this one."
+            }),
+            _ => CodeNotFound()
+        };
     }
 
     /// <summary>

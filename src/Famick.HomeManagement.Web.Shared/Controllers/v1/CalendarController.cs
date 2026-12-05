@@ -240,6 +240,8 @@ public class CalendarController : ApiControllerBase
     {
         var currentUserId = GetCurrentUserId();
         var users = await _userManagementService.GetAllUsersAsync(cancellationToken);
+        // A household device shows who is who, and has no use for how to email them
+        var device = User.IsHouseholdDevice();
 
         var members = users
             .Where(u => u.IsActive)
@@ -247,7 +249,7 @@ public class CalendarController : ApiControllerBase
             {
                 Id = u.Id,
                 DisplayName = $"{u.FirstName} {u.LastName}".Trim(),
-                Email = u.Email,
+                Email = device ? null : u.Email,
                 IsCurrentUser = u.Id == currentUserId
             })
             .ToList();

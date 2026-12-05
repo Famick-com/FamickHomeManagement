@@ -296,6 +296,51 @@ public class UserManagementServiceTests : IDisposable
         VerifyAccessTokensEnded(created.UserId, since);
     }
 
+    [Theory]
+    [InlineData(Role.Viewer, true, false)]
+    [InlineData(Role.Editor, false, false)]
+    [InlineData(Role.Editor, true, true)]
+    [InlineData(Role.Admin, true, true)]
+    public async Task A_members_devices_go_when_they_could_no_longer_approve_one(Role role, bool active, bool kept)
+    {
+        var created = await Service(mailConfigured: false).CreateUserAsync(Request("ann@example.com"), BaseUrl);
+        AddDevice(created.UserId);
+
+        await Service(mailConfigured: false).UpdateUserAsync(created.UserId, new UpdateUserRequest
+        {
+            FirstName = "Ann", LastName = "Example", Roles = [role], IsActive = active
+        });
+
+        (await _context.HouseholdDevices.AnyAsync()).Should().Be(kept);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_reset_removes_the_members_devices(bool mailConfigured)
+    {
+        var user = await MemberWithASessionAsync();
+        AddDevice(user.Id);
+        // And one redeemed after the reset saved its removals, before the sessions ended
+        _jwtMinIat.Setup(j => j.BumpAsync(user.Id, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .Callback(() => AddDevice(user.Id))
+            .Returns(Task.CompletedTask);
+
+        await Service(mailConfigured).AdminResetPasswordAsync(user.Id, new AdminResetPasswordRequest(), BaseUrl);
+
+        (await _context.HouseholdDevices.AnyAsync()).Should().BeFalse();
+    }
+
+    private void AddDevice(Guid approvedBy)
+    {
+        _context.HouseholdDevices.Add(new HouseholdDevice
+        {
+            Id = Guid.NewGuid(), TenantId = _tenantId, Name = "TV", TokenHash = Guid.NewGuid().ToString("N"),
+            ApprovedByUserId = approvedBy
+        });
+        _context.SaveChanges();
+    }
+
     [Fact]
     public async Task A_token_issued_before_a_role_change_is_older_than_the_stored_minimum()
     {

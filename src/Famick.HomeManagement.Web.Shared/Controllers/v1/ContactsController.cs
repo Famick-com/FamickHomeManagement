@@ -68,6 +68,8 @@ public class ContactsController : ApiControllerBase
         _logger.LogInformation("Listing contacts for tenant {TenantId}", TenantId);
 
         var result = await _contactService.ListAsync(filter, ct);
+        if (User.IsHouseholdDevice())
+            result.Items.ForEach(contact => contact.ForDevice());
 
         return ApiResponse(result);
     }
@@ -110,7 +112,7 @@ public class ContactsController : ApiControllerBase
             return NotFoundResponse("Contact not found");
         }
 
-        return ApiResponse(contact);
+        return ApiResponse(User.IsHouseholdDevice() ? contact.ForDevice() : contact);
     }
 
     /// <summary>
@@ -222,6 +224,8 @@ public class ContactsController : ApiControllerBase
         _logger.LogInformation("Listing contact groups for tenant {TenantId}", TenantId);
 
         var result = await _contactService.ListGroupsAsync(filter, ct);
+        if (User.IsHouseholdDevice())
+            result.Items.ForEach(group => group.ForDevice());
 
         return ApiResponse(result);
     }

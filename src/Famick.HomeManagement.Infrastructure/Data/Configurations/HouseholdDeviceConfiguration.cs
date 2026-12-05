@@ -62,7 +62,8 @@ public class HouseholdDeviceConfiguration : IEntityTypeConfiguration<HouseholdDe
         builder.HasIndex(d => d.TenantId)
             .HasDatabaseName("ix_household_devices_tenant_id");
 
-        // The device stays when the member who approved it leaves
+        // A member's devices are removed when they leave (HouseholdMemberDeparture), and a device
+        // whose approver is gone is refused anyway; SetNull only keeps a delete from failing here
         builder.HasOne(d => d.ApprovedByUser)
             .WithMany()
             .HasForeignKey(d => d.ApprovedByUserId)

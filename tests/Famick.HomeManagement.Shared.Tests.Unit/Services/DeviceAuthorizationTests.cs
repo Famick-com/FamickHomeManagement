@@ -45,6 +45,23 @@ public class DeviceAuthorizationTests
         DeviceUserCodes.Normalize(typed).Should().BeNull();
     }
 
+    [Theory]
+    [InlineData("203.0.113.5", "203.0.113.5")]
+    [InlineData("::ffff:203.0.113.5", "203.0.113.5")]
+    [InlineData("10.0.0.4", "local")]
+    [InlineData("172.20.1.1", "local")]
+    [InlineData("192.168.1.20", "local")]
+    [InlineData("127.0.0.1", "local")]
+    [InlineData("::1", "local")]
+    [InlineData("fd12:3456::1", "local")]
+    [InlineData("fe80::1", "local")]
+    [InlineData("172.32.0.1", "172.32.0.1")]
+    [InlineData("2001:db8:1:2::10", "20010db800010002/64")]
+    public void A_network_is_an_ipv4_address_an_ipv6_64_or_local(string address, string network)
+    {
+        HouseholdDeviceService.NetworkOf(System.Net.IPAddress.Parse(address)).Should().Be(network);
+    }
+
     [Fact]
     public async Task Only_the_caller_holding_the_current_value_can_change_or_remove_it()
     {
