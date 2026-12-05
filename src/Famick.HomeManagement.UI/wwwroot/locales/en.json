@@ -2950,5 +2950,46 @@
       "title": "Your private contacts",
       "description": "The household export leaves out contacts you kept private or shared only with particular people. Download those, with your profile, here."
     }
+  },
+  "devices": {
+    "title": "Devices",
+    "description": "TVs signed in to show the household's dashboard",
+    "intro": "TVs signed in to show the household's calendar, members and shopping lists. Revoking one signs it out at once.",
+    "linkDevice": "Link a device",
+    "empty": "No devices are signed in. Open Famick on a TV, then enter the code it shows under Link a device.",
+    "name": "Name",
+    "approvedBy": "Approved by",
+    "added": "Added",
+    "lastUsed": "Last used",
+    "formerMember": "A former member",
+    "rename": "Rename",
+    "renameTitle": "Rename device",
+    "renamed": "Device renamed",
+    "revoke": "Revoke",
+    "revokeTitle": "Revoke device?",
+    "revokeConfirm": "{0} will be signed out, and will need a new code to sign in again.",
+    "revoked": "Device revoked",
+    "loadFailed": "Devices couldn't be loaded.",
+    "link": {
+      "title": "Link a device",
+      "enterCode": "Enter the code shown on the TV.",
+      "code": "Code",
+      "continue": "Continue",
+      "notWaiting": "That code isn't waiting for approval. It may have expired; start again on the TV.",
+      "review": "Sign in {0}?",
+      "codeShown": "Code {0}",
+      "warning": "Approve only a TV you can see in front of you. It will show the household's calendar, members and shopping lists, and can add to and check off the shopping list.",
+      "deviceName": "Device name",
+      "approve": "Approve",
+      "deny": "Deny",
+      "editorsOnly": "Only an editor or admin can approve a device. You can still deny it.",
+      "confirmToApprove": "Confirm it's you to approve the device.",
+      "approved": "{0} is signed in",
+      "approvedDetail": "It will show the dashboard in a few seconds. You can rename or revoke it in Settings under Devices.",
+      "denied": "Device refused",
+      "deniedDetail": "It won't get access. To try again, start over on the TV.",
+      "manageDevices": "Manage devices",
+      "done": "Done"
+    }
   }
 }

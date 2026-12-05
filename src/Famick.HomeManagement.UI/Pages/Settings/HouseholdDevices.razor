@@ -1,0 +1,188 @@
+@page "/settings/devices"
+@attribute [Authorize]
+@inject IApiClient ApiClient
+@inject ISnackbar Snackbar
+@inject ILocalizer L
+@inject IDialogService DialogService
+@using Famick.HomeManagement.Core.DTOs.Devices
+@using Famick.HomeManagement.UI.Components.Common
+
+@* The TVs signed in to the household. Revoking one takes effect on its next request, since the
+   server looks its credential up every time. *@
+
+<PageTitle>@L["devices.title"] - @L["nav.settings"]</PageTitle>
+
+<MudContainer MaxWidth="MaxWidth.Large" Class="py-4">
+    <MudBreadcrumbs Items="_breadcrumbs" />
+
+    <div class="d-flex align-center flex-wrap gap-2 mb-2">
+        <MudText Typo="Typo.h4">@L["devices.title"]</MudText>
+        <MudSpacer />
+        @if (CanEdit)
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
+                       Href="@Famick.HomeManagement.UI.NavigationManagerExtensions.ToNavTarget(LinkDevice.Route)">
+                @L["devices.linkDevice"]
+            </MudButton>
+        }
+    </div>
+    <MudText Typo="Typo.body1" Color="Color.Secondary" Class="mb-4">@L["devices.intro"]</MudText>
+
+    @if (_loading)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    }
+    else if (_devices == null)
+    {
+        <MudAlert Severity="Severity.Error">@L["devices.loadFailed"]</MudAlert>
+        <MudButton Variant="Variant.Text" Color="Color.Primary" Class="mt-2" OnClick="LoadAsync">@L["common.retry"]</MudButton>
+    }
+    else if (_devices.Count == 0)
+    {
+        <MudText Color="Color.Secondary">@L["devices.empty"]</MudText>
+    }
+    else
+    {
+        <MudTable T="HouseholdDeviceDto" Items="_devices" Hover="true" Dense="true" Breakpoint="Breakpoint.Sm" Elevation="1">
+            <HeaderContent>
+                <MudTh>@L["devices.name"]</MudTh>
+                <MudTh>@L["devices.approvedBy"]</MudTh>
+                <MudTh>@L["devices.added"]</MudTh>
+                <MudTh>@L["devices.lastUsed"]</MudTh>
+                <MudTh></MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="@L["devices.name"]">@context.Name</MudTd>
+                <MudTd DataLabel="@L["devices.approvedBy"]">@(context.ApprovedBy ?? L["devices.formerMember"])</MudTd>
+                <MudTd DataLabel="@L["devices.added"]">@context.CreatedAt.ToLocalTime().ToString("d")</MudTd>
+                <MudTd DataLabel="@L["devices.lastUsed"]">
+                    @(context.LastUsedAt is { } used ? used.ToLocalTime().ToString("g") : L["common.never"])
+                </MudTd>
+                <MudTd>
+                    @if (CanEdit)
+                    {
+                        <MudButton Variant="Variant.Text" Color="Color.Primary" Size="Size.Small"
+                                   Disabled="@(_working == context.Id)"
+                                   OnClick="@(() => RenameAsync(context))">
+                            @L["devices.rename"]
+                        </MudButton>
+                        <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small"
+                                   Disabled="@(_working == context.Id)"
+                                   OnClick="@(() => RevokeAsync(context))">
+                            @L["devices.revoke"]
+                        </MudButton>
+                    }
+                </MudTd>
+            </RowTemplate>
+        </MudTable>
+    }
+</MudContainer>
+
+@code {
+    public const string Route = "/settings/devices";
+
+    private const string Endpoint = "api/v1/devices";
+
+    // Renaming and revoking need an editor, as the server checks.
+    [CascadingParameter(Name = "CanEdit")]
+    private bool CanEdit { get; set; }
+
+    private List<HouseholdDeviceDto>? _devices;
+    private bool _loading = true;
+    private Guid? _working;
+    private List<BreadcrumbItem> _breadcrumbs = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _breadcrumbs = new()
+        {
+            new(L["nav.settings"], "/settings"),
+            new(L["devices.title"], null!, disabled: true),
+        };
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        var result = await ApiClient.GetAsync<List<HouseholdDeviceDto>>(Endpoint);
+        _devices = result.IsSuccess ? result.Data ?? [] : null;
+        _loading = false;
+    }
+
+    private async Task RenameAsync(HouseholdDeviceDto device)
+    {
+        if (_working != null)
+            return;
+
+        // Taken before asking, so a second click while the dialog is open is ignored
+        _working = device.Id;
+        ApiResult result;
+        try
+        {
+            var dialog = await DialogService.ShowAsync<InputDialog>(L["devices.renameTitle"], new DialogParameters
+            {
+                ["Title"] = L["devices.name"],
+                ["InitialValue"] = device.Name,
+                ["ConfirmText"] = L["common.save"],
+                ["Required"] = true
+            }, new DialogOptions { CloseButton = true, MaxWidth = MaxWidth.Small, FullWidth = true });
+            var answer = await dialog.Result;
+            var name = answer is { Canceled: false } ? answer.Data?.ToString()?.Trim() : null;
+            if (string.IsNullOrEmpty(name) || name == device.Name)
+                return;
+
+            result = await ApiClient.PutAsync($"{Endpoint}/{device.Id}", new RenameHouseholdDeviceRequest { Name = name });
+        }
+        finally
+        {
+            _working = null;
+        }
+
+        if (result.IsSuccess)
+        {
+            Snackbar.Add(L["devices.renamed"], Severity.Success);
+        }
+        else
+        {
+            Snackbar.Add(result.ErrorMessage ?? L["common.error"], Severity.Error);
+        }
+        await LoadAsync();
+    }
+
+    private async Task RevokeAsync(HouseholdDeviceDto device)
+    {
+        if (_working != null)
+            return;
+
+        _working = device.Id;
+        ApiResult result;
+        try
+        {
+            var confirmed = await DialogService.ShowMessageBoxAsync(
+                L["devices.revokeTitle"],
+                L["devices.revokeConfirm", device.Name],
+                yesText: L["devices.revoke"],
+                cancelText: L["common.cancel"]);
+            if (confirmed != true)
+                return;
+
+            result = await ApiClient.DeleteAsync($"{Endpoint}/{device.Id}");
+        }
+        finally
+        {
+            _working = null;
+        }
+
+        // Already gone, perhaps revoked from another tab: the list catches up either way
+        if (result.IsSuccess || result.StatusCode == 404)
+        {
+            Snackbar.Add(L["devices.revoked"], Severity.Success);
+        }
+        else
+        {
+            Snackbar.Add(result.ErrorMessage ?? L["common.error"], Severity.Error);
+        }
+        await LoadAsync();
+    }
+}
