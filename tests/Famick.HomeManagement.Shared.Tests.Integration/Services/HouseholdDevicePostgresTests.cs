@@ -304,6 +304,44 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
     }
 
     [Fact]
+    public async Task An_approval_made_before_the_approvers_sessions_ended_is_refused_when_redeemed()
+    {
+        // The member approves, then their password is reset (which removes their devices, but
+        // this one does not exist yet), then the device polls.
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        var devices = Service(ContextFor(null));
+        var codes = await devices.StartAsync("TV", VerificationUri);
+        await devices.ApproveAsync(codes.UserCode, tenantId, userId, null);
+        await EndSessionsAsync(tenantId, userId, _clock.GetUtcNow().AddSeconds(1));
+
+        _clock.Advance(TimeSpan.FromSeconds(5));
+        (await devices.RedeemAsync(codes.DeviceCode)).Error.Should().Be(DeviceTokenError.AccessDenied);
+
+        await using var db = ContextFor(null);
+        (await db.HouseholdDevices.IgnoreQueryFilters().AnyAsync(d => d.TenantId == tenantId)).Should().BeFalse();
+        (await devices.RedeemAsync(codes.DeviceCode)).Error.Should().Be(DeviceTokenError.ExpiredToken, "the approval is spent");
+    }
+
+    [Fact]
+    public async Task An_approval_made_after_the_approvers_sessions_ended_is_redeemed()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        await EndSessionsAsync(tenantId, userId, _clock.GetUtcNow().AddMinutes(-1));
+
+        (await Service(ContextFor(null)).AuthenticateAsync(await SignInDeviceAsync(tenantId, userId))).Should().NotBeNull();
+    }
+
+    private async Task EndSessionsAsync(Guid tenantId, Guid userId, DateTimeOffset at)
+    {
+        await using var db = ContextFor(null);
+        db.UserJwtMinIats.Add(new UserJwtMinIat
+        {
+            Id = Guid.NewGuid(), TenantId = tenantId, UserId = userId, MinIat = at.ToUnixTimeSeconds()
+        });
+        await db.SaveChangesAsync();
+    }
+
+    [Fact]
     public async Task A_full_household_is_refused_and_the_code_waits_until_a_device_is_removed()
     {
         var (tenantId, userId) = await SeedHouseholdAsync();
@@ -318,6 +356,8 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
 
         (await devices.ApproveAsync(codes.UserCode, tenantId, userId, null)).Should().Be(DeviceApprovalResult.HouseholdFull);
         (await devices.GetPendingAsync(codes.UserCode)).Should().NotBeNull("the code is left for after a device is removed");
+        (await devices.ApproveAsync("BCDF-GHJK", tenantId, userId, null))
+            .Should().Be(DeviceApprovalResult.NotWaiting, "removing a device would not bring back a code that isn't waiting");
 
         await using (var db = ContextFor(null))
         {
@@ -334,6 +374,12 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
         // U+202E reverses what follows; U+200B is a zero-width space
         var codes = await devices.StartAsync("\u202EVT\u200B moor gniviL", VerificationUri);
         (await devices.GetPendingAsync(codes.UserCode))!.DeviceName.Should().Be("VT moor gniviL");
+
+        // U+E0001 is formatting outside the BMP, written as two UTF-16 halves; the TV emoji is not
+        var tagOnly = await devices.StartAsync("\U000E0001", VerificationUri);
+        (await devices.GetPendingAsync(tagOnly.UserCode))!.DeviceName.Should().Be("Household device");
+        var emoji = await devices.StartAsync("\U0001F4FA Den\U000E0001", VerificationUri);
+        (await devices.GetPendingAsync(emoji.UserCode))!.DeviceName.Should().Be("\U0001F4FA Den");
 
         var longName = await devices.StartAsync(new string('x', 100_000), VerificationUri);
         (await devices.GetPendingAsync(longName.UserCode))!.DeviceName.Should().HaveLength(100);

@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Globalization;
+using System.Text;
 using Famick.HomeManagement.Core.DTOs.Devices;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Domain.Entities;
@@ -121,6 +122,13 @@ public class HouseholdDeviceService : IHouseholdDeviceService
     public async Task<DeviceApprovalResult> ApproveAsync(
         string userCode, Guid tenantId, Guid userId, string? name, CancellationToken cancellationToken = default)
     {
+        // A code that isn't waiting is that, whatever the household holds: removing a device
+        // would not bring it back
+        if (await FindPendingAsync(userCode, cancellationToken) is null)
+        {
+            return DeviceApprovalResult.NotWaiting;
+        }
+
         // Checked before answering, so a household that is full keeps the code waiting for after
         // a device is removed. Two approvals at once can pass it together; it is a ceiling, not a count.
         var devices = await _context.HouseholdDevices
@@ -137,6 +145,7 @@ public class HouseholdDeviceService : IHouseholdDeviceService
             Status = DeviceAuthorizationStatus.Approved,
             TenantId = tenantId,
             ApprovedByUserId = userId,
+            ApprovedAt = Now,
             DeviceName = cleanedName ?? pending.DeviceName
         }, cancellationToken);
 
@@ -184,6 +193,24 @@ public class HouseholdDeviceService : IHouseholdDeviceService
                 // the approval for the next poll. Of two polls that both get this far, the one that
                 // spends the approval hands out its credential; the other withdraws its device.
                 var issued = await CreateDeviceAsync(authorization, cancellationToken);
+
+                // An approval made before the approver's sessions were last ended (a password
+                // change or reset, deactivation, a change of role) is refused. Those paths remove
+                // the member's devices, but this one did not exist yet. Read after the device is
+                // saved, so a reset that removed devices before the save has also raised the time.
+                if (await ApprovalPredatesSessionsEndingAsync(authorization, cancellationToken))
+                {
+                    await _context.HouseholdDevices
+                        .IgnoreQueryFilters()
+                        .Where(d => d.Id == issued.DeviceId)
+                        .ExecuteDeleteAsync(cancellationToken);
+                    await _store.TryRemoveAsync(authorization, cancellationToken);
+                    _logger.LogInformation(
+                        "Refused a device approval for tenant {TenantId}: the approver's sessions ended after it",
+                        authorization.TenantId);
+                    return DeviceTokenResult.Refused(DeviceTokenError.AccessDenied);
+                }
+
                 if (!await _store.TryRemoveAsync(authorization, cancellationToken))
                 {
                     await _context.HouseholdDevices
@@ -288,6 +315,23 @@ public class HouseholdDeviceService : IHouseholdDeviceService
     }
 
     /// <summary>
+    /// Whether the approver's sessions were ended (their <c>jwt_min_iat</c> raised) after the
+    /// approval was made. An approval with no time recorded is treated as made now.
+    /// </summary>
+    private async Task<bool> ApprovalPredatesSessionsEndingAsync(
+        DeviceAuthorization approval, CancellationToken cancellationToken)
+    {
+        var approvedAt = new DateTimeOffset(DateTime.SpecifyKind(approval.ApprovedAt ?? Now, DateTimeKind.Utc))
+            .ToUnixTimeSeconds();
+        var minIat = await _context.UserJwtMinIats
+            .IgnoreQueryFilters()
+            .Where(m => m.UserId == approval.ApprovedByUserId)
+            .Select(m => (long?)m.MinIat)
+            .FirstOrDefaultAsync(cancellationToken);
+        return minIat > approvedAt;
+    }
+
+    /// <summary>
     /// Removes every device <paramref name="userId"/> approved. The caller saves.
     /// </summary>
     /// <remarks>
@@ -384,11 +428,19 @@ public class HouseholdDeviceService : IHouseholdDeviceService
             return null;
         }
 
-        // Whatever survives is cut to NameMaxLength, so there is no need to look further than this
+        // Whatever survives is cut to NameMaxLength, so there is no need to look further than this.
+        // By whole characters (runes): some formatting characters lie outside the BMP, and each of
+        // their UTF-16 halves on its own reads as a surrogate, not as formatting.
         var input = name.Length > NameMaxLength * 4 ? name[..(NameMaxLength * 4)] : name;
-        var cleaned = new string(input
-            .Where(c => !char.IsControl(c) && CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.Format)
-            .ToArray()).Trim();
+        var kept = new StringBuilder(input.Length);
+        foreach (var rune in input.EnumerateRunes())
+        {
+            if (!Rune.IsControl(rune) && Rune.GetUnicodeCategory(rune) != UnicodeCategory.Format)
+            {
+                kept.Append(rune.ToString());
+            }
+        }
+        var cleaned = kept.ToString().Trim();
         if (cleaned.Length > NameMaxLength)
         {
             // Without splitting an emoji or other surrogate pair in half
