@@ -1,6 +1,7 @@
 using Famick.HomeManagement.Core.DTOs.Devices;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Domain.Entities;
+using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Data;
 using Famick.HomeManagement.Infrastructure.Services;
 using Famick.HomeManagement.TestSupport.Containers;
@@ -48,7 +49,7 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
         var pending = await devices.GetPendingAsync(codes.UserCode.ToLowerInvariant().Replace("-", " "));
         pending!.DeviceName.Should().Be("Living Room");
 
-        (await devices.ApproveAsync(codes.UserCode, tenantId, userId, "Den TV")).Should().BeTrue();
+        (await devices.ApproveAsync(codes.UserCode, tenantId, userId, "Den TV")).Should().Be(DeviceApprovalResult.Approved);
         _clock.Advance(TimeSpan.FromSeconds(5));
         var issued = await devices.RedeemAsync(codes.DeviceCode);
 
@@ -92,7 +93,7 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
         var codes = await Service(ContextFor(null)).StartAsync("TV", VerificationUri);
         var pollsBetween = new PollsAfterReadsStore(_store, times: 20, () => Service(ContextFor(null)).RedeemAsync(codes.DeviceCode));
 
-        (await Service(ContextFor(null), pollsBetween).ApproveAsync(codes.UserCode, tenantId, userId, null)).Should().BeTrue();
+        (await Service(ContextFor(null), pollsBetween).ApproveAsync(codes.UserCode, tenantId, userId, null)).Should().Be(DeviceApprovalResult.Approved);
 
         pollsBetween.Polls.Should().Be(20);
         _clock.Advance(TimeSpan.FromSeconds(5));
@@ -141,7 +142,7 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
         var codes = await devices.StartAsync("TV", VerificationUri);
 
         (await devices.DenyAsync(codes.UserCode)).Should().BeTrue();
-        (await devices.ApproveAsync(codes.UserCode, tenantId, userId, null)).Should().BeFalse();
+        (await devices.ApproveAsync(codes.UserCode, tenantId, userId, null)).Should().Be(DeviceApprovalResult.NotWaiting);
 
         (await devices.RedeemAsync(codes.DeviceCode)).Error.Should().Be(DeviceTokenError.AccessDenied);
         (await devices.RedeemAsync(codes.DeviceCode)).Error.Should().Be(DeviceTokenError.ExpiredToken);
@@ -157,7 +158,7 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
         _clock.Advance(TimeSpan.FromMinutes(10));
 
         (await devices.GetPendingAsync(codes.UserCode)).Should().BeNull();
-        (await devices.ApproveAsync(codes.UserCode, tenantId, userId, null)).Should().BeFalse();
+        (await devices.ApproveAsync(codes.UserCode, tenantId, userId, null)).Should().Be(DeviceApprovalResult.NotWaiting);
         (await devices.RedeemAsync(codes.DeviceCode)).Error.Should().Be(DeviceTokenError.ExpiredToken);
     }
 
@@ -194,6 +195,8 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
     [InlineData("")]
     [InlineData("fhd_")]
     [InlineData("fhd_not-a-credential")]
+    [InlineData("fhd_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")]
+    [InlineData("fhd_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA!")]
     [InlineData("eyJhbGciOiJIUzI1NiJ9.e30.sig")]
     public async Task Anything_but_an_issued_credential_signs_nobody_in(string credential)
     {
@@ -243,20 +246,97 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
         await nothingLeft.Should().ThrowAsync<ArgumentException>();
     }
 
-    [Fact]
-    public async Task A_device_outlives_the_member_who_approved_it()
+    [Theory]
+    [InlineData("deleted")]
+    [InlineData("deactivated")]
+    [InlineData("now a viewer")]
+    [InlineData("leaving")]
+    [InlineData("household leaving")]
+    public async Task A_device_stops_working_once_its_approver_could_no_longer_approve_it(string change)
     {
+        // The paths that end a member's standing also remove their devices; this is the check
+        // that holds even when one of them doesn't.
         var (tenantId, userId) = await SeedHouseholdAsync();
         var credential = await SignInDeviceAsync(tenantId, userId);
 
         await using (var db = ContextFor(null))
         {
-            await db.Users.Where(u => u.Id == userId).ExecuteDeleteAsync();
+            var users = db.Users.IgnoreQueryFilters().Where(u => u.Id == userId);
+            _ = change switch
+            {
+                "deleted" => await users.ExecuteDeleteAsync(),
+                "deactivated" => await users.ExecuteUpdateAsync(s => s.SetProperty(u => u.IsActive, false)),
+                "now a viewer" => await db.UserRoles.IgnoreQueryFilters().Where(r => r.UserId == userId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(r => r.Role, Role.Viewer)),
+                "leaving" => await users.ExecuteUpdateAsync(s => s.SetProperty(u => u.DeletionRequestedAt, DateTime.UtcNow)),
+                _ => await db.Tenants.Where(t => t.Id == tenantId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(t => t.DeletionRequestedAt, DateTime.UtcNow)),
+            };
         }
 
-        (await Service(ContextFor(null)).AuthenticateAsync(credential)).Should().NotBeNull();
-        await using var scoped = ContextFor(tenantId);
-        (await Service(scoped).ListAsync()).Single().ApprovedBy.Should().BeNull();
+        (await Service(ContextFor(null)).AuthenticateAsync(credential)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_device_approved_by_an_admin_works()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync(Role.Admin);
+
+        (await Service(ContextFor(null)).AuthenticateAsync(await SignInDeviceAsync(tenantId, userId))).Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task Removing_a_members_devices_leaves_everyone_elses()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        var otherId = await AddMemberAsync(tenantId);
+        var theirs = await SignInDeviceAsync(tenantId, userId, "Theirs");
+        var others = await SignInDeviceAsync(tenantId, otherId, "Other's");
+
+        await using (var db = ContextFor(null))
+        {
+            await HouseholdDeviceService.RemoveAllApprovedByAsync(db, userId, CancellationToken.None);
+            await db.SaveChangesAsync();
+        }
+
+        (await Service(ContextFor(null)).AuthenticateAsync(theirs)).Should().BeNull();
+        (await Service(ContextFor(null)).AuthenticateAsync(others)).Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task A_full_household_is_refused_and_the_code_waits_until_a_device_is_removed()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        await using (var db = ContextFor(null))
+        {
+            db.HouseholdDevices.AddRange(Enumerable.Range(0, HouseholdDeviceService.MaxDevicesPerHousehold).Select(i =>
+                new HouseholdDevice { Id = Guid.NewGuid(), TenantId = tenantId, Name = $"TV {i}", TokenHash = Guid.NewGuid().ToString("N") }));
+            await db.SaveChangesAsync();
+        }
+        var devices = Service(ContextFor(null));
+        var codes = await devices.StartAsync("One more", VerificationUri);
+
+        (await devices.ApproveAsync(codes.UserCode, tenantId, userId, null)).Should().Be(DeviceApprovalResult.HouseholdFull);
+        (await devices.GetPendingAsync(codes.UserCode)).Should().NotBeNull("the code is left for after a device is removed");
+
+        await using (var db = ContextFor(null))
+        {
+            await db.HouseholdDevices.Where(d => d.TenantId == tenantId).Take(1).ExecuteDeleteAsync();
+        }
+        (await Service(ContextFor(null)).ApproveAsync(codes.UserCode, tenantId, userId, null)).Should().Be(DeviceApprovalResult.Approved);
+    }
+
+    [Fact]
+    public async Task A_name_loses_invisible_formatting_and_anything_past_its_length()
+    {
+        var devices = Service(ContextFor(null));
+
+        // U+202E reverses what follows; U+200B is a zero-width space
+        var codes = await devices.StartAsync("\u202EVT\u200B moor gniviL", VerificationUri);
+        (await devices.GetPendingAsync(codes.UserCode))!.DeviceName.Should().Be("VT moor gniviL");
+
+        var longName = await devices.StartAsync(new string('x', 100_000), VerificationUri);
+        (await devices.GetPendingAsync(longName.UserCode))!.DeviceName.Should().HaveLength(100);
     }
 
     private async Task<string> SignInDeviceAsync(Guid tenantId, Guid userId, string name = "TV")
@@ -273,12 +353,23 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
         return await db.HouseholdDevices.Where(d => d.TenantId == tenantId).Select(d => d.LastUsedAt).SingleAsync();
     }
 
-    private async Task<(Guid TenantId, Guid UserId)> SeedHouseholdAsync()
+    private async Task<(Guid TenantId, Guid UserId)> SeedHouseholdAsync(Role role = Role.Editor)
     {
         var tenantId = Guid.NewGuid();
+        await using (var db = ContextFor(null))
+        {
+            db.Tenants.Add(new Tenant { Id = tenantId, Name = "Household" });
+            await db.SaveChangesAsync();
+        }
+        return (tenantId, await AddMemberAsync(tenantId, role));
+    }
+
+    /// <summary>A member who can approve a device unless <paramref name="role"/> says otherwise.</summary>
+    private async Task<Guid> AddMemberAsync(Guid tenantId, Role role = Role.Editor)
+    {
         var userId = Guid.NewGuid();
         await using var db = ContextFor(null);
-        db.Tenants.Add(new Tenant { Id = tenantId, Name = "Household" });
+        db.UserRoles.Add(new UserRole { Id = Guid.NewGuid(), TenantId = tenantId, UserId = userId, Role = role });
         db.Users.Add(new User
         {
             Id = userId,
@@ -291,7 +382,7 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
             IsActive = true
         });
         await db.SaveChangesAsync();
-        return (tenantId, userId);
+        return userId;
     }
 
     private HouseholdDeviceService Service(HomeManagementDbContext db, IDeviceAuthorizationStore? store = null) =>

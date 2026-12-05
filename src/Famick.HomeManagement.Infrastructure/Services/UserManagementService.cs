@@ -175,6 +175,9 @@ public class UserManagementService : IUserManagementService
         user.LastName = request.LastName.Trim();
         if (deactivated)
             await FeedTokens.RevokeAllForUserAsync(_context, user.Id, cancellationToken);
+        // A device can be approved only by an Editor or Admin, and acts on their standing
+        if (deactivated || !request.Roles.Any(r => r is Role.Editor or Role.Admin))
+            await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, user.Id, cancellationToken);
         user.IsActive = request.IsActive;
         user.UpdatedAt = DateTime.UtcNow;
 
@@ -281,6 +284,7 @@ public class UserManagementService : IUserManagementService
 
         await FeedTokens.RevokeAllForUserAsync(_context, userId, cancellationToken);
         await PasswordResetLinks.RevokeAllForUserAsync(_context, userId, cancellationToken);
+        await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, userId, cancellationToken);
 
         if (mailEnabled)
         {

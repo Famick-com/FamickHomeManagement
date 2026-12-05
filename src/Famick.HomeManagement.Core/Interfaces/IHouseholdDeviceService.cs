@@ -23,10 +23,9 @@ public interface IHouseholdDeviceService
     Task<PendingDeviceDto?> GetPendingAsync(string userCode, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Approves a waiting sign-in for <paramref name="tenantId"/>. Returns false when the code is
-    /// unknown, expired or already answered.
+    /// Approves a waiting sign-in for <paramref name="tenantId"/>.
     /// </summary>
-    Task<bool> ApproveAsync(string userCode, Guid tenantId, Guid userId, string? name, CancellationToken cancellationToken = default);
+    Task<DeviceApprovalResult> ApproveAsync(string userCode, Guid tenantId, Guid userId, string? name, CancellationToken cancellationToken = default);
 
     /// <summary>Refuses a waiting sign-in. Returns false when the code is unknown, expired or already answered.</summary>
     Task<bool> DenyAsync(string userCode, CancellationToken cancellationToken = default);
@@ -67,3 +66,14 @@ public sealed record DeviceTokenResult(DeviceTokenResponse? Token, string? Error
 }
 
 public sealed record AuthenticatedHouseholdDevice(Guid Id, Guid TenantId, string Name);
+
+public enum DeviceApprovalResult
+{
+    Approved,
+
+    /// <summary>The code is unknown, expired or already answered.</summary>
+    NotWaiting,
+
+    /// <summary>The household already has <c>HouseholdDeviceService.MaxDevicesPerHousehold</c> devices.</summary>
+    HouseholdFull
+}

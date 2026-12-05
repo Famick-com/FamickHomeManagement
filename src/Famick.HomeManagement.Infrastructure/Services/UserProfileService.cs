@@ -163,6 +163,7 @@ public class UserProfileService : IUserProfileService
         }
 
         await FeedTokens.RevokeAllForUserAsync(_context, userId, cancellationToken);
+        await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, userId, cancellationToken);
 
         await _context.SaveChangesAsync(cancellationToken);
 

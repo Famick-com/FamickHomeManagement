@@ -145,6 +145,37 @@ public class UserProfileServiceChangePasswordTests : IClassFixture<PostgresConta
     }
 
     [Fact]
+    public async Task ChangePasswordAsync_removes_the_devices_the_member_approved()
+    {
+        var harness = await SeedAsync();
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            seed.HouseholdDevices.Add(new HouseholdDevice
+            {
+                Id = Guid.NewGuid(),
+                TenantId = (await seed.Users.FindAsync(harness.UserId))!.TenantId,
+                Name = "TV",
+                TokenHash = Guid.NewGuid().ToString("N"),
+                ApprovedByUserId = harness.UserId
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        await harness.Service.ChangePasswordAsync(
+            harness.UserId,
+            new ChangePasswordRequest
+            {
+                CurrentPassword = harness.OldPassword,
+                NewPassword = harness.NewPassword,
+                ConfirmPassword = harness.NewPassword
+            });
+
+        await using var verify = _fixture.CreateDbContext();
+        (await verify.HouseholdDevices.IgnoreQueryFilters().AnyAsync(d => d.ApprovedByUserId == harness.UserId))
+            .Should().BeFalse("a device approved with a password that has since changed may not have been the member's doing");
+    }
+
+    [Fact]
     public async Task ChangePasswordAsync_with_wrong_current_password_does_not_bump()
     {
         var harness = await SeedAsync();

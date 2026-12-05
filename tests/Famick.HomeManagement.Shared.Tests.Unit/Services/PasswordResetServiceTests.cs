@@ -149,6 +149,9 @@ public class PasswordResetServiceTests
                 Id = Guid.NewGuid(), UserId = other.Id, TenantId = tenantId,
                 TokenHash = Hash("someone-elses-token"), ExpiresAt = DateTime.UtcNow.AddHours(1),
             });
+        db.HouseholdDevices.AddRange(
+            new HouseholdDevice { Id = Guid.NewGuid(), TenantId = tenantId, Name = "Theirs", TokenHash = "a", ApprovedByUserId = user.Id },
+            new HouseholdDevice { Id = Guid.NewGuid(), TenantId = tenantId, Name = "Other's", TokenHash = "b", ApprovedByUserId = other.Id });
         await db.SaveChangesAsync();
 
         var hasher = new Mock<IPasswordHasher>();
@@ -180,6 +183,9 @@ public class PasswordResetServiceTests
         var links = await db.PasswordResetTokens.AsNoTracking().ToListAsync();
         links.Where(l => l.UserId == user.Id).Should().OnlyContain(l => l.IsUsed);
         links.Single(l => l.UserId == other.Id).IsValid.Should().BeTrue();
+
+        // A device the member approved could have been approved by whoever had their password
+        (await db.HouseholdDevices.Select(d => d.Name).ToListAsync()).Should().Equal("Other's");
     }
 
     private static HomeManagementDbContext NewDb() =>

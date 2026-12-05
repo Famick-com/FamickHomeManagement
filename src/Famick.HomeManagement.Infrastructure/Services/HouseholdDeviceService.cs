@@ -1,6 +1,9 @@
+using System.Buffers;
+using System.Globalization;
 using Famick.HomeManagement.Core.DTOs.Devices;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Domain.Entities;
+using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -14,6 +17,17 @@ public class HouseholdDeviceService : IHouseholdDeviceService
     /// JWT without parsing it, and a secret scanner can recognise one.
     /// </summary>
     public const string CredentialPrefix = "fhd_";
+
+    /// <summary>The prefix and 32 random bytes as unpadded base64url, as <see cref="FeedTokens.Generate"/> writes them.</summary>
+    private static readonly int CredentialLength = CredentialPrefix.Length + 43;
+
+    private static readonly SearchValues<char> Base64UrlChars =
+        SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_");
+
+    /// <summary>
+    /// Far more TVs than a household has, and a bound on how many credentials one member can mint.
+    /// </summary>
+    public const int MaxDevicesPerHousehold = 20;
 
     public static readonly TimeSpan CodeLifetime = TimeSpan.FromMinutes(10);
     public const int PollIntervalSeconds = 5;
@@ -104,9 +118,19 @@ public class HouseholdDeviceService : IHouseholdDeviceService
             };
     }
 
-    public async Task<bool> ApproveAsync(
+    public async Task<DeviceApprovalResult> ApproveAsync(
         string userCode, Guid tenantId, Guid userId, string? name, CancellationToken cancellationToken = default)
     {
+        // Checked before answering, so a household that is full keeps the code waiting for after
+        // a device is removed. Two approvals at once can pass it together; it is a ceiling, not a count.
+        var devices = await _context.HouseholdDevices
+            .IgnoreQueryFilters()
+            .CountAsync(d => d.TenantId == tenantId, cancellationToken);
+        if (devices >= MaxDevicesPerHousehold)
+        {
+            return DeviceApprovalResult.HouseholdFull;
+        }
+
         var cleanedName = CleanName(name);
         var approved = await DecideAsync(userCode, pending => pending with
         {
@@ -120,7 +144,7 @@ public class HouseholdDeviceService : IHouseholdDeviceService
         {
             _logger.LogInformation("User {UserId} approved a device sign-in for tenant {TenantId}", userId, tenantId);
         }
-        return approved;
+        return approved ? DeviceApprovalResult.Approved : DeviceApprovalResult.NotWaiting;
     }
 
     public Task<bool> DenyAsync(string userCode, CancellationToken cancellationToken = default) =>
@@ -178,18 +202,31 @@ public class HouseholdDeviceService : IHouseholdDeviceService
     public async Task<AuthenticatedHouseholdDevice?> AuthenticateAsync(
         string credential, CancellationToken cancellationToken = default)
     {
-        if (!credential.StartsWith(CredentialPrefix, StringComparison.Ordinal))
+        // Anything that could not have been issued is refused before it costs a lookup
+        if (credential.Length != CredentialLength
+            || !credential.StartsWith(CredentialPrefix, StringComparison.Ordinal)
+            || credential.AsSpan(CredentialPrefix.Length).ContainsAnyExcept(Base64UrlChars))
         {
             return null;
         }
 
         // No tenant is known yet: the credential is what says which household this is.
+        // A device acts on its approver's standing, so it works only while they could still
+        // approve it: an active member, not leaving, and an Editor or Admin of the household.
+        // Paths that end that standing also remove the devices; this catches any that don't.
         var hash = FeedTokens.Hash(credential);
         var device = await _context.HouseholdDevices
             .IgnoreQueryFilters()
             .AsNoTracking()
             .Where(d => d.TokenHash == hash
-                && _context.Tenants.IgnoreQueryFilters().Any(t => t.Id == d.TenantId && t.IsActive))
+                && _context.Tenants.IgnoreQueryFilters()
+                    .Any(t => t.Id == d.TenantId && t.IsActive && t.DeletionRequestedAt == null)
+                && _context.Users.IgnoreQueryFilters()
+                    .Any(u => u.Id == d.ApprovedByUserId && u.TenantId == d.TenantId
+                        && u.IsActive && u.DeletionRequestedAt == null)
+                && _context.UserRoles.IgnoreQueryFilters()
+                    .Any(r => r.UserId == d.ApprovedByUserId && r.TenantId == d.TenantId
+                        && (r.Role == Role.Editor || r.Role == Role.Admin)))
             .Select(d => new { d.Id, d.TenantId, d.Name, d.LastUsedAt })
             .FirstOrDefaultAsync(cancellationToken);
         if (device is null)
@@ -248,6 +285,25 @@ public class HouseholdDeviceService : IHouseholdDeviceService
         await _context.SaveChangesAsync(cancellationToken);
         _logger.LogInformation("Revoked household device {DeviceId}", id);
         return true;
+    }
+
+    /// <summary>
+    /// Removes every device <paramref name="userId"/> approved. The caller saves.
+    /// </summary>
+    /// <remarks>
+    /// Called alongside <see cref="FeedTokens.RevokeAllForUserAsync"/>, where a member's standing
+    /// credentials end: losing access, losing the Editor role, leaving, and credential resets. A
+    /// device minted by a member whose account was taken over, or who has since gone, would
+    /// otherwise carry that access forward. Query filters are ignored because some callers, such
+    /// as a reset link or the purge job, run with no tenant.
+    /// </remarks>
+    public static async Task RemoveAllApprovedByAsync(
+        HomeManagementDbContext context, Guid userId, CancellationToken cancellationToken)
+    {
+        context.HouseholdDevices.RemoveRange(await context.HouseholdDevices
+            .IgnoreQueryFilters()
+            .Where(d => d.ApprovedByUserId == userId)
+            .ToListAsync(cancellationToken));
     }
 
     /// <summary>
@@ -314,9 +370,13 @@ public class HouseholdDeviceService : IHouseholdDeviceService
     }
 
     /// <summary>
-    /// A name as typed, or by an unauthenticated device: trimmed, without control characters,
-    /// and short enough to store. Null when nothing is left.
+    /// A name as typed, or by an unauthenticated device: trimmed, without control or invisible
+    /// formatting characters, and short enough to store. Null when nothing is left.
     /// </summary>
+    /// <remarks>
+    /// Formatting characters include the right-to-left override and zero-width marks, which would
+    /// let a device's name read differently from what it says on the approve page.
+    /// </remarks>
     private static string? CleanName(string? name)
     {
         if (name is null)
@@ -324,7 +384,11 @@ public class HouseholdDeviceService : IHouseholdDeviceService
             return null;
         }
 
-        var cleaned = new string(name.Where(c => !char.IsControl(c)).ToArray()).Trim();
+        // Whatever survives is cut to NameMaxLength, so there is no need to look further than this
+        var input = name.Length > NameMaxLength * 4 ? name[..(NameMaxLength * 4)] : name;
+        var cleaned = new string(input
+            .Where(c => !char.IsControl(c) && CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.Format)
+            .ToArray()).Trim();
         if (cleaned.Length > NameMaxLength)
         {
             // Without splitting an emoji or other surrogate pair in half

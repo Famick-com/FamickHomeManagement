@@ -104,6 +104,10 @@ public class MemberDeparturePostgresTests(PostgresContainerFixture fixture)
 
         (await db.Users.IgnoreQueryFilters().AnyAsync(u => u.Id == seed.MemberId)).Should().BeFalse();
 
+        // A device acts on its approver's standing, so the member's go with them
+        (await db.HouseholdDevices.IgnoreQueryFilters().Where(d => d.TenantId == seed.TenantId).Select(d => d.Name).ToListAsync())
+            .Should().Equal("Admin's");
+
         var contacts = await db.Contacts.IgnoreQueryFilters()
             .Where(c => c.TenantId == seed.TenantId)
             .ToDictionaryAsync(c => c.Id);
@@ -227,6 +231,10 @@ public class MemberDeparturePostgresTests(PostgresContainerFixture fixture)
             StockId = Guid.NewGuid().ToString(), TransactionType = "purchase", UserId = memberId,
         };
         db.StockLog.Add(stockLog);
+
+        db.HouseholdDevices.AddRange(
+            new HouseholdDevice { Id = Guid.NewGuid(), TenantId = tenantId, Name = "Member's", TokenHash = Guid.NewGuid().ToString("N"), ApprovedByUserId = memberId },
+            new HouseholdDevice { Id = Guid.NewGuid(), TenantId = tenantId, Name = "Admin's", TokenHash = Guid.NewGuid().ToString("N"), ApprovedByUserId = adminId });
 
         await db.SaveChangesAsync();
 
