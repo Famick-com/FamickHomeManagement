@@ -321,6 +321,10 @@ public class UserManagementServiceTests : IDisposable
     {
         var user = await MemberWithASessionAsync();
         AddDevice(user.Id);
+        // And one redeemed after the reset saved its removals, before the sessions ended
+        _jwtMinIat.Setup(j => j.BumpAsync(user.Id, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .Callback(() => AddDevice(user.Id))
+            .Returns(Task.CompletedTask);
 
         await Service(mailConfigured).AdminResetPasswordAsync(user.Id, new AdminResetPasswordRequest(), BaseUrl);
 

@@ -326,6 +326,97 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
         (await devices.RedeemAsync(codes.DeviceCode)).Error.Should().Be(DeviceTokenError.ExpiredToken, "the approval is spent");
     }
 
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(-1, false)]
+    public async Task An_approval_in_the_same_second_as_the_sessions_ending_is_refused(int secondsFromApproval, bool refused)
+    {
+        // A password change writes the current second, so an approval in that second could be
+        // from either side of it
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        var devices = Service(ContextFor(null));
+        var codes = await devices.StartAsync("TV", VerificationUri);
+        await devices.ApproveAsync(codes.UserCode, tenantId, userId, null, BaseUrl);
+        await EndSessionsAsync(tenantId, userId, _clock.GetUtcNow().AddSeconds(secondsFromApproval));
+
+        _clock.Advance(TimeSpan.FromSeconds(5));
+        var redeemed = await devices.RedeemAsync(codes.DeviceCode);
+
+        (redeemed.Error == DeviceTokenError.AccessDenied).Should().Be(refused);
+    }
+
+    [Fact]
+    public async Task Approvals_past_the_cap_wait_at_redemption_until_a_device_is_removed()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        await AddDevicesAsync(tenantId, HouseholdDeviceService.MaxDevicesPerHousehold - 1);
+        var devices = Service(ContextFor(null));
+        var first = await devices.StartAsync("First", VerificationUri);
+        var second = await devices.StartAsync("Second", VerificationUri);
+        await devices.ApproveAsync(first.UserCode, tenantId, userId, null, BaseUrl);
+        await devices.ApproveAsync(second.UserCode, tenantId, userId, null, BaseUrl);
+        _clock.Advance(TimeSpan.FromSeconds(5));
+
+        (await devices.RedeemAsync(first.DeviceCode)).Token.Should().NotBeNull();
+        (await devices.RedeemAsync(second.DeviceCode)).Error.Should().Be(DeviceTokenError.AuthorizationPending);
+
+        await using (var db = ContextFor(null))
+        {
+            await db.HouseholdDevices.Where(d => d.TenantId == tenantId && d.Name.StartsWith("TV ")).Take(1).ExecuteDeleteAsync();
+        }
+        (await Service(ContextFor(null)).RedeemAsync(second.DeviceCode)).Token.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task A_failure_after_the_device_is_saved_withdraws_it_and_keeps_the_approval()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        var failing = new FailingRemoveStore(_store);
+        var devices = Service(ContextFor(null), failing);
+        var codes = await devices.StartAsync("TV", VerificationUri);
+        await devices.ApproveAsync(codes.UserCode, tenantId, userId, null, BaseUrl);
+        _clock.Advance(TimeSpan.FromSeconds(5));
+
+        var act = () => devices.RedeemAsync(codes.DeviceCode);
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        await using (var db = ContextFor(null))
+        {
+            (await db.HouseholdDevices.IgnoreQueryFilters().AnyAsync(d => d.TenantId == tenantId)).Should().BeFalse();
+        }
+
+        (await Service(ContextFor(null), failing).RedeemAsync(codes.DeviceCode)).Token.Should().NotBeNull();
+        await using var after = ContextFor(null);
+        (await after.HouseholdDevices.IgnoreQueryFilters().CountAsync(d => d.TenantId == tenantId)).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task One_admin_failing_to_get_the_email_does_not_stop_the_rest()
+    {
+        var (tenantId, editorId) = await SeedHouseholdAsync();
+        var firstAdmin = await AddMemberAsync(tenantId, Role.Admin);
+        var secondAdmin = await AddMemberAsync(tenantId, Role.Admin);
+        var messages = new Mock<IMessageService>();
+        messages.Setup(m => m.SendTransactionalAsync(It.IsAny<string>(), It.IsAny<MessageType>(), It.IsAny<IMessageData>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("mailbox unavailable"));
+        var devices = Service(ContextFor(null), services: Services(messages.Object));
+        var codes = await devices.StartAsync("TV", VerificationUri);
+
+        await devices.ApproveAsync(codes.UserCode, tenantId, editorId, null, BaseUrl);
+
+        foreach (var admin in new[] { firstAdmin, secondAdmin })
+            messages.Verify(m => m.SendTransactionalAsync(
+                $"member-{admin:N}@example.com", MessageType.HouseholdDeviceApproved, It.IsAny<IMessageData>(), It.IsAny<CancellationToken>()),
+                Times.Once);
+    }
+
+    private async Task AddDevicesAsync(Guid tenantId, int count)
+    {
+        await using var db = ContextFor(null);
+        db.HouseholdDevices.AddRange(Enumerable.Range(0, count).Select(i =>
+            new HouseholdDevice { Id = Guid.NewGuid(), TenantId = tenantId, Name = $"TV {i}", TokenHash = Guid.NewGuid().ToString("N") }));
+        await db.SaveChangesAsync();
+    }
+
     [Fact]
     public async Task An_approval_made_after_the_approvers_sessions_ended_is_redeemed()
     {
@@ -384,6 +475,10 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
         (await devices.GetPendingAsync(tagOnly.UserCode))!.DeviceName.Should().Be("Household device");
         var emoji = await devices.StartAsync("\U0001F4FA Den\U000E0001", VerificationUri);
         (await devices.GetPendingAsync(emoji.UserCode))!.DeviceName.Should().Be("\U0001F4FA Den");
+
+        // Cut short before filtering, at a length that falls between U+E0001's two halves
+        var cutInTwo = await devices.StartAsync(new string('\u200B', 399) + "\U000E0001", VerificationUri);
+        (await devices.GetPendingAsync(cutInTwo.UserCode))!.DeviceName.Should().Be("Household device");
 
         var longName = await devices.StartAsync(new string('x', 100_000), VerificationUri);
         (await devices.GetPendingAsync(longName.UserCode))!.DeviceName.Should().HaveLength(100);
@@ -584,6 +679,29 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
 
         public Task<bool> TryRemoveAsync(DeviceAuthorization current, CancellationToken cancellationToken = default) =>
             inner.TryRemoveAsync(current, cancellationToken);
+    }
+
+    /// <summary>Throws from the first removal, as an unreachable store would.</summary>
+    private sealed class FailingRemoveStore(IDeviceAuthorizationStore inner) : IDeviceAuthorizationStore
+    {
+        private int _removes;
+
+        public Task<bool> TryRemoveAsync(DeviceAuthorization current, CancellationToken cancellationToken = default) =>
+            Interlocked.Increment(ref _removes) == 1
+                ? throw new InvalidOperationException("store unavailable")
+                : inner.TryRemoveAsync(current, cancellationToken);
+
+        public Task<bool> TryAddAsync(DeviceAuthorization authorization, CancellationToken cancellationToken = default) =>
+            inner.TryAddAsync(authorization, cancellationToken);
+
+        public Task<DeviceAuthorization?> FindByUserCodeAsync(string userCode, CancellationToken cancellationToken = default) =>
+            inner.FindByUserCodeAsync(userCode, cancellationToken);
+
+        public Task<DeviceAuthorization?> FindByDeviceCodeHashAsync(string deviceCodeHash, CancellationToken cancellationToken = default) =>
+            inner.FindByDeviceCodeHashAsync(deviceCodeHash, cancellationToken);
+
+        public Task<bool> TryReplaceAsync(DeviceAuthorization current, DeviceAuthorization updated, CancellationToken cancellationToken = default) =>
+            inner.TryReplaceAsync(current, updated, cancellationToken);
     }
 
     private sealed class ManualClock : TimeProvider

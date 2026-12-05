@@ -176,6 +176,7 @@ public class UserProfileService : IUserProfileService
         // iat is integer seconds and the comparator is iat >= jwt_min_iat.
         var nowSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         await _jwtMinIatService.BumpAsync(userId, nowSeconds, cancellationToken);
+        await HouseholdDeviceService.SweepAllApprovedByAsync(_context, userId, cancellationToken);
 
         _logger.LogInformation("User password changed: {UserId}", userId);
     }

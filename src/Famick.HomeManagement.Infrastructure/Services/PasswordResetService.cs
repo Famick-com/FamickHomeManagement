@@ -249,6 +249,7 @@ public class PasswordResetService : IPasswordResetService
         // Access tokens already issued stop working too. One second ahead because iat is in whole
         // seconds and only an earlier iat is refused, so this also covers the current second.
         await _jwtMinIat.BumpAsync(user.Id, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1, cancellationToken);
+        await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, cancellationToken);
 
         _logger.LogInformation("Password reset completed for user {UserId}, IP: {IP}", user.Id, ipAddress);
 

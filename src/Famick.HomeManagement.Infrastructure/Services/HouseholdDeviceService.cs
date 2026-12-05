@@ -273,14 +273,22 @@ public class HouseholdDeviceService : IHouseholdDeviceService
 
             foreach (var admin in admins)
             {
-                await messages.SendTransactionalAsync(admin.Email, MessageType.HouseholdDeviceApproved, new HouseholdDeviceApprovedData
+                // One address failing is no reason the rest go untold
+                try
                 {
-                    UserName = admin.FirstName,
-                    DeviceName = deviceName,
-                    ApprovedByName = string.IsNullOrWhiteSpace(approver) ? "A member" : approver,
-                    HouseholdName = household ?? "your household",
-                    DevicesLink = baseUrl.TrimEnd('/') + "/settings/devices"
-                }, cancellationToken);
+                    await messages.SendTransactionalAsync(admin.Email, MessageType.HouseholdDeviceApproved, new HouseholdDeviceApprovedData
+                    {
+                        UserName = admin.FirstName,
+                        DeviceName = deviceName,
+                        ApprovedByName = string.IsNullOrWhiteSpace(approver) ? "A member" : approver,
+                        HouseholdName = household ?? "your household",
+                        DevicesLink = baseUrl.TrimEnd('/') + "/settings/devices"
+                    }, cancellationToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogError(ex, "Failed to tell an admin of tenant {TenantId} about a device approval", tenantId);
+                }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -322,35 +330,50 @@ public class HouseholdDeviceService : IHouseholdDeviceService
                 return DeviceTokenResult.Refused(tooSoon ? DeviceTokenError.SlowDown : DeviceTokenError.AuthorizationPending);
 
             default:
+                // Approvals are counted against the cap only as devices, so several approved at once
+                // can meet it here. As at approval, a full household keeps the approval waiting, and
+                // the device keeps polling until one is removed or the code expires.
+                var devices = await _context.HouseholdDevices
+                    .IgnoreQueryFilters()
+                    .CountAsync(d => d.TenantId == authorization.TenantId, cancellationToken);
+                if (devices >= MaxDevicesPerHousehold)
+                {
+                    return DeviceTokenResult.Refused(DeviceTokenError.AuthorizationPending);
+                }
+
                 // The device is saved before the approval is spent, so a save that fails leaves
                 // the approval for the next poll. Of two polls that both get this far, the one that
                 // spends the approval hands out its credential; the other withdraws its device.
                 var issued = await CreateDeviceAsync(authorization, cancellationToken);
-
-                // An approval made before the approver's sessions were last ended (a password
-                // change or reset, deactivation, a change of role) is refused. Those paths remove
-                // the member's devices, but this one did not exist yet. Read after the device is
-                // saved, so a reset that removed devices before the save has also raised the time.
-                if (await ApprovalPredatesSessionsEndingAsync(authorization, cancellationToken))
+                try
                 {
-                    await _context.HouseholdDevices
-                        .IgnoreQueryFilters()
-                        .Where(d => d.Id == issued.DeviceId)
-                        .ExecuteDeleteAsync(cancellationToken);
-                    await _store.TryRemoveAsync(authorization, cancellationToken);
-                    _logger.LogInformation(
-                        "Refused a device approval for tenant {TenantId}: the approver's sessions ended after it",
-                        authorization.TenantId);
-                    return DeviceTokenResult.Refused(DeviceTokenError.AccessDenied);
+                    // An approval made before the approver's sessions were last ended (a password
+                    // change or reset, deactivation, a change of role) is refused. Read after the
+                    // device is saved: the password paths sweep the member's devices again once
+                    // their sessions have ended, so a device saved before that sweep is removed
+                    // by it, and one saved after it is refused here.
+                    if (await ApprovalPredatesSessionsEndingAsync(authorization, cancellationToken))
+                    {
+                        await WithdrawAsync(issued.DeviceId, cancellationToken);
+                        await _store.TryRemoveAsync(authorization, cancellationToken);
+                        _logger.LogInformation(
+                            "Refused a device approval for tenant {TenantId}: the approver's sessions ended after it",
+                            authorization.TenantId);
+                        return DeviceTokenResult.Refused(DeviceTokenError.AccessDenied);
+                    }
+
+                    if (!await _store.TryRemoveAsync(authorization, cancellationToken))
+                    {
+                        await WithdrawAsync(issued.DeviceId, cancellationToken);
+                        return DeviceTokenResult.Refused(DeviceTokenError.ExpiredToken);
+                    }
                 }
-
-                if (!await _store.TryRemoveAsync(authorization, cancellationToken))
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    await _context.HouseholdDevices
-                        .IgnoreQueryFilters()
-                        .Where(d => d.Id == issued.DeviceId)
-                        .ExecuteDeleteAsync(cancellationToken);
-                    return DeviceTokenResult.Refused(DeviceTokenError.ExpiredToken);
+                    // The credential never reaches the device, so neither does the row. The approval
+                    // stays for the next poll.
+                    await WithdrawAsync(issued.DeviceId, CancellationToken.None);
+                    throw;
                 }
 
                 _logger.LogInformation("Household device {DeviceId} signed in to tenant {TenantId}",
@@ -358,6 +381,12 @@ public class HouseholdDeviceService : IHouseholdDeviceService
                 return DeviceTokenResult.Issued(issued);
         }
     }
+
+    private Task WithdrawAsync(Guid deviceId, CancellationToken cancellationToken) =>
+        _context.HouseholdDevices
+            .IgnoreQueryFilters()
+            .Where(d => d.Id == deviceId)
+            .ExecuteDeleteAsync(cancellationToken);
 
     public async Task<AuthenticatedHouseholdDevice?> AuthenticateAsync(
         string credential, CancellationToken cancellationToken = default)
@@ -452,8 +481,14 @@ public class HouseholdDeviceService : IHouseholdDeviceService
 
     /// <summary>
     /// Whether the approver's sessions were ended (their <c>jwt_min_iat</c> raised) after the
-    /// approval was made. An approval with no time recorded is treated as made now.
+    /// approval was made, or in the same second. An approval with no time recorded is treated as
+    /// made now.
     /// </summary>
+    /// <remarks>
+    /// Both are whole seconds, and a password change writes the current second, so an approval in
+    /// the same second could have come either side of it. It is refused, the safe side: the
+    /// member approves again. The reset paths write the next second, which refuses it already.
+    /// </remarks>
     private async Task<bool> ApprovalPredatesSessionsEndingAsync(
         DeviceAuthorization approval, CancellationToken cancellationToken)
     {
@@ -464,7 +499,19 @@ public class HouseholdDeviceService : IHouseholdDeviceService
             .Where(m => m.UserId == approval.ApprovedByUserId)
             .Select(m => (long?)m.MinIat)
             .FirstOrDefaultAsync(cancellationToken);
-        return minIat > approvedAt;
+        return minIat >= approvedAt;
+    }
+
+    /// <summary>
+    /// Removes and saves at once every device <paramref name="userId"/> approved. For the password
+    /// paths, after the member's sessions have ended: a device redeemed between the staged removal
+    /// and the end of the sessions is caught here, and one redeemed later is refused at redemption.
+    /// </summary>
+    public static async Task SweepAllApprovedByAsync(
+        HomeManagementDbContext context, Guid userId, CancellationToken cancellationToken)
+    {
+        await RemoveAllApprovedByAsync(context, userId, cancellationToken);
+        await context.SaveChangesAsync(cancellationToken);
     }
 
     /// <summary>
@@ -567,7 +614,12 @@ public class HouseholdDeviceService : IHouseholdDeviceService
         // Whatever survives is cut to NameMaxLength, so there is no need to look further than this.
         // By whole characters (runes): some formatting characters lie outside the BMP, and each of
         // their UTF-16 halves on its own reads as a surrogate, not as formatting.
-        var input = name.Length > NameMaxLength * 4 ? name[..(NameMaxLength * 4)] : name;
+        var scanned = Math.Min(name.Length, NameMaxLength * 4);
+        if (scanned < name.Length && char.IsHighSurrogate(name[scanned - 1]))
+        {
+            scanned--;
+        }
+        var input = name[..scanned];
         var kept = new StringBuilder(input.Length);
         foreach (var rune in input.EnumerateRunes())
         {

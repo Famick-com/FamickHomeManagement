@@ -34,7 +34,7 @@ public class UserProfileServiceChangePasswordTests : IClassFixture<PostgresConta
         string OldPassword,
         string NewPassword);
 
-    private async Task<TestHarness> SeedAsync()
+    private async Task<TestHarness> SeedAsync(Func<Guid, Guid, Task>? beforeSessionsEnd = null)
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>())
@@ -64,7 +64,9 @@ public class UserProfileServiceChangePasswordTests : IClassFixture<PostgresConta
         }
 
         var db = _fixture.CreateDbContext();
-        var minIatService = new JwtMinIatService(db, NullLogger<JwtMinIatService>.Instance);
+        IJwtMinIatService minIatService = new JwtMinIatService(db, NullLogger<JwtMinIatService>.Instance);
+        if (beforeSessionsEnd is not null)
+            minIatService = new HookedMinIat(minIatService, userId => beforeSessionsEnd(userId, tenantId));
         var lockService = new PostgresUserAdvisoryLockService(
             db, NullLogger<PostgresUserAdvisoryLockService>.Instance);
         var fileUrlService = new Mock<IFileUrlService>().Object;
@@ -173,6 +175,47 @@ public class UserProfileServiceChangePasswordTests : IClassFixture<PostgresConta
         await using var verify = _fixture.CreateDbContext();
         (await verify.HouseholdDevices.IgnoreQueryFilters().AnyAsync(d => d.ApprovedByUserId == harness.UserId))
             .Should().BeFalse("a device approved with a password that has since changed may not have been the member's doing");
+    }
+
+    [Fact]
+    public async Task ChangePasswordAsync_removes_a_device_redeemed_while_the_change_was_saving()
+    {
+        // A device redeemed after the change saved its removals, but before the sessions ended,
+        // sees the old cutoff. The sweep after the sessions end is what catches it.
+        var harness = await SeedAsync(async (userId, tenantId) =>
+        {
+            await using var redeemer = _fixture.CreateDbContext();
+            redeemer.HouseholdDevices.Add(new HouseholdDevice
+            {
+                Id = Guid.NewGuid(), TenantId = tenantId, Name = "TV", TokenHash = Guid.NewGuid().ToString("N"),
+                ApprovedByUserId = userId
+            });
+            await redeemer.SaveChangesAsync();
+        });
+
+        await harness.Service.ChangePasswordAsync(
+            harness.UserId,
+            new ChangePasswordRequest
+            {
+                CurrentPassword = harness.OldPassword,
+                NewPassword = harness.NewPassword,
+                ConfirmPassword = harness.NewPassword
+            });
+
+        await using var verify = _fixture.CreateDbContext();
+        (await verify.HouseholdDevices.IgnoreQueryFilters().AnyAsync(d => d.ApprovedByUserId == harness.UserId)).Should().BeFalse();
+    }
+
+    /// <summary>Runs <paramref name="before"/> as the sessions are about to end.</summary>
+    private sealed class HookedMinIat(IJwtMinIatService inner, Func<Guid, Task> before) : IJwtMinIatService
+    {
+        public Task<long> GetMinIatAsync(Guid userId, CancellationToken ct = default) => inner.GetMinIatAsync(userId, ct);
+
+        public async Task BumpAsync(Guid userId, long newMinIat, CancellationToken ct = default)
+        {
+            await before(userId);
+            await inner.BumpAsync(userId, newMinIat, ct);
+        }
     }
 
     [Fact]
