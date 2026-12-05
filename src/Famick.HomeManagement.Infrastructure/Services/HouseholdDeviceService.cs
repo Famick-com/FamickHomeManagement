@@ -368,10 +368,10 @@ public class HouseholdDeviceService : IHouseholdDeviceService
                         return DeviceTokenResult.Refused(DeviceTokenError.ExpiredToken);
                     }
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch
                 {
-                    // The credential never reaches the device, so neither does the row. The approval
-                    // stays for the next poll.
+                    // The credential never reaches the device, so neither does the row, cancelled
+                    // poll or not. The approval stays for the next poll.
                     await WithdrawAsync(issued.DeviceId, CancellationToken.None);
                     throw;
                 }
@@ -511,7 +511,24 @@ public class HouseholdDeviceService : IHouseholdDeviceService
         HomeManagementDbContext context, Guid userId, CancellationToken cancellationToken)
     {
         await RemoveAllApprovedByAsync(context, userId, cancellationToken);
-        await context.SaveChangesAsync(cancellationToken);
+        while (true)
+        {
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken);
+                return;
+            }
+            catch (DbUpdateConcurrencyException ex) when (ex.Entries.Count > 0)
+            {
+                // A device withdrawn by a refused redemption, or revoked, since it was read is
+                // already gone. Stop tracking it and remove the rest; the caller's other tracked
+                // changes stay as they are.
+                foreach (var entry in ex.Entries)
+                {
+                    entry.State = EntityState.Detached;
+                }
+            }
+        }
     }
 
     /// <summary>

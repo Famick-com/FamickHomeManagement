@@ -10,6 +10,7 @@ using Famick.HomeManagement.Messaging.Interfaces;
 using Famick.HomeManagement.TestSupport.Containers;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
@@ -308,6 +309,24 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
     }
 
     [Fact]
+    public async Task A_sweep_finishes_when_a_device_it_read_is_withdrawn_before_it_saves()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        var withdrawn = await SignInDeviceAsync(tenantId, userId, "Withdrawn");
+        var swept = await SignInDeviceAsync(tenantId, userId, "Swept");
+        var withdrawnId = (await Service(ContextFor(null)).AuthenticateAsync(withdrawn))!.Id;
+
+        await using (var db = ContextFor(null, new WithdrawOnFirstSave(() => ContextFor(null), withdrawnId)))
+        {
+            await HouseholdDeviceService.SweepAllApprovedByAsync(db, userId, CancellationToken.None);
+        }
+
+        (await Service(ContextFor(null)).AuthenticateAsync(swept)).Should().BeNull();
+        await using var after = ContextFor(null);
+        (await after.HouseholdDevices.IgnoreQueryFilters().AnyAsync(d => d.TenantId == tenantId)).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task An_approval_made_before_the_approvers_sessions_ended_is_refused_when_redeemed()
     {
         // The member approves, then their password is reset (which removes their devices, but
@@ -367,18 +386,21 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
         (await Service(ContextFor(null)).RedeemAsync(second.DeviceCode)).Token.Should().NotBeNull();
     }
 
-    [Fact]
-    public async Task A_failure_after_the_device_is_saved_withdraws_it_and_keeps_the_approval()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_failure_after_the_device_is_saved_withdraws_it_and_keeps_the_approval(bool cancelled)
     {
         var (tenantId, userId) = await SeedHouseholdAsync();
-        var failing = new FailingRemoveStore(_store);
+        Exception failure = cancelled ? new OperationCanceledException() : new InvalidOperationException("store unavailable");
+        var failing = new FailingRemoveStore(_store, failure);
         var devices = Service(ContextFor(null), failing);
         var codes = await devices.StartAsync("TV", VerificationUri);
         await devices.ApproveAsync(codes.UserCode, tenantId, userId, null, BaseUrl);
         _clock.Advance(TimeSpan.FromSeconds(5));
 
         var act = () => devices.RedeemAsync(codes.DeviceCode);
-        await act.Should().ThrowAsync<InvalidOperationException>();
+        (await act.Should().ThrowAsync<Exception>()).Which.Should().BeSameAs(failure);
         await using (var db = ContextFor(null))
         {
             (await db.HouseholdDevices.IgnoreQueryFilters().AnyAsync(d => d.TenantId == tenantId)).Should().BeFalse();
@@ -607,13 +629,36 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
         HomeManagementDbContext db, IDeviceAuthorizationStore? store = null, IServiceProvider? services = null) =>
         new(db, store ?? _store, NullLogger<HouseholdDeviceService>.Instance, _clock, services);
 
-    private HomeManagementDbContext ContextFor(Guid? tenantId)
+    private HomeManagementDbContext ContextFor(Guid? tenantId, params IInterceptor[] interceptors)
     {
         var tenantProvider = new Mock<ITenantProvider>();
         tenantProvider.SetupGet(t => t.TenantId).Returns(tenantId);
         return new HomeManagementDbContext(
-            new DbContextOptionsBuilder<HomeManagementDbContext>().UseNpgsql(_fixture.ConnectionString).Options,
+            new DbContextOptionsBuilder<HomeManagementDbContext>()
+                .UseNpgsql(_fixture.ConnectionString)
+                .AddInterceptors(interceptors)
+                .Options,
             tenantProvider.Object);
+    }
+
+    /// <summary>
+    /// Deletes one device from another context just before the first save, as a refused
+    /// redemption withdrawing its device would.
+    /// </summary>
+    private sealed class WithdrawOnFirstSave(Func<HomeManagementDbContext> other, Guid deviceId) : SaveChangesInterceptor
+    {
+        private int _saves;
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _saves) == 1)
+            {
+                await using var db = other();
+                await db.HouseholdDevices.IgnoreQueryFilters().Where(d => d.Id == deviceId).ExecuteDeleteAsync(cancellationToken);
+            }
+            return result;
+        }
     }
 
     /// <summary>
@@ -681,14 +726,16 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
             inner.TryRemoveAsync(current, cancellationToken);
     }
 
-    /// <summary>Throws from the first removal, as an unreachable store would.</summary>
-    private sealed class FailingRemoveStore(IDeviceAuthorizationStore inner) : IDeviceAuthorizationStore
+    /// <summary>
+    /// Throws <c>failure</c> from the first removal, as an unreachable store or a cancelled poll would.
+    /// </summary>
+    private sealed class FailingRemoveStore(IDeviceAuthorizationStore inner, Exception failure) : IDeviceAuthorizationStore
     {
         private int _removes;
 
         public Task<bool> TryRemoveAsync(DeviceAuthorization current, CancellationToken cancellationToken = default) =>
             Interlocked.Increment(ref _removes) == 1
-                ? throw new InvalidOperationException("store unavailable")
+                ? throw failure
                 : inner.TryRemoveAsync(current, cancellationToken);
 
         public Task<bool> TryAddAsync(DeviceAuthorization authorization, CancellationToken cancellationToken = default) =>
