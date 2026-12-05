@@ -49,9 +49,16 @@
                             <MudIcon Icon="@Icons.Material.Filled.Tv" Size="Size.Large" Color="Color.Primary" />
                             <MudText Typo="Typo.h5">@L["devices.link.review", _pending!.DeviceName]</MudText>
                         </div>
-                        <MudText Typo="Typo.body2" Color="Color.Secondary">@L["devices.link.codeShown", _pending.UserCode]</MudText>
+                        <MudText Typo="Typo.body2" Color="Color.Secondary">
+                            @L["devices.link.codeShown", _pending.UserCode] · @Started(_pending.RequestedAt)
+                        </MudText>
                         @* RFC 8628 §5.4: the code could have come from someone else's TV, sent to the member
-                           to approve. Saying what the device will see is the defence the page can offer. *@
+                           to approve. A TV on another network is the sign of that worth stopping for; saying
+                           what the device will see is the rest of what the page can offer. *@
+                        @if (_pending.SameNetwork == false)
+                        {
+                            <MudAlert Severity="Severity.Warning" Dense="true">@L["devices.link.otherNetwork"]</MudAlert>
+                        }
                         <MudAlert Severity="Severity.Info" Dense="true">@L["devices.link.warning"]</MudAlert>
                         @if (CanEdit)
                         {
@@ -271,6 +278,12 @@
             _pending = null;
             _step = Step.Enter;
         }
+    }
+
+    private string Started(DateTime requestedAt)
+    {
+        var minutes = (int)(DateTime.UtcNow - requestedAt).TotalMinutes;
+        return minutes < 1 ? L["devices.link.startedJustNow"] : L["devices.link.startedMinutesAgo", minutes];
     }
 
     private string Problem(ApiResult result) => result switch

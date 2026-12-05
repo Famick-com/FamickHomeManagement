@@ -1,9 +1,12 @@
+using System.Net;
 using Famick.HomeManagement.Core.DTOs.Devices;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Data;
 using Famick.HomeManagement.Infrastructure.Services;
+using Famick.HomeManagement.Messaging.DTOs;
+using Famick.HomeManagement.Messaging.Interfaces;
 using Famick.HomeManagement.TestSupport.Containers;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
@@ -20,6 +23,7 @@ namespace Famick.HomeManagement.Shared.Tests.Integration.Services;
 public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixture>
 {
     private const string VerificationUri = "https://home.example/link";
+    private const string BaseUrl = "https://home.example";
 
     private readonly PostgresContainerFixture _fixture;
     private readonly ManualClock _clock = new();
@@ -49,7 +53,7 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
         var pending = await devices.GetPendingAsync(codes.UserCode.ToLowerInvariant().Replace("-", " "));
         pending!.DeviceName.Should().Be("Living Room");
 
-        (await devices.ApproveAsync(codes.UserCode, tenantId, userId, "Den TV")).Should().Be(DeviceApprovalResult.Approved);
+        (await devices.ApproveAsync(codes.UserCode, tenantId, userId, "Den TV", BaseUrl)).Should().Be(DeviceApprovalResult.Approved);
         _clock.Advance(TimeSpan.FromSeconds(5));
         var issued = await devices.RedeemAsync(codes.DeviceCode);
 
@@ -69,7 +73,7 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
     {
         var (tenantId, userId) = await SeedHouseholdAsync();
         var codes = await Service(ContextFor(null)).StartAsync("TV", VerificationUri);
-        await Service(ContextFor(null)).ApproveAsync(codes.UserCode, tenantId, userId, null);
+        await Service(ContextFor(null)).ApproveAsync(codes.UserCode, tenantId, userId, null, BaseUrl);
 
         // Both polls read the approval before either acts on it: the interleaving where only the
         // store's compare-and-swap stands between the household and two credentials.
@@ -93,7 +97,7 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
         var codes = await Service(ContextFor(null)).StartAsync("TV", VerificationUri);
         var pollsBetween = new PollsAfterReadsStore(_store, times: 20, () => Service(ContextFor(null)).RedeemAsync(codes.DeviceCode));
 
-        (await Service(ContextFor(null), pollsBetween).ApproveAsync(codes.UserCode, tenantId, userId, null)).Should().Be(DeviceApprovalResult.Approved);
+        (await Service(ContextFor(null), pollsBetween).ApproveAsync(codes.UserCode, tenantId, userId, null, BaseUrl)).Should().Be(DeviceApprovalResult.Approved);
 
         pollsBetween.Polls.Should().Be(20);
         _clock.Advance(TimeSpan.FromSeconds(5));
@@ -105,7 +109,7 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
     {
         var (tenantId, userId) = await SeedHouseholdAsync();
         var codes = await Service(ContextFor(null)).StartAsync("TV", VerificationUri);
-        await Service(ContextFor(null)).ApproveAsync(codes.UserCode, tenantId, userId, null);
+        await Service(ContextFor(null)).ApproveAsync(codes.UserCode, tenantId, userId, null, BaseUrl);
 
         var broken = ContextFor(null);
         await broken.DisposeAsync();
@@ -142,7 +146,7 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
         var codes = await devices.StartAsync("TV", VerificationUri);
 
         (await devices.DenyAsync(codes.UserCode)).Should().BeTrue();
-        (await devices.ApproveAsync(codes.UserCode, tenantId, userId, null)).Should().Be(DeviceApprovalResult.NotWaiting);
+        (await devices.ApproveAsync(codes.UserCode, tenantId, userId, null, BaseUrl)).Should().Be(DeviceApprovalResult.NotWaiting);
 
         (await devices.RedeemAsync(codes.DeviceCode)).Error.Should().Be(DeviceTokenError.AccessDenied);
         (await devices.RedeemAsync(codes.DeviceCode)).Error.Should().Be(DeviceTokenError.ExpiredToken);
@@ -158,7 +162,7 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
         _clock.Advance(TimeSpan.FromMinutes(10));
 
         (await devices.GetPendingAsync(codes.UserCode)).Should().BeNull();
-        (await devices.ApproveAsync(codes.UserCode, tenantId, userId, null)).Should().Be(DeviceApprovalResult.NotWaiting);
+        (await devices.ApproveAsync(codes.UserCode, tenantId, userId, null, BaseUrl)).Should().Be(DeviceApprovalResult.NotWaiting);
         (await devices.RedeemAsync(codes.DeviceCode)).Error.Should().Be(DeviceTokenError.ExpiredToken);
     }
 
@@ -311,7 +315,7 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
         var (tenantId, userId) = await SeedHouseholdAsync();
         var devices = Service(ContextFor(null));
         var codes = await devices.StartAsync("TV", VerificationUri);
-        await devices.ApproveAsync(codes.UserCode, tenantId, userId, null);
+        await devices.ApproveAsync(codes.UserCode, tenantId, userId, null, BaseUrl);
         await EndSessionsAsync(tenantId, userId, _clock.GetUtcNow().AddSeconds(1));
 
         _clock.Advance(TimeSpan.FromSeconds(5));
@@ -354,16 +358,16 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
         var devices = Service(ContextFor(null));
         var codes = await devices.StartAsync("One more", VerificationUri);
 
-        (await devices.ApproveAsync(codes.UserCode, tenantId, userId, null)).Should().Be(DeviceApprovalResult.HouseholdFull);
+        (await devices.ApproveAsync(codes.UserCode, tenantId, userId, null, BaseUrl)).Should().Be(DeviceApprovalResult.HouseholdFull);
         (await devices.GetPendingAsync(codes.UserCode)).Should().NotBeNull("the code is left for after a device is removed");
-        (await devices.ApproveAsync("BCDF-GHJK", tenantId, userId, null))
+        (await devices.ApproveAsync("BCDF-GHJK", tenantId, userId, null, BaseUrl))
             .Should().Be(DeviceApprovalResult.NotWaiting, "removing a device would not bring back a code that isn't waiting");
 
         await using (var db = ContextFor(null))
         {
             await db.HouseholdDevices.Where(d => d.TenantId == tenantId).Take(1).ExecuteDeleteAsync();
         }
-        (await Service(ContextFor(null)).ApproveAsync(codes.UserCode, tenantId, userId, null)).Should().Be(DeviceApprovalResult.Approved);
+        (await Service(ContextFor(null)).ApproveAsync(codes.UserCode, tenantId, userId, null, BaseUrl)).Should().Be(DeviceApprovalResult.Approved);
     }
 
     [Fact]
@@ -385,11 +389,84 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
         (await devices.GetPendingAsync(longName.UserCode))!.DeviceName.Should().HaveLength(100);
     }
 
+    [Fact]
+    public async Task A_device_unused_for_ninety_days_stops_working_and_is_listed_as_expired()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        var credential = await SignInDeviceAsync(tenantId, userId);
+        await Service(ContextFor(null)).AuthenticateAsync(credential);
+
+        _clock.Advance(TimeSpan.FromDays(89));
+        (await Service(ContextFor(null)).AuthenticateAsync(credential)).Should().NotBeNull("using it keeps it alive");
+
+        _clock.Advance(TimeSpan.FromDays(91));
+        (await Service(ContextFor(null)).AuthenticateAsync(credential)).Should().BeNull();
+        await using var scoped = ContextFor(tenantId);
+        (await Service(scoped).ListAsync()).Single().IsExpired.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Every_admin_is_told_when_a_device_is_approved()
+    {
+        var (tenantId, editorId) = await SeedHouseholdAsync();
+        var adminId = await AddMemberAsync(tenantId, Role.Admin);
+        await AddMemberAsync(tenantId, Role.Viewer);
+        var messages = new Mock<IMessageService>();
+        var devices = Service(ContextFor(null), services: Services(messages.Object));
+        var codes = await devices.StartAsync("Living Room", VerificationUri);
+
+        (await devices.ApproveAsync(codes.UserCode, tenantId, editorId, "Den TV", BaseUrl)).Should().Be(DeviceApprovalResult.Approved);
+
+        messages.Verify(m => m.SendTransactionalAsync(
+            $"member-{adminId:N}@example.com",
+            MessageType.HouseholdDeviceApproved,
+            It.Is<HouseholdDeviceApprovedData>(d => d.DeviceName == "Den TV" && d.ApprovedByName == "Pat Member"
+                && d.HouseholdName == "Household" && d.DevicesLink == "https://home.example/settings/devices"),
+            It.IsAny<CancellationToken>()), Times.Once);
+        messages.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task An_approval_stands_when_the_email_cannot_be_sent()
+    {
+        var (tenantId, adminId) = await SeedHouseholdAsync(Role.Admin);
+        var messages = new Mock<IMessageService>();
+        messages.Setup(m => m.SendTransactionalAsync(It.IsAny<string>(), It.IsAny<MessageType>(), It.IsAny<IMessageData>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("mail provider down"));
+        var devices = Service(ContextFor(null), services: Services(messages.Object));
+        var codes = await devices.StartAsync("Living Room", VerificationUri);
+
+        (await devices.ApproveAsync(codes.UserCode, tenantId, adminId, null, BaseUrl)).Should().Be(DeviceApprovalResult.Approved);
+        _clock.Advance(TimeSpan.FromSeconds(5));
+        (await devices.RedeemAsync(codes.DeviceCode)).Token.Should().NotBeNull();
+    }
+
+    [Theory]
+    [InlineData("203.0.113.5", "203.0.113.5", true)]
+    [InlineData("203.0.113.5", "198.51.100.7", false)]
+    [InlineData("192.168.1.20", "192.168.1.31", true)]
+    [InlineData("2001:db8:1:2::10", "2001:db8:1:2::99", true)]
+    [InlineData("2001:db8:1:2::10", "2001:db8:1:3::10", false)]
+    [InlineData("203.0.113.5", null, null)]
+    public async Task The_member_is_told_whether_the_device_started_from_their_network(string requestedFrom, string? askedFrom, bool? same)
+    {
+        var devices = Service(ContextFor(null));
+        var codes = await devices.StartAsync("Living Room", VerificationUri, IPAddress.Parse(requestedFrom));
+
+        var pending = await devices.GetPendingAsync(codes.UserCode, askedFrom is null ? null : IPAddress.Parse(askedFrom));
+
+        pending!.SameNetwork.Should().Be(same);
+        pending.RequestedAt.Should().Be(_clock.GetUtcNow().UtcDateTime);
+    }
+
+    private static IServiceProvider Services(IMessageService messages) =>
+        Mock.Of<IServiceProvider>(p => p.GetService(typeof(IMessageService)) == messages);
+
     private async Task<string> SignInDeviceAsync(Guid tenantId, Guid userId, string name = "TV")
     {
         var devices = Service(ContextFor(null));
         var codes = await devices.StartAsync(name, VerificationUri);
-        await devices.ApproveAsync(codes.UserCode, tenantId, userId, null);
+        await devices.ApproveAsync(codes.UserCode, tenantId, userId, null, BaseUrl);
         return (await devices.RedeemAsync(codes.DeviceCode)).Token!.AccessToken;
     }
 
@@ -431,8 +508,9 @@ public class HouseholdDevicePostgresTests : IClassFixture<PostgresContainerFixtu
         return userId;
     }
 
-    private HouseholdDeviceService Service(HomeManagementDbContext db, IDeviceAuthorizationStore? store = null) =>
-        new(db, store ?? _store, NullLogger<HouseholdDeviceService>.Instance, _clock);
+    private HouseholdDeviceService Service(
+        HomeManagementDbContext db, IDeviceAuthorizationStore? store = null, IServiceProvider? services = null) =>
+        new(db, store ?? _store, NullLogger<HouseholdDeviceService>.Instance, _clock, services);
 
     private HomeManagementDbContext ContextFor(Guid? tenantId)
     {

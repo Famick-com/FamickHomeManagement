@@ -52,7 +52,15 @@
                 <MudTh></MudTh>
             </HeaderContent>
             <RowTemplate>
-                <MudTd DataLabel="@L["devices.name"]">@context.Name</MudTd>
+                <MudTd DataLabel="@L["devices.name"]">
+                    @context.Name
+                    @if (context.IsExpired)
+                    {
+                        <MudTooltip Text="@L["devices.expiredHint"]">
+                            <MudChip T="string" Size="Size.Small" Color="Color.Warning" Class="ml-2">@L["devices.expired"]</MudChip>
+                        </MudTooltip>
+                    }
+                </MudTd>
                 <MudTd DataLabel="@L["devices.approvedBy"]">@(context.ApprovedBy ?? L["devices.formerMember"])</MudTd>
                 <MudTd DataLabel="@L["devices.added"]">@context.CreatedAt.ToLocalTime().ToString("d")</MudTd>
                 <MudTd DataLabel="@L["devices.lastUsed"]">

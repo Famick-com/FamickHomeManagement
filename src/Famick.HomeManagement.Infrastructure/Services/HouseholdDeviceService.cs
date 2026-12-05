@@ -1,12 +1,17 @@
 using System.Buffers;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using Famick.HomeManagement.Core.DTOs.Devices;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Data;
+using Famick.HomeManagement.Messaging.DTOs;
+using Famick.HomeManagement.Messaging.Interfaces;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Famick.HomeManagement.Infrastructure.Services;
@@ -30,6 +35,15 @@ public class HouseholdDeviceService : IHouseholdDeviceService
     /// </summary>
     public const int MaxDevicesPerHousehold = 20;
 
+    /// <summary>
+    /// A credential stops working after this long unused. A TV that is switched on now and then
+    /// never notices; one that was forgotten, sold or taken stops on its own.
+    /// </summary>
+    public static readonly TimeSpan InactivityLimit = TimeSpan.FromDays(90);
+
+    /// <summary>What <see cref="NetworkOf"/> calls any private or loopback address.</summary>
+    private const string LocalNetwork = "local";
+
     public static readonly TimeSpan CodeLifetime = TimeSpan.FromMinutes(10);
     public const int PollIntervalSeconds = 5;
 
@@ -49,12 +63,14 @@ public class HouseholdDeviceService : IHouseholdDeviceService
     private readonly IDeviceAuthorizationStore _store;
     private readonly TimeProvider _time;
     private readonly ILogger<HouseholdDeviceService> _logger;
+    private readonly IServiceProvider? _services;
 
     public HouseholdDeviceService(
         HomeManagementDbContext context,
         IDeviceAuthorizationStore store,
-        ILogger<HouseholdDeviceService> logger)
-        : this(context, store, logger, TimeProvider.System)
+        ILogger<HouseholdDeviceService> logger,
+        IServiceProvider services)
+        : this(context, store, logger, TimeProvider.System, services)
     {
     }
 
@@ -62,18 +78,28 @@ public class HouseholdDeviceService : IHouseholdDeviceService
         HomeManagementDbContext context,
         IDeviceAuthorizationStore store,
         ILogger<HouseholdDeviceService> logger,
-        TimeProvider time)
+        TimeProvider time,
+        IServiceProvider? services = null)
     {
         _context = context;
         _store = store;
         _logger = logger;
         _time = time;
+        _services = services;
     }
+
+    /// <summary>
+    /// Resolved only when an approval is to be announced. The authentication handler builds this
+    /// service on every request a device makes, and taking <see cref="IMessageService"/> in the
+    /// constructor would build the whole messaging graph each time, as <c>AccountDeletionService</c>
+    /// explains for the same reason.
+    /// </summary>
+    private IMessageService? Messages => _services?.GetService<IMessageService>();
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
     public async Task<DeviceCodeResponse> StartAsync(
-        string? deviceName, string verificationUri, CancellationToken cancellationToken = default)
+        string? deviceName, string verificationUri, IPAddress? requestedFrom = null, CancellationToken cancellationToken = default)
     {
         var deviceCode = FeedTokens.Generate();
 
@@ -86,7 +112,8 @@ public class HouseholdDeviceService : IHouseholdDeviceService
                 userCode,
                 CleanName(deviceName) ?? DefaultName,
                 Now + CodeLifetime,
-                PollIntervalSeconds);
+                PollIntervalSeconds,
+                RequestedFromNetwork: NetworkOf(requestedFrom));
 
             if (await _store.TryAddAsync(authorization, cancellationToken))
             {
@@ -106,21 +133,71 @@ public class HouseholdDeviceService : IHouseholdDeviceService
         throw new InvalidOperationException("Could not start a device sign-in: the pending sign-in store is full.");
     }
 
-    public async Task<PendingDeviceDto?> GetPendingAsync(string userCode, CancellationToken cancellationToken = default)
+    public async Task<PendingDeviceDto?> GetPendingAsync(
+        string userCode, IPAddress? askedFrom = null, CancellationToken cancellationToken = default)
     {
         var authorization = await FindPendingAsync(userCode, cancellationToken);
-        return authorization is null
-            ? null
-            : new PendingDeviceDto
-            {
-                UserCode = DeviceUserCodes.Format(authorization.UserCode),
-                DeviceName = authorization.DeviceName,
-                ExpiresAt = authorization.ExpiresAt
-            };
+        if (authorization is null)
+        {
+            return null;
+        }
+
+        var askedFromNetwork = NetworkOf(askedFrom);
+        return new PendingDeviceDto
+        {
+            UserCode = DeviceUserCodes.Format(authorization.UserCode),
+            DeviceName = authorization.DeviceName,
+            ExpiresAt = authorization.ExpiresAt,
+            RequestedAt = authorization.ExpiresAt - CodeLifetime,
+            SameNetwork = authorization.RequestedFromNetwork is { } requested && askedFromNetwork is not null
+                ? requested == askedFromNetwork
+                : null
+        };
+    }
+
+    /// <summary>
+    /// The network an address is on, coarsely enough that a TV and a phone in the same home compare
+    /// equal: an IPv4 address itself (a home shares one behind its router), the /64 of an IPv6
+    /// address, and <c>local</c> for any private or loopback address. That last makes a self-hosted
+    /// server see everyone on its own network, or relayed to it, as together, which only means no
+    /// warning is shown. Null when there is no address.
+    /// </summary>
+    public static string? NetworkOf(IPAddress? address)
+    {
+        if (address is null)
+        {
+            return null;
+        }
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
+        if (IPAddress.IsLoopback(address) || IsPrivate(address))
+        {
+            return LocalNetwork;
+        }
+        return address.AddressFamily == AddressFamily.InterNetworkV6
+            ? Convert.ToHexStringLower(address.GetAddressBytes(), 0, 8) + "/64"
+            : address.ToString();
+    }
+
+    private static bool IsPrivate(IPAddress address)
+    {
+        if (address.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            return address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || address.IsIPv6UniqueLocal;
+        }
+
+        var b = address.GetAddressBytes();
+        return b[0] == 10
+            || (b[0] == 172 && b[1] >= 16 && b[1] < 32)
+            || (b[0] == 192 && b[1] == 168)
+            || (b[0] == 169 && b[1] == 254);
     }
 
     public async Task<DeviceApprovalResult> ApproveAsync(
-        string userCode, Guid tenantId, Guid userId, string? name, CancellationToken cancellationToken = default)
+        string userCode, Guid tenantId, Guid userId, string? name, string baseUrl, CancellationToken cancellationToken = default)
     {
         // A code that isn't waiting is that, whatever the household holds: removing a device
         // would not bring it back
@@ -140,20 +217,76 @@ public class HouseholdDeviceService : IHouseholdDeviceService
         }
 
         var cleanedName = CleanName(name);
-        var approved = await DecideAsync(userCode, pending => pending with
+        var deviceName = cleanedName;
+        var approved = await DecideAsync(userCode, pending =>
         {
-            Status = DeviceAuthorizationStatus.Approved,
-            TenantId = tenantId,
-            ApprovedByUserId = userId,
-            ApprovedAt = Now,
-            DeviceName = cleanedName ?? pending.DeviceName
+            deviceName = cleanedName ?? pending.DeviceName;
+            return pending with
+            {
+                Status = DeviceAuthorizationStatus.Approved,
+                TenantId = tenantId,
+                ApprovedByUserId = userId,
+                ApprovedAt = Now,
+                DeviceName = deviceName
+            };
         }, cancellationToken);
 
-        if (approved)
+        if (!approved)
         {
-            _logger.LogInformation("User {UserId} approved a device sign-in for tenant {TenantId}", userId, tenantId);
+            return DeviceApprovalResult.NotWaiting;
         }
-        return approved ? DeviceApprovalResult.Approved : DeviceApprovalResult.NotWaiting;
+
+        _logger.LogInformation("User {UserId} approved a device sign-in for tenant {TenantId}", userId, tenantId);
+        await TellAdminsAsync(tenantId, userId, deviceName!, baseUrl, cancellationToken);
+        return DeviceApprovalResult.Approved;
+    }
+
+    /// <summary>
+    /// Emails every active Admin of the household that a device was approved, the approver included:
+    /// an approval made by someone else using their account is one of the cases this is for. A
+    /// failure to send is logged and does not undo the approval.
+    /// </summary>
+    private async Task TellAdminsAsync(
+        Guid tenantId, Guid approvedByUserId, string deviceName, string baseUrl, CancellationToken cancellationToken)
+    {
+        var messages = Messages;
+        if (messages is null)
+        {
+            _logger.LogWarning("No message service available; device approval for tenant {TenantId} not announced", tenantId);
+            return;
+        }
+
+        try
+        {
+            var household = await _context.Tenants.IgnoreQueryFilters()
+                .Where(t => t.Id == tenantId).Select(t => t.Name).FirstOrDefaultAsync(cancellationToken);
+            var approver = await _context.Users.IgnoreQueryFilters()
+                .Where(u => u.Id == approvedByUserId)
+                .Select(u => (u.FirstName + " " + u.LastName).Trim())
+                .FirstOrDefaultAsync(cancellationToken);
+            var admins = await _context.Users.IgnoreQueryFilters()
+                .Where(u => u.TenantId == tenantId && u.IsActive && u.Email != ""
+                    && _context.UserRoles.IgnoreQueryFilters()
+                        .Any(r => r.UserId == u.Id && r.TenantId == tenantId && r.Role == Role.Admin))
+                .Select(u => new { u.Email, u.FirstName })
+                .ToListAsync(cancellationToken);
+
+            foreach (var admin in admins)
+            {
+                await messages.SendTransactionalAsync(admin.Email, MessageType.HouseholdDeviceApproved, new HouseholdDeviceApprovedData
+                {
+                    UserName = admin.FirstName,
+                    DeviceName = deviceName,
+                    ApprovedByName = string.IsNullOrWhiteSpace(approver) ? "A member" : approver,
+                    HouseholdName = household ?? "your household",
+                    DevicesLink = baseUrl.TrimEnd('/') + "/settings/devices"
+                }, cancellationToken);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Failed to announce a device approval for tenant {TenantId}", tenantId);
+        }
     }
 
     public Task<bool> DenyAsync(string userCode, CancellationToken cancellationToken = default) =>
@@ -241,11 +374,14 @@ public class HouseholdDeviceService : IHouseholdDeviceService
         // A device acts on its approver's standing, so it works only while they could still
         // approve it: an active member, not leaving, and an Editor or Admin of the household.
         // Paths that end that standing also remove the devices; this catches any that don't.
+        // A device unused for InactivityLimit is refused too.
         var hash = FeedTokens.Hash(credential);
+        var activeSince = Now - InactivityLimit;
         var device = await _context.HouseholdDevices
             .IgnoreQueryFilters()
             .AsNoTracking()
             .Where(d => d.TokenHash == hash
+                && (d.LastUsedAt ?? d.CreatedAt) > activeSince
                 && _context.Tenants.IgnoreQueryFilters()
                     .Any(t => t.Id == d.TenantId && t.IsActive && t.DeletionRequestedAt == null)
                 && _context.Users.IgnoreQueryFilters()
@@ -450,12 +586,13 @@ public class HouseholdDeviceService : IHouseholdDeviceService
         return cleaned.Length == 0 ? null : cleaned;
     }
 
-    private static HouseholdDeviceDto ToDto(HouseholdDevice device) => new()
+    private HouseholdDeviceDto ToDto(HouseholdDevice device) => new()
     {
         Id = device.Id,
         Name = device.Name,
         ApprovedBy = device.ApprovedByUser is { } user ? $"{user.FirstName} {user.LastName}".Trim() : null,
         CreatedAt = device.CreatedAt,
-        LastUsedAt = device.LastUsedAt
+        LastUsedAt = device.LastUsedAt,
+        IsExpired = (device.LastUsedAt ?? device.CreatedAt) <= Now - InactivityLimit
     };
 }

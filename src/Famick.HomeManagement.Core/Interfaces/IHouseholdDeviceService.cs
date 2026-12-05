@@ -1,3 +1,4 @@
+using System.Net;
 using Famick.HomeManagement.Core.DTOs.Devices;
 
 namespace Famick.HomeManagement.Core.Interfaces;
@@ -17,15 +18,18 @@ public interface IHouseholdDeviceService
     /// Starts a sign-in. <paramref name="verificationUri"/> is the absolute URL of the page where
     /// members approve devices.
     /// </summary>
-    Task<DeviceCodeResponse> StartAsync(string? deviceName, string verificationUri, CancellationToken cancellationToken = default);
+    Task<DeviceCodeResponse> StartAsync(
+        string? deviceName, string verificationUri, IPAddress? requestedFrom = null, CancellationToken cancellationToken = default);
 
     /// <summary>The sign-in waiting on this user code, or null if there is none.</summary>
-    Task<PendingDeviceDto?> GetPendingAsync(string userCode, CancellationToken cancellationToken = default);
+    Task<PendingDeviceDto?> GetPendingAsync(string userCode, IPAddress? askedFrom = null, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Approves a waiting sign-in for <paramref name="tenantId"/>.
+    /// Approves a waiting sign-in for <paramref name="tenantId"/>, and tells the household's Admins
+    /// with a link to its devices built on <paramref name="baseUrl"/>.
     /// </summary>
-    Task<DeviceApprovalResult> ApproveAsync(string userCode, Guid tenantId, Guid userId, string? name, CancellationToken cancellationToken = default);
+    Task<DeviceApprovalResult> ApproveAsync(
+        string userCode, Guid tenantId, Guid userId, string? name, string baseUrl, CancellationToken cancellationToken = default);
 
     /// <summary>Refuses a waiting sign-in. Returns false when the code is unknown, expired or already answered.</summary>
     Task<bool> DenyAsync(string userCode, CancellationToken cancellationToken = default);
