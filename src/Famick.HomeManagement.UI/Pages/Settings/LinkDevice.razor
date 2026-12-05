@@ -1,0 +1,282 @@
+@page "/link"
+@attribute [Authorize]
+@inject IApiClient ApiClient
+@inject ILocalizer L
+@inject NavigationManager Navigation
+@using Famick.HomeManagement.Core.DTOs.Devices
+
+@* Where a member signs in a TV. The TV shows a code, and a link to this page with the code filled
+   in; a visitor who isn't signed in goes through login and comes back with the code kept. *@
+
+<PageTitle>@L["devices.link.title"]</PageTitle>
+
+<MudContainer MaxWidth="MaxWidth.Small" Class="pa-4">
+    @switch (_step)
+    {
+        case Step.Enter:
+            <MudText Typo="Typo.h4" Class="mb-2">@L["devices.link.title"]</MudText>
+            <MudText Typo="Typo.body1" Color="Color.Secondary" Class="mb-4">@L["devices.link.enterCode"]</MudText>
+            <MudCard Elevation="1">
+                <MudCardContent>
+                    <MudTextField @bind-Value="_code"
+                                  Label="@L["devices.link.code"]"
+                                  Variant="Variant.Outlined"
+                                  MaxLength="12"
+                                  Immediate="true"
+                                  AutoFocus="true"
+                                  InputMode="InputMode.text"
+                                  Style="text-transform: uppercase; letter-spacing: 0.1em"
+                                  OnKeyDown="OnCodeKeyDown" />
+                    @if (_problem != null)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-3">@_problem</MudAlert>
+                    }
+                </MudCardContent>
+                <MudCardActions Class="pa-4">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" FullWidth="true"
+                               Disabled="@(_busy || !HasCode)" OnClick="LookUpAsync">
+                        @L["devices.link.continue"]
+                    </MudButton>
+                </MudCardActions>
+            </MudCard>
+            break;
+
+        case Step.Review:
+            <MudCard Elevation="1">
+                <MudCardContent>
+                    <MudStack Spacing="3">
+                        <div class="d-flex align-center gap-3">
+                            <MudIcon Icon="@Icons.Material.Filled.Tv" Size="Size.Large" Color="Color.Primary" />
+                            <MudText Typo="Typo.h5">@L["devices.link.review", _pending!.DeviceName]</MudText>
+                        </div>
+                        <MudText Typo="Typo.body2" Color="Color.Secondary">@L["devices.link.codeShown", _pending.UserCode]</MudText>
+                        @* RFC 8628 §5.4: the code could have come from someone else's TV, sent to the member
+                           to approve. Saying what the device will see is the defence the page can offer. *@
+                        <MudAlert Severity="Severity.Info" Dense="true">@L["devices.link.warning"]</MudAlert>
+                        @if (CanEdit)
+                        {
+                            <MudTextField @bind-Value="_name"
+                                          Label="@L["devices.link.deviceName"]"
+                                          Variant="Variant.Outlined"
+                                          MaxLength="100" />
+                        }
+                        else
+                        {
+                            <MudAlert Severity="Severity.Warning" Dense="true">@L["devices.link.editorsOnly"]</MudAlert>
+                        }
+                        @if (_problem != null)
+                        {
+                            <MudAlert Severity="Severity.Error" Dense="true">@_problem</MudAlert>
+                        }
+                    </MudStack>
+                </MudCardContent>
+                <MudCardActions Class="pa-4 gap-2">
+                    <MudButton Variant="Variant.Outlined" Color="Color.Error"
+                               Disabled="@_busy" OnClick="DenyAsync">
+                        @L["devices.link.deny"]
+                    </MudButton>
+                    <MudSpacer />
+                    @if (CanEdit)
+                    {
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                                   Disabled="@_busy" OnClick="ApproveAsync">
+                            @L["devices.link.approve"]
+                        </MudButton>
+                    }
+                </MudCardActions>
+            </MudCard>
+            break;
+
+        case Step.Approved:
+            <MudStack AlignItems="AlignItems.Center" Spacing="4" Class="pa-8">
+                <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Size="Size.Large" Color="Color.Success" />
+                <MudText Typo="Typo.h5" Align="Align.Center">@L["devices.link.approved", _approvedName]</MudText>
+                <MudText Typo="Typo.body1" Align="Align.Center" Color="Color.Secondary">@L["devices.link.approvedDetail"]</MudText>
+                <div class="d-flex gap-2">
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="@(() => Navigation.NavTo(HouseholdDevices.Route))">
+                        @L["devices.link.manageDevices"]
+                    </MudButton>
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => Navigation.NavTo("/"))">
+                        @L["devices.link.done"]
+                    </MudButton>
+                </div>
+            </MudStack>
+            break;
+
+        case Step.Denied:
+            <MudStack AlignItems="AlignItems.Center" Spacing="4" Class="pa-8">
+                <MudIcon Icon="@Icons.Material.Filled.Block" Size="Size.Large" Color="Color.Secondary" />
+                <MudText Typo="Typo.h5" Align="Align.Center">@L["devices.link.denied"]</MudText>
+                <MudText Typo="Typo.body1" Align="Align.Center" Color="Color.Secondary">@L["devices.link.deniedDetail"]</MudText>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => Navigation.NavTo("/"))">
+                    @L["devices.link.done"]
+                </MudButton>
+            </MudStack>
+            break;
+    }
+</MudContainer>
+
+@code {
+    public const string Route = "/link";
+
+    private const string Endpoint = "api/auth/device";
+
+    public enum Step
+    {
+        Enter,
+        Review,
+        Approved,
+        Denied
+    }
+
+    /// <summary>Filled in when the member arrives from the TV's QR code.</summary>
+    [SupplyParameterFromQuery(Name = "code")]
+    public string? Code { get; set; }
+
+    // Approving needs an editor, as the server checks. Anyone signed in can deny.
+    [CascadingParameter(Name = "CanEdit")]
+    private bool CanEdit { get; set; }
+
+    private Step _step = Step.Enter;
+    private string? _code;
+    private PendingDeviceDto? _pending;
+    private string? _name;
+    private string? _approvedName;
+    private string? _problem;
+    private bool _busy;
+
+    private bool HasCode => !string.IsNullOrWhiteSpace(_code);
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!string.IsNullOrWhiteSpace(Code))
+        {
+            _code = Code;
+            await LookUpAsync();
+        }
+    }
+
+    private async Task OnCodeKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && HasCode)
+            await LookUpAsync();
+    }
+
+    private async Task LookUpAsync()
+    {
+        if (_busy || !HasCode)
+            return;
+
+        _busy = true;
+        _problem = null;
+        try
+        {
+            // The server ignores case, spaces and the hyphen
+            var result = await ApiClient.GetAsync<PendingDeviceDto>($"{Endpoint}/pending/{Uri.EscapeDataString(_code!.Trim())}");
+            if (result.IsSuccess && result.Data != null)
+            {
+                _pending = result.Data;
+                _name = result.Data.DeviceName;
+                _step = Step.Review;
+            }
+            else
+            {
+                _problem = Problem(result);
+            }
+        }
+        catch (Exception ex) when (Unreachable(ex))
+        {
+            _problem = L["common.error"];
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ApproveAsync()
+    {
+        if (_busy || _pending == null)
+            return;
+
+        _busy = true;
+        _problem = null;
+        try
+        {
+            // A step-up prompt may come first: the device's credential outlasts the member's sign-in
+            var name = string.IsNullOrWhiteSpace(_name) ? null : _name.Trim();
+            var result = await ApiClient.PostAsync($"{Endpoint}/approve",
+                new ApproveDeviceRequest { UserCode = _pending.UserCode, Name = name });
+            if (result.IsSuccess)
+            {
+                _approvedName = name ?? _pending.DeviceName;
+                _step = Step.Approved;
+            }
+            else
+            {
+                Answered(result);
+            }
+        }
+        catch (Exception ex) when (Unreachable(ex))
+        {
+            _problem = L["common.error"];
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task DenyAsync()
+    {
+        if (_busy || _pending == null)
+            return;
+
+        _busy = true;
+        _problem = null;
+        try
+        {
+            var result = await ApiClient.PostAsync($"{Endpoint}/deny", new DenyDeviceRequest { UserCode = _pending.UserCode });
+            if (result.IsSuccess)
+            {
+                _step = Step.Denied;
+            }
+            else
+            {
+                Answered(result);
+            }
+        }
+        catch (Exception ex) when (Unreachable(ex))
+        {
+            _problem = L["common.error"];
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    // The API client returns a result for every response; these mean there wasn't one
+    private static bool Unreachable(Exception ex) => ex is HttpRequestException or TaskCanceledException;
+
+    /// <summary>
+    /// A refused answer. When the code has gone (expired, or answered elsewhere), start over;
+    /// otherwise stay on the device so the member can try again.
+    /// </summary>
+    private void Answered(ApiResult result)
+    {
+        _problem = Problem(result);
+        if (result.StatusCode == 404)
+        {
+            _pending = null;
+            _step = Step.Enter;
+        }
+    }
+
+    private string Problem(ApiResult result) => result switch
+    {
+        { StatusCode: 404 } => L["devices.link.notWaiting"],
+        { ErrorCode: "STEP_UP_REQUIRED" } => L["devices.link.confirmToApprove"],
+        _ => result.ErrorMessage ?? L["common.error"]
+    };
+}
