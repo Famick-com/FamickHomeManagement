@@ -2953,10 +2953,10 @@
   },
   "devices": {
     "title": "Devices",
-    "description": "TVs signed in to show the household's dashboard",
+    "description": "TVs signed in to show the household's dashboard. Famick for Apple TV is coming soon.",
     "intro": "TVs signed in to show the household's calendar, members and shopping lists. Revoking one signs it out at once.",
     "linkDevice": "Link a device",
-    "empty": "No devices are signed in. Open Famick on a TV, then enter the code it shows under Link a device.",
+    "empty": "No devices are signed in. Famick for Apple TV is coming soon: once it's out, open it on a TV and enter the code it shows under Link a device.",
     "name": "Name",
     "approvedBy": "Approved by",
     "added": "Added",
