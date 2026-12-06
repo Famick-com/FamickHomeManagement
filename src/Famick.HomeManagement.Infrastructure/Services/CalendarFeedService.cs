@@ -151,6 +151,34 @@ public class CalendarFeedService : ICalendarFeedService
 
     #region Private Methods
 
+    /// <summary>
+    /// An all-day event's date in the household's zone: the local midnight nearest its stored
+    /// start. Its stored start is midnight where it was made, so the UTC date is a day early east
+    /// of UTC.
+    /// </summary>
+    private static DateOnly AllDayDate(DateTime startUtc, TimeZoneInfo timeZone) =>
+        DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(
+            DateTime.SpecifyKind(startUtc, DateTimeKind.Utc), timeZone).AddHours(12));
+
+    private static int AllDayLength(Domain.Entities.CalendarEvent evt) =>
+        Math.Max(1, (int)Math.Round((evt.EndTimeUtc - evt.StartTimeUtc).TotalDays));
+
+    /// <summary>
+    /// The start of the occurrence a deleted exception belongs to, as the series now expands.
+    /// </summary>
+    private DateTime OccurrenceFor(Domain.Entities.CalendarEvent evt, CalendarEventException exception, TimeZoneInfo timeZone)
+    {
+        var around = exception.OriginalStartTimeUtc;
+        var tolerance = RecurrenceExpander.ExceptionTolerance;
+        var match = RecurrenceExpander
+            .OccurrenceStarts(evt, around - tolerance - tolerance, around + tolerance + tolerance, _logger, timeZone)
+            .Where(start => (start - around).Duration() <= tolerance)
+            .OrderBy(start => (start - around).Duration())
+            .Select(start => (DateTime?)start)
+            .FirstOrDefault();
+        return match ?? around;
+    }
+
     private async Task AddCalendarEventsAsync(
         Calendar calendar,
         Guid tenantId,
@@ -173,8 +201,28 @@ public class CalendarFeedService : ICalendarFeedService
                  (!e.RecurrenceEndDate.HasValue || e.RecurrenceEndDate.Value > rangeStart)))
             .ToListAsync(cancellationToken);
 
+        // Dates and series follow the household's clock: an all-day event is its local date, and a
+        // series carries the household's TZID so subscribers repeat it by local time and a 6pm
+        // practice stays at 6pm when the clocks change.
+        var timeZoneId = await _context.Tenants
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(t => t.Id == tenantId)
+            .Select(t => t.TimeZoneId)
+            .FirstOrDefaultAsync(cancellationToken);
+        var timeZone = RecurrenceExpander.ResolveTimeZone(timeZoneId);
+        var zoneAdded = false;
+
         foreach (var evt in events)
         {
+            var isSeries = !string.IsNullOrEmpty(evt.RecurrenceRule);
+            var localTimes = isSeries && !evt.IsAllDay && timeZone != TimeZoneInfo.Utc;
+            if (localTimes && !zoneAdded)
+            {
+                calendar.AddTimeZone(timeZone.Id);
+                zoneAdded = true;
+            }
+
             var icalEvent = new ICalEvent
             {
                 Uid = evt.Id.ToString(),
@@ -182,11 +230,15 @@ public class CalendarFeedService : ICalendarFeedService
                 Description = evt.Description,
                 Location = evt.Location,
                 DtStart = evt.IsAllDay
-                    ? new CalDateTime(DateOnly.FromDateTime(evt.StartTimeUtc))
-                    : new CalDateTime(evt.StartTimeUtc, "UTC"),
+                    ? new CalDateTime(AllDayDate(evt.StartTimeUtc, timeZone))
+                    : localTimes
+                        ? RecurrenceExpander.InZone(evt.StartTimeUtc, timeZone)
+                        : new CalDateTime(evt.StartTimeUtc, "UTC"),
                 DtEnd = evt.IsAllDay
-                    ? new CalDateTime(DateOnly.FromDateTime(evt.EndTimeUtc))
-                    : new CalDateTime(evt.EndTimeUtc, "UTC"),
+                    ? new CalDateTime(AllDayDate(evt.StartTimeUtc, timeZone).AddDays(AllDayLength(evt)))
+                    : localTimes
+                        ? RecurrenceExpander.InZone(evt.EndTimeUtc, timeZone)
+                        : new CalDateTime(evt.EndTimeUtc, "UTC"),
                 Created = new CalDateTime(evt.CreatedAt, "UTC"),
                 LastModified = new CalDateTime(evt.UpdatedAt ?? evt.CreatedAt, "UTC")
             };
@@ -205,10 +257,20 @@ public class CalendarFeedService : ICalendarFeedService
                 }
             }
 
-            // Add exceptions as EXDATE entries for deleted occurrences
-            foreach (var exception in evt.Exceptions.Where(ex => ex.IsDeleted))
+            // Add exceptions as EXDATE entries for deleted occurrences, in the same form as DTSTART
+            // and at the occurrence's start as now expanded (an exception saved while series were
+            // expanded in UTC can sit an hour off it).
+            if (pattern != null)
             {
-                icalEvent.ExceptionDates.Add(new CalDateTime(exception.OriginalStartTimeUtc, "UTC"));
+                foreach (var exception in evt.Exceptions.Where(ex => ex.IsDeleted))
+                {
+                    var occurrence = OccurrenceFor(evt, exception, timeZone);
+                    icalEvent.ExceptionDates.Add(evt.IsAllDay
+                        ? new CalDateTime(AllDayDate(occurrence, timeZone))
+                        : localTimes
+                            ? RecurrenceExpander.InZone(occurrence, timeZone)
+                            : new CalDateTime(occurrence, "UTC"));
+                }
             }
 
             // Add reminder as VALARM

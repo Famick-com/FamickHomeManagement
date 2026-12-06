@@ -37,10 +37,11 @@ public class CalendarEventService : ICalendarEventService
 
         // 1. Get Famick events that could have occurrences in the range
         var famickEvents = await GetEventsInRangeAsync(filter, cancellationToken);
+        var timeZone = await HouseholdTimeZoneAsync(famickEvents, cancellationToken);
 
         foreach (var evt in famickEvents)
         {
-            var expanded = ExpandEventOccurrences(evt, filter.StartDate, filter.EndDate);
+            var expanded = ExpandEventOccurrences(evt, filter.StartDate, filter.EndDate, timeZone);
             occurrences.AddRange(expanded);
         }
 
@@ -323,15 +324,32 @@ public class CalendarEventService : ICalendarEventService
 
     #region Private Methods - Recurrence Expansion
 
+    /// <summary>
+    /// The time zone a household's series repeat in. The events all belong to one household, so
+    /// the first one names it; with none there is nothing to expand.
+    /// </summary>
+    private async Task<TimeZoneInfo> HouseholdTimeZoneAsync(
+        IReadOnlyList<CalendarEvent> events, CancellationToken cancellationToken)
+    {
+        if (!events.Any(e => !string.IsNullOrEmpty(e.RecurrenceRule)))
+            return TimeZoneInfo.Utc;
+
+        var tenantId = events[0].TenantId;
+        var timeZoneId = await _context.Tenants
+            .AsNoTracking()
+            .Where(t => t.Id == tenantId)
+            .Select(t => t.TimeZoneId)
+            .FirstOrDefaultAsync(cancellationToken);
+        return RecurrenceExpander.ResolveTimeZone(timeZoneId);
+    }
+
     private List<CalendarOccurrenceDto> ExpandEventOccurrences(
         CalendarEvent evt,
         DateTime rangeStart,
-        DateTime rangeEnd)
+        DateTime rangeEnd,
+        TimeZoneInfo timeZone)
     {
         var occurrences = new List<CalendarOccurrenceDto>();
-        var exceptions = evt.Exceptions.ToDictionary(
-            ex => ex.OriginalStartTimeUtc,
-            ex => ex);
 
         if (string.IsNullOrEmpty(evt.RecurrenceRule))
         {
@@ -342,10 +360,10 @@ public class CalendarEventService : ICalendarEventService
 
         var eventDuration = evt.EndTimeUtc - evt.StartTimeUtc;
 
-        foreach (var occurrenceStart in RecurrenceExpander.OccurrenceStarts(evt, rangeStart, rangeEnd, _logger))
+        foreach (var occurrenceStart in RecurrenceExpander.OccurrenceStarts(evt, rangeStart, rangeEnd, _logger, timeZone))
         {
             // Check for exceptions
-            if (exceptions.TryGetValue(occurrenceStart, out var exception))
+            if (RecurrenceExpander.FindException(evt.Exceptions, occurrenceStart) is { } exception)
             {
                 if (exception.IsDeleted)
                     continue; // Skip deleted occurrences
@@ -432,12 +450,9 @@ public class CalendarEventService : ICalendarEventService
 
         var originalStart = request.OccurrenceStartTimeUtc.Value;
 
-        // Check if an exception already exists for this occurrence
-        var existing = await _context.CalendarEventExceptions
-            .FirstOrDefaultAsync(ex =>
-                ex.CalendarEventId == evt.Id &&
-                ex.OriginalStartTimeUtc == originalStart,
-                cancellationToken);
+        // Check if an exception already exists for this occurrence, including one saved under the
+        // start it had when series were expanded in UTC.
+        var existing = RecurrenceExpander.FindException(evt.Exceptions, originalStart);
 
         if (existing != null)
         {
@@ -480,9 +495,10 @@ public class CalendarEventService : ICalendarEventService
         // Cap the original series just before this occurrence
         evt.RecurrenceEndDate = request.OccurrenceStartTimeUtc.Value.AddSeconds(-1);
 
-        // Remove exceptions that fall on or after the split point
+        // Remove exceptions that fall on or after the split point (one saved under the occurrence's
+        // UTC-expanded start can sit up to an hour before it)
         var futureExceptions = evt.Exceptions
-            .Where(ex => ex.OriginalStartTimeUtc >= request.OccurrenceStartTimeUtc.Value)
+            .Where(ex => ex.OriginalStartTimeUtc >= request.OccurrenceStartTimeUtc.Value - RecurrenceExpander.ExceptionTolerance)
             .ToList();
         foreach (var ex in futureExceptions)
         {

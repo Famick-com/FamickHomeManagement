@@ -132,11 +132,10 @@ public class UpcomingReminderService : IUpcomingReminderService
 
             // Recurring — expand occurrences across the whole prefetch window (same Ical.Net usage as
             // CalendarEventEvaluator, but looking ahead `windowEnd` rather than one reminder interval).
-            var exceptions = evt.Exceptions.ToDictionary(ex => ex.OriginalStartTimeUtc, ex => ex);
-
-            foreach (var occStart in RecurrenceExpander.OccurrenceStarts(evt, now, windowEnd, _logger))
+            foreach (var occStart in RecurrenceExpander.OccurrenceStarts(evt, now, windowEnd, _logger, timeZone))
             {
-                if (exceptions.TryGetValue(occStart, out var exception) && exception.IsDeleted)
+                var exception = RecurrenceExpander.FindException(evt.Exceptions, occStart);
+                if (exception is { IsDeleted: true })
                     continue;
 
                 var actualStart = occStart;
