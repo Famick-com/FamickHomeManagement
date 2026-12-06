@@ -31,9 +31,11 @@ public class HouseholdDeviceAllowlistTests
         "GET api/v1/contacts",
         "GET api/v1/contacts/{id}",
         "GET api/v1/contacts/groups",
+        "GET api/v1/home",
         "GET api/v1/products/low-stock",
         "GET api/v1/shoppinglists",
         "GET api/v1/shoppinglists/{id}",
+        "GET api/v1/stock",
         "POST api/v1/shoppinglists/quick-add",
         "POST api/v1/shoppinglists/{id}/items/{itemId}/toggle-purchased",
     ];

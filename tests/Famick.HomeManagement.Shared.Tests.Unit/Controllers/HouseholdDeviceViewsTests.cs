@@ -2,9 +2,12 @@ using System.Security.Claims;
 using Famick.HomeManagement.Core.DTOs.Calendar;
 using Famick.HomeManagement.Core.DTOs.Common;
 using Famick.HomeManagement.Core.DTOs.Contacts;
+using Famick.HomeManagement.Core.DTOs.Home;
+using Famick.HomeManagement.Core.DTOs.Stock;
 using Famick.HomeManagement.Core.DTOs.Users;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Core.Validators.Calendar;
+using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.FeatureFlags;
 using Famick.HomeManagement.Web.Shared.Authentication;
 using Famick.HomeManagement.Web.Shared.Controllers.v1;
@@ -18,13 +21,16 @@ using Moq;
 namespace Famick.HomeManagement.Shared.Tests.Unit.Controllers;
 
 /// <summary>
-/// A household device reads names, birthdays and groups, and never how to reach anyone. A member
-/// reading the same endpoints sees everything, as before.
+/// A household device reads names, birthdays and groups, the home's upkeep and the pantry, and never
+/// how to reach anyone or the household's finances. A member reading the same endpoints sees
+/// everything, as before.
 /// </summary>
 public class HouseholdDeviceViewsTests
 {
     private readonly Mock<IContactService> _contacts = new();
     private readonly Mock<IUserManagementService> _users = new();
+    private readonly Mock<IHomeService> _home = new();
+    private readonly Mock<IStockService> _stock = new();
 
     private static ClaimsPrincipal Device() => new(new ClaimsIdentity(
         [new Claim(HouseholdDeviceAuthenticationDefaults.CredentialTypeClaim, HouseholdDeviceAuthenticationDefaults.CredentialType)],
@@ -57,6 +63,20 @@ public class HouseholdDeviceViewsTests
         new FindSlotsRequestValidator(),
         Mock.Of<ITenantProvider>(t => t.TenantId == Guid.NewGuid()),
         NullLogger<CalendarController>.Instance) { ControllerContext = As(user) };
+
+    private HomeController Home(ClaimsPrincipal user) => new(
+        _home.Object,
+        Mock.Of<IValidator<HomeSetupRequest>>(),
+        Mock.Of<IValidator<UpdateHomeRequest>>(),
+        Mock.Of<IValidator<CreateHomeUtilityRequest>>(),
+        Mock.Of<IValidator<UpdateHomeUtilityRequest>>(),
+        Mock.Of<ITenantProvider>(t => t.TenantId == Guid.NewGuid()),
+        NullLogger<HomeController>.Instance) { ControllerContext = As(user) };
+
+    private StockController Stock(ClaimsPrincipal user) => new(
+        _stock.Object,
+        Mock.Of<ITenantProvider>(t => t.TenantId == Guid.NewGuid()),
+        NullLogger<StockController>.Instance) { ControllerContext = As(user) };
 
     private static T Body<T>(IActionResult result) => (T)((ObjectResult)result).Value!;
 
@@ -151,5 +171,126 @@ public class HouseholdDeviceViewsTests
 
         members.Single().DisplayName.Should().Be("Ann Example");
         members.Single().Email.Should().Be(email);
+    }
+
+    // The home, its utilities and stock entries: each field is either kept or blanked for a device.
+    // Adding a field to one of these DTOs fails here until someone decides which.
+
+    private static readonly string[] HomeBlanked =
+    [
+        nameof(HomeDto.InsuranceType), nameof(HomeDto.InsurancePolicyNumber), nameof(HomeDto.InsuranceAgentName),
+        nameof(HomeDto.InsuranceAgentPhone), nameof(HomeDto.InsuranceAgentEmail), nameof(HomeDto.MortgageInfo),
+        nameof(HomeDto.PropertyTaxAccountNumber), nameof(HomeDto.EscrowDetails), nameof(HomeDto.AppraisalValue),
+        nameof(HomeDto.AppraisalDate),
+    ];
+
+    private static readonly string[] HomeKept =
+    [
+        nameof(HomeDto.Id), nameof(HomeDto.Unit), nameof(HomeDto.YearBuilt), nameof(HomeDto.SquareFootage),
+        nameof(HomeDto.Bedrooms), nameof(HomeDto.Bathrooms), nameof(HomeDto.HoaName), nameof(HomeDto.HoaContactInfo),
+        nameof(HomeDto.HoaRulesLink), nameof(HomeDto.AcFilterSizes), nameof(HomeDto.HeatingType), nameof(HomeDto.AcType),
+        nameof(HomeDto.WaterHeaterType), nameof(HomeDto.WaterHeaterSize), nameof(HomeDto.AcFilterReplacementIntervalDays),
+        nameof(HomeDto.FridgeWaterFilterType), nameof(HomeDto.UnderSinkFilterType), nameof(HomeDto.WholeHouseFilterType),
+        nameof(HomeDto.SmokeCoDetectorBatteryType), nameof(HomeDto.HvacServiceSchedule), nameof(HomeDto.PestControlSchedule),
+        nameof(HomeDto.IsSetupComplete), nameof(HomeDto.Utilities), nameof(HomeDto.CreatedAt), nameof(HomeDto.UpdatedAt),
+    ];
+
+    private static readonly string[] UtilityBlanked =
+        [nameof(HomeUtilityDto.AccountNumber), nameof(HomeUtilityDto.LoginEmail), nameof(HomeUtilityDto.Notes)];
+
+    private static readonly string[] UtilityKept =
+    [
+        nameof(HomeUtilityDto.Id), nameof(HomeUtilityDto.UtilityType), nameof(HomeUtilityDto.CompanyName),
+        nameof(HomeUtilityDto.PhoneNumber), nameof(HomeUtilityDto.Website), nameof(HomeUtilityDto.CreatedAt),
+        nameof(HomeUtilityDto.UpdatedAt),
+    ];
+
+    private static readonly string[] StockBlanked = [nameof(StockEntryDto.Price), nameof(StockEntryDto.Note)];
+
+    private static readonly string[] StockKept =
+    [
+        nameof(StockEntryDto.Id), nameof(StockEntryDto.ProductId), nameof(StockEntryDto.ProductName),
+        nameof(StockEntryDto.ProductBarcode), nameof(StockEntryDto.Amount), nameof(StockEntryDto.BestBeforeDate),
+        nameof(StockEntryDto.PurchasedDate), nameof(StockEntryDto.StockId), nameof(StockEntryDto.Open),
+        nameof(StockEntryDto.OpenedDate), nameof(StockEntryDto.OpenTrackingMode), nameof(StockEntryDto.OriginalAmount),
+        nameof(StockEntryDto.LocationId), nameof(StockEntryDto.LocationName), nameof(StockEntryDto.ShoppingLocationId),
+        nameof(StockEntryDto.ShoppingLocationName), nameof(StockEntryDto.QuantityUnitName), nameof(StockEntryDto.CreatedAt),
+        nameof(StockEntryDto.UpdatedAt),
+    ];
+
+    private static IEnumerable<string> Fields<T>() =>
+        typeof(T).GetProperties().Where(p => p.CanWrite).Select(p => p.Name);
+
+    private static object? Value(object dto, string field) => dto.GetType().GetProperty(field)!.GetValue(dto);
+
+    [Fact]
+    public void Every_home_utility_and_stock_field_is_kept_or_blanked_for_devices()
+    {
+        Fields<HomeDto>().Should().BeEquivalentTo(HomeKept.Concat(HomeBlanked));
+        Fields<HomeUtilityDto>().Should().BeEquivalentTo(UtilityKept.Concat(UtilityBlanked));
+        Fields<StockEntryDto>().Should().BeEquivalentTo(StockKept.Concat(StockBlanked));
+    }
+
+    private static HomeDto FullHome() => new()
+    {
+        Id = Guid.NewGuid(), YearBuilt = 1998, Bedrooms = 3, AcFilterSizes = "16x25x1", HoaName = "Elm Park HOA",
+        InsuranceType = InsuranceType.Homeowners, InsurancePolicyNumber = "HO-123", InsuranceAgentName = "Pat Agent",
+        InsuranceAgentPhone = "555-0101", InsuranceAgentEmail = "pat@example.com", MortgageInfo = "First Bank, 30 year",
+        PropertyTaxAccountNumber = "PT-9", EscrowDetails = "Monthly", AppraisalValue = 350000m,
+        AppraisalDate = new DateTime(2025, 1, 1),
+        Utilities =
+        [
+            new HomeUtilityDto
+            {
+                UtilityType = UtilityType.Electric, CompanyName = "City Power", PhoneNumber = "555-0102",
+                AccountNumber = "ACC-1", LoginEmail = "home@example.com", Notes = "PIN 4321"
+            }
+        ]
+    };
+
+    [Fact]
+    public async Task A_device_reading_the_home_gets_its_upkeep_without_its_finances()
+    {
+        _home.Setup(h => h.GetHomeAsync(It.IsAny<CancellationToken>())).ReturnsAsync(FullHome());
+
+        var home = Body<HomeDto>(await Home(Device()).Get(default));
+
+        home.YearBuilt.Should().Be(1998);
+        home.AcFilterSizes.Should().Be("16x25x1");
+        home.HoaName.Should().Be("Elm Park HOA");
+        HomeBlanked.Should().AllSatisfy(field => Value(home, field).Should().BeNull(field));
+        var utility = home.Utilities.Single();
+        utility.CompanyName.Should().Be("City Power");
+        UtilityBlanked.Should().AllSatisfy(field => Value(utility, field).Should().BeNull(field));
+    }
+
+    [Fact]
+    public async Task A_member_reading_the_home_sees_everything()
+    {
+        _home.Setup(h => h.GetHomeAsync(It.IsAny<CancellationToken>())).ReturnsAsync(FullHome());
+
+        var home = Body<HomeDto>(await Home(Member()).Get(default));
+
+        HomeBlanked.Should().AllSatisfy(field => Value(home, field).Should().NotBeNull(field));
+        UtilityBlanked.Should().AllSatisfy(field => Value(home.Utilities.Single(), field).Should().NotBeNull(field));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Stock_carries_prices_and_notes_for_members_only(bool device)
+    {
+        _stock.Setup(s => s.ListAsync(It.IsAny<StockFilterRequest>(), It.IsAny<CancellationToken>())).ReturnsAsync(
+        [
+            new StockEntryDto { ProductName = "Yogurt", BestBeforeDate = DateTime.UtcNow.AddDays(2), Price = 3.49m, Note = "Top shelf" }
+        ]);
+
+        var entry = Body<List<StockEntryDto>>(
+            await Stock(device ? Device() : Member()).List(new StockFilterRequest { ExpiringWithinDays = 7 }, default)).Single();
+
+        entry.ProductName.Should().Be("Yogurt");
+        entry.BestBeforeDate.Should().NotBeNull();
+        entry.Price.Should().Be(device ? null : 3.49m);
+        entry.Note.Should().Be(device ? null : "Top shelf");
     }
 }
