@@ -124,8 +124,7 @@ public class HouseholdDeviceViewsTests
             PhoneNumbers = [new ContactPhoneNumberDto()],
             EmailAddresses = [new ContactEmailAddressDto()],
             SocialMedia = [new ContactSocialMediaDto()],
-            SharedWithUsers = [new ContactUserShareDto()],
-            Members = [Summary()]
+            SharedWithUsers = [new ContactUserShareDto()]
         });
 
         var contact = Body<ContactDto>(await Contacts(Device()).Get(id, default));
@@ -139,7 +138,37 @@ public class HouseholdDeviceViewsTests
         contact.EmailAddresses.Should().BeEmpty();
         contact.SocialMedia.Should().BeEmpty();
         contact.SharedWithUsers.Should().BeEmpty();
-        contact.Members!.Single().PrimaryEmail.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_device_reading_a_household_gets_its_address_and_phone_but_not_its_members_details()
+    {
+        var id = Guid.NewGuid();
+        _contacts.Setup(c => c.GetByIdAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(new ContactDto
+        {
+            Id = id, CompanyName = "The Smiths", Notes = "Spare key under the mat", Website = "https://smiths.example",
+            Addresses = [new ContactAddressDto()],
+            PhoneNumbers = [new ContactPhoneNumberDto()],
+            EmailAddresses = [new ContactEmailAddressDto()],
+            SocialMedia = [new ContactSocialMediaDto()],
+            SharedWithUsers = [new ContactUserShareDto()],
+            Members = [Summary()]
+        });
+
+        var household = Body<ContactDto>(await Contacts(Device()).Get(id, default));
+
+        household.Addresses.Should().ContainSingle();
+        household.PhoneNumbers.Should().ContainSingle();
+        household.Website.Should().Be("https://smiths.example");
+        household.EmailAddresses.Should().BeEmpty();
+        household.SocialMedia.Should().BeEmpty();
+        household.SharedWithUsers.Should().BeEmpty();
+        household.Notes.Should().BeNull();
+        var member = household.Members!.Single();
+        member.FirstName.Should().Be("Ann");
+        member.PrimaryEmail.Should().BeNull();
+        member.PrimaryPhone.Should().BeNull();
+        member.PrimaryAddress.Should().BeNull();
     }
 
     [Fact]
