@@ -2,6 +2,7 @@ using Famick.HomeManagement.Core.DTOs.Stock;
 using Famick.HomeManagement.Core.Exceptions;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Core.Validators.Common;
+using Famick.HomeManagement.Web.Shared.Authentication;
 using Famick.HomeManagement.Web.Shared.Controllers;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -31,6 +32,7 @@ public class StockController : ApiControllerBase
     /// Lists all stock entries with optional filtering
     /// </summary>
     [HttpGet]
+    [AllowHouseholdDevice]
     [ProducesResponseType(typeof(List<StockEntryDto>), 200)]
     [ProducesResponseType(401)]
     [ProducesResponseType(500)]
@@ -41,6 +43,9 @@ public class StockController : ApiControllerBase
         _logger.LogInformation("Listing stock entries for tenant {TenantId}", TenantId);
 
         var entries = await _stockService.ListAsync(filter, cancellationToken);
+        if (User.IsHouseholdDevice())
+            entries.ForEach(entry => entry.ForDevice());
+
         return ApiResponse(entries);
     }
 

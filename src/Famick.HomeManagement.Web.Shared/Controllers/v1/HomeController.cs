@@ -1,5 +1,6 @@
 using Famick.HomeManagement.Core.DTOs.Home;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Web.Shared.Authentication;
 using Famick.HomeManagement.Web.Shared.Controllers;
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
@@ -44,6 +45,7 @@ public class HomeController : ApiControllerBase
     /// Gets the home information for the current tenant
     /// </summary>
     [HttpGet]
+    [AllowHouseholdDevice]
     [ProducesResponseType(typeof(HomeDto), 200)]
     [ProducesResponseType(401)]
     [ProducesResponseType(404)]
@@ -58,7 +60,7 @@ public class HomeController : ApiControllerBase
             return NotFoundResponse("Home not found. Please complete the setup wizard.");
         }
 
-        return ApiResponse(home);
+        return ApiResponse(User.IsHouseholdDevice() ? home.ForDevice() : home);
     }
 
     /// <summary>
