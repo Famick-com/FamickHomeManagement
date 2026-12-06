@@ -133,6 +133,7 @@ public class CalendarAvailabilityService : ICalendarAvailabilityService
                  (!e.RecurrenceEndDate.HasValue || e.RecurrenceEndDate.Value > startDate)))
             .ToListAsync(cancellationToken);
 
+        TimeZoneInfo? householdZone = null;
         foreach (var evt in calendarEvents)
         {
             if (string.IsNullOrEmpty(evt.RecurrenceRule))
@@ -148,12 +149,12 @@ public class CalendarAvailabilityService : ICalendarAvailabilityService
             else
             {
                 // Expand recurring event
-                var exceptions = evt.Exceptions.ToDictionary(ex => ex.OriginalStartTimeUtc, ex => ex);
                 var eventDuration = evt.EndTimeUtc - evt.StartTimeUtc;
+                householdZone ??= await HouseholdTimeZoneAsync(evt.TenantId, cancellationToken);
 
-                foreach (var occStart in RecurrenceExpander.OccurrenceStarts(evt, startDate, endDate, _logger))
+                foreach (var occStart in RecurrenceExpander.OccurrenceStarts(evt, startDate, endDate, _logger, householdZone))
                 {
-                    if (exceptions.TryGetValue(occStart, out var exception))
+                    if (RecurrenceExpander.FindException(evt.Exceptions, occStart) is { } exception)
                     {
                         if (exception.IsDeleted) continue;
 
@@ -196,6 +197,16 @@ public class CalendarAvailabilityService : ICalendarAvailabilityService
         }
 
         return busySlots;
+    }
+
+    private async Task<TimeZoneInfo> HouseholdTimeZoneAsync(Guid tenantId, CancellationToken cancellationToken)
+    {
+        var timeZoneId = await _context.Tenants
+            .AsNoTracking()
+            .Where(t => t.Id == tenantId)
+            .Select(t => t.TimeZoneId)
+            .FirstOrDefaultAsync(cancellationToken);
+        return RecurrenceExpander.ResolveTimeZone(timeZoneId);
     }
 
     private static List<TimeSlotDto> MergeOverlappingSlots(List<TimeSlotDto> slots)

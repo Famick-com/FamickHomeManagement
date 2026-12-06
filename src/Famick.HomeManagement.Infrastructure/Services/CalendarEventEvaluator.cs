@@ -97,14 +97,13 @@ public class CalendarEventEvaluator : INotificationEvaluator
             else
             {
                 // Recurring event - find the next occurrence within reminder window
-                var exceptions = evt.Exceptions.ToDictionary(ex => ex.OriginalStartTimeUtc, ex => ex);
-
                 var lookAheadEnd = now.AddMinutes(reminderMinutes + 5);
 
                 foreach (var occStart in RecurrenceExpander.OccurrenceStarts(
-                             evt, now.AddMinutes(-reminderMinutes), lookAheadEnd, _logger))
+                             evt, now.AddMinutes(-reminderMinutes), lookAheadEnd, _logger, timeZone))
                 {
-                    if (exceptions.TryGetValue(occStart, out var exception) && exception.IsDeleted)
+                    var exception = RecurrenceExpander.FindException(evt.Exceptions, occStart);
+                    if (exception is { IsDeleted: true })
                         continue;
 
                     var actualStart = occStart;
