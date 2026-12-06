@@ -8,7 +8,8 @@ namespace Famick.HomeManagement.Web.Shared.Authentication;
 /// What a household device sees of the records it may read: enough for a dashboard on the wall
 /// (names, birthdays, groups, the home and its upkeep, what's in the pantry), without the ways to
 /// reach anyone (emails, phones, addresses, social accounts), their notes, or the household's
-/// finances and accounts. The shapes are the members' own, so the API stays one API; the fields
+/// finances and accounts. A household's own record, shown above its members, keeps its address,
+/// phone numbers and website; its members' stay off. The shapes are the members' own, so the API stays one API; the fields
 /// a device has no use for are left empty.
 /// </summary>
 /// <remarks>
@@ -27,13 +28,17 @@ public static class HouseholdDeviceViews
 
     public static ContactDto ForDevice(this ContactDto contact)
     {
-        contact.Addresses = [];
-        contact.PhoneNumbers = [];
+        // A household's record is the one with members under it; a person never has any
+        if (contact.Members is not { Count: > 0 })
+        {
+            contact.Addresses = [];
+            contact.PhoneNumbers = [];
+            contact.Website = null;
+        }
         contact.EmailAddresses = [];
         contact.SocialMedia = [];
         contact.SharedWithUsers = [];
         contact.Notes = null;
-        contact.Website = null;
         contact.Members?.ForEach(member => member.ForDevice());
         return contact;
     }
