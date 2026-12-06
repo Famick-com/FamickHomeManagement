@@ -304,18 +304,31 @@ public class UserManagementServiceTests : IDisposable
     public async Task A_members_devices_go_when_they_could_no_longer_approve_one(Role role, bool active, bool kept)
     {
         var created = await Service(mailConfigured: false).CreateUserAsync(Request("ann@example.com"), BaseUrl);
-        AddDevice(created.UserId);
+        var credentials = new List<string> { AddDevice(created.UserId) };
         // And one redeemed after the update saved its removals, before the sessions ended
+        var racing = true;
         _jwtMinIat.Setup(j => j.BumpAsync(created.UserId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
-            .Callback(() => AddDevice(created.UserId))
+            .Callback(() => { if (racing) credentials.Add(AddDevice(created.UserId)); })
             .Returns(Task.CompletedTask);
 
         await Service(mailConfigured: false).UpdateUserAsync(created.UserId, new UpdateUserRequest
         {
             FirstName = "Ann", LastName = "Example", Roles = [role], IsActive = active
         });
-
         (await _context.HouseholdDevices.AnyAsync()).Should().Be(kept);
+
+        // Standing restored, a device that went stays gone
+        racing = false;
+        await Service(mailConfigured: false).UpdateUserAsync(created.UserId, new UpdateUserRequest
+        {
+            FirstName = "Ann", LastName = "Example", Roles = [Role.Editor], IsActive = true
+        });
+        var devices = new HouseholdDeviceService(
+            _context, Mock.Of<IDeviceAuthorizationStore>(), NullLogger<HouseholdDeviceService>.Instance, TimeProvider.System);
+        foreach (var credential in credentials)
+        {
+            (await devices.AuthenticateAsync(credential) is not null).Should().Be(kept);
+        }
     }
 
     [Theory]
@@ -335,14 +348,19 @@ public class UserManagementServiceTests : IDisposable
         (await _context.HouseholdDevices.AnyAsync()).Should().BeFalse();
     }
 
-    private void AddDevice(Guid approvedBy)
+    /// <summary>A signed-in device <paramref name="approvedBy"/> approved, and its credential.</summary>
+    private string AddDevice(Guid approvedBy)
     {
+        var credential = HouseholdDeviceService.CredentialPrefix + FeedTokens.Generate();
         _context.HouseholdDevices.Add(new HouseholdDevice
         {
-            Id = Guid.NewGuid(), TenantId = _tenantId, Name = "TV", TokenHash = Guid.NewGuid().ToString("N"),
-            ApprovedByUserId = approvedBy
+            Id = Guid.NewGuid(), TenantId = _tenantId, Name = "TV", TokenHash = FeedTokens.Hash(credential),
+            ApprovedByUserId = approvedBy,
+            // Used just now, so signing it in has no last-used time to record
+            LastUsedAt = DateTime.UtcNow
         });
         _context.SaveChanges();
+        return credential;
     }
 
     [Fact]
