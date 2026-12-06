@@ -110,6 +110,9 @@ internal static class HouseholdMemberDeparture
         foreach (var contact in linked)
             contact.LinkedUserId = null;
 
+        // A device acts on the standing of the member who approved it, which ends here
+        await HouseholdDeviceService.RemoveAllApprovedByAsync(context, userId, ct);
+
         // Exports the member asked for go with them: the transfer row cascades from its
         // requester. That covers their own copies and any household export they started. The
         // archive is not part of the row, so its name is read now, while the row still exists.

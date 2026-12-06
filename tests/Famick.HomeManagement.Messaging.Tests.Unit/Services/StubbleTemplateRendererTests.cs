@@ -442,7 +442,33 @@ public class StubbleTemplateRendererTests
             } },
         { MessageType.LinkedHouseholdInvitation, SampleLinkedHouseholdInvitation() },
         { MessageType.LinkedHouseholdRequest, SampleLinkedHouseholdRequest() },
+        { MessageType.HouseholdDeviceApproved, SampleHouseholdDeviceApproved() },
     };
+
+    private static HouseholdDeviceApprovedData SampleHouseholdDeviceApproved() => new()
+    {
+        UserName = "Ann", DeviceName = "Den TV", ApprovedByName = "Joe Smith", HouseholdName = "The Smiths",
+        DevicesLink = "https://example.com/settings/devices"
+    };
+
+    [Theory]
+    [InlineData(TransportChannel.EmailHtml)]
+    [InlineData(TransportChannel.EmailText)]
+    public async Task RenderAsync_HouseholdDeviceApproved_SaysWhoApprovedWhatAndWhereToRevokeIt(TransportChannel channel)
+    {
+        var result = await _renderer.RenderAsync(MessageType.HouseholdDeviceApproved, channel, SampleHouseholdDeviceApproved());
+
+        foreach (var expected in new[] { "Ann", "Den TV", "Joe Smith", "The Smiths", "https://example.com/settings/devices", "revoke" })
+            result.Should().Contain(expected);
+    }
+
+    [Fact]
+    public async Task RenderSubjectAsync_HouseholdDeviceApproved_NamesTheHousehold()
+    {
+        var subject = await _renderer.RenderSubjectAsync(MessageType.HouseholdDeviceApproved, SampleHouseholdDeviceApproved());
+
+        subject.Should().Be("A Device Was Signed In to The Smiths - Famick Home Management");
+    }
 
     private static LinkedHouseholdInvitationData SampleLinkedHouseholdInvitation() => new()
     {

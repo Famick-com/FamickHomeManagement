@@ -52,6 +52,11 @@ public enum DeviceAuthorizationStatus
 /// <param name="Status">Whether a member has answered yet.</param>
 /// <param name="TenantId">The household that approved it.</param>
 /// <param name="ApprovedByUserId">The member who approved it.</param>
+/// <param name="ApprovedAt">When they approved it.</param>
+/// <param name="RequestedFromNetwork">
+/// The network the device started from, as <c>HouseholdDeviceService.NetworkOf</c> describes it,
+/// so the approving member can be told when they are not on it. Not the address itself.
+/// </param>
 public sealed record DeviceAuthorization(
     string DeviceCodeHash,
     string UserCode,
@@ -61,4 +66,6 @@ public sealed record DeviceAuthorization(
     DateTime? LastPolledAt = null,
     DeviceAuthorizationStatus Status = DeviceAuthorizationStatus.Pending,
     Guid? TenantId = null,
-    Guid? ApprovedByUserId = null);
+    Guid? ApprovedByUserId = null,
+    DateTime? ApprovedAt = null,
+    string? RequestedFromNetwork = null);

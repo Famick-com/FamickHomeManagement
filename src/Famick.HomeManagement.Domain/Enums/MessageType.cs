@@ -177,7 +177,17 @@ public enum MessageType
     /// <remarks>
     /// Sent in place of <see cref="LinkedHouseholdInvitation"/> when the address is registered.
     /// </remarks>
-    LinkedHouseholdRequest = 115
+    LinkedHouseholdRequest = 115,
+
+    /// <summary>
+    /// A member approved a device, such as a TV, to sign in to the household. Sent to every Admin.
+    /// </summary>
+    /// <remarks>
+    /// Transactional: it is how an Admin learns of a device approved by mistake, or by someone using
+    /// a member's account, so a preference must not be able to silence it. Carries a link to the
+    /// household's devices, where it can be revoked.
+    /// </remarks>
+    HouseholdDeviceApproved = 116
 }
 
 /// <summary>

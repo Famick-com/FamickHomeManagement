@@ -169,12 +169,16 @@ public class UserManagementService : IUserManagementService
         // end the tokens already out there. A rename or a reactivation leaves them alone.
         var deactivated = user.IsActive && !request.IsActive;
         var rolesChanged = !user.UserRoles.Select(r => r.Role).ToHashSet().SetEquals(request.Roles);
+        // A device can be approved only by an Editor or Admin, and acts on their standing
+        var losesDevices = deactivated || !request.Roles.Any(r => r is Role.Editor or Role.Admin);
 
         // A member's sign-in email is fixed once their account exists; it is not editable here.
         user.FirstName = request.FirstName.Trim();
         user.LastName = request.LastName.Trim();
         if (deactivated)
             await FeedTokens.RevokeAllForUserAsync(_context, user.Id, cancellationToken);
+        if (losesDevices)
+            await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, user.Id, cancellationToken);
         user.IsActive = request.IsActive;
         user.UpdatedAt = DateTime.UtcNow;
 
@@ -200,6 +204,8 @@ public class UserManagementService : IUserManagementService
 
         if (deactivated || rolesChanged)
             await EndAccessTokensAsync(user.Id, cancellationToken);
+        if (losesDevices)
+            await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, cancellationToken);
 
         _logger.LogInformation("User updated: {Email}, ID: {UserId}", user.Email, user.Id);
 
@@ -281,6 +287,7 @@ public class UserManagementService : IUserManagementService
 
         await FeedTokens.RevokeAllForUserAsync(_context, userId, cancellationToken);
         await PasswordResetLinks.RevokeAllForUserAsync(_context, userId, cancellationToken);
+        await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, userId, cancellationToken);
 
         if (mailEnabled)
         {
@@ -291,6 +298,7 @@ public class UserManagementService : IUserManagementService
             user.UpdatedAt = DateTime.UtcNow;
             await _context.SaveChangesAsync(cancellationToken);
             await EndAccessTokensAsync(user.Id, cancellationToken);
+            await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, cancellationToken);
 
             if (await _passwordReset.SendAdminResetAsync(user.Id, baseUrl, cancellationToken))
             {
@@ -320,6 +328,7 @@ public class UserManagementService : IUserManagementService
 
         await _context.SaveChangesAsync(cancellationToken);
         await EndAccessTokensAsync(user.Id, cancellationToken);
+        await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, cancellationToken);
 
         _logger.LogInformation("Password reset by admin for user: {Email}, ID: {UserId}", user.Email, user.Id);
 
