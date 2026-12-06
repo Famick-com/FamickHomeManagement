@@ -192,6 +192,119 @@ public class ExternalCalendarPreviewTests
             .Which.Errors.Should().ContainSingle().Which.ErrorMessage.Should().Contain("Shared calendars");
     }
 
+    [Fact]
+    public async Task A_cancelled_event_is_left_out()
+    {
+        var soon = DateTime.UtcNow.AddDays(2);
+        _fetcher.Serve(GoogleSecret, Feed("Work",
+            Event("cancelled", "Cancelled offsite", soon, TimeSpan.FromHours(1), extra: "STATUS:CANCELLED\r\n"),
+            Event("kept", "Planning", soon.AddHours(2), TimeSpan.FromHours(1))));
+
+        var preview = await _service.PreviewSubscriptionAsync(new PreviewExternalCalendarRequest { IcsUrl = GoogleSecret });
+
+        preview.UpcomingEvents.Select(e => e.Title).Should().Equal("Planning");
+    }
+
+    [Fact]
+    public async Task A_moved_instance_replaces_its_slot_instead_of_showing_twice()
+    {
+        var (first, next) = WeeklySlots();
+        var moved = next.AddHours(2);
+        _fetcher.Serve(GoogleSecret, Feed("Work",
+            Event("weekly", "1:1", first, TimeSpan.FromMinutes(30), "FREQ=WEEKLY"),
+            Event("weekly", "1:1 (moved)", moved, TimeSpan.FromMinutes(30),
+                extra: $"RECURRENCE-ID:{next:yyyyMMdd'T'HHmmss'Z'}\r\n")));
+
+        var preview = await _service.PreviewSubscriptionAsync(new PreviewExternalCalendarRequest { IcsUrl = GoogleSecret });
+
+        preview.UpcomingEvents.Should().NotContain(e => e.StartTimeUtc == next);
+        preview.UpcomingEvents.Should().Contain(e => e.Title == "1:1 (moved)" && e.StartTimeUtc == moved);
+        preview.UpcomingEvents.Should().Contain(e => e.Title == "1:1" && e.StartTimeUtc == next.AddDays(7));
+    }
+
+    [Fact]
+    public async Task A_cancelled_instance_removes_its_slot()
+    {
+        var (first, next) = WeeklySlots();
+        _fetcher.Serve(GoogleSecret, Feed("Work",
+            Event("weekly", "1:1", first, TimeSpan.FromMinutes(30), "FREQ=WEEKLY"),
+            Event("weekly", "1:1", next, TimeSpan.FromMinutes(30),
+                extra: $"RECURRENCE-ID:{next:yyyyMMdd'T'HHmmss'Z'}\r\nSTATUS:CANCELLED\r\n")));
+
+        var preview = await _service.PreviewSubscriptionAsync(new PreviewExternalCalendarRequest { IcsUrl = GoogleSecret });
+
+        preview.UpcomingEvents.Select(e => e.StartTimeUtc).Should().Equal(next.AddDays(7));
+    }
+
+    [Fact]
+    public async Task An_event_with_a_DURATION_keeps_its_length()
+    {
+        var soon = DateTime.UtcNow.AddDays(3);
+        _fetcher.Serve(GoogleSecret, Feed("Work",
+            "BEGIN:VEVENT\r\nUID:duration\r\nSUMMARY:Workshop\r\n" +
+            $"DTSTART:{soon:yyyyMMdd'T'HHmmss'Z'}\r\nDURATION:PT1H30M\r\nEND:VEVENT\r\n"));
+
+        var preview = await _service.PreviewSubscriptionAsync(new PreviewExternalCalendarRequest { IcsUrl = GoogleSecret });
+
+        var workshop = preview.UpcomingEvents.Should().ContainSingle().Subject;
+        (workshop.EndTimeUtc - workshop.StartTimeUtc).Should().Be(TimeSpan.FromMinutes(90));
+    }
+
+    [Theory]
+    [InlineData("FREQ=SECONDLY;COUNT=2000000000")]
+    [InlineData("FREQ=DAILY;BYHOUR=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23;BYMINUTE=0,15,30,45")]
+    public async Task A_rule_too_costly_to_expand_is_skipped_quickly(string rule)
+    {
+        var soon = DateTime.UtcNow.AddDays(1);
+        _fetcher.Serve(GoogleSecret, Feed("Work",
+            Event("costly", "Costly", new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc), TimeSpan.FromMinutes(1), rule),
+            Event("normal", "Planning", soon, TimeSpan.FromHours(1))));
+
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var preview = await _service.PreviewSubscriptionAsync(new PreviewExternalCalendarRequest { IcsUrl = GoogleSecret });
+
+        started.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(5));
+        preview.IsUsable.Should().BeTrue();
+        preview.UpcomingEvents.Select(e => e.Title).Should().Equal("Planning");
+    }
+
+    [Fact]
+    public async Task A_long_running_daily_series_still_expands()
+    {
+        var started20YearsAgo = DateTime.UtcNow.Date.AddYears(-20).AddHours(9);
+        _fetcher.Serve(GoogleSecret, Feed("Work",
+            Event("daily", "Standup", started20YearsAgo, TimeSpan.FromMinutes(15), "FREQ=DAILY")));
+
+        var preview = await _service.PreviewSubscriptionAsync(new PreviewExternalCalendarRequest { IcsUrl = GoogleSecret });
+
+        preview.UpcomingEvents.Should().ContainSingle()
+            .Which.StartTimeUtc.Should().BeAfter(DateTime.UtcNow).And.BeBefore(DateTime.UtcNow.AddDays(1).AddHours(1));
+    }
+
+    [Theory]
+    [InlineData("webcals://outlook.office365.com/owa/calendar/1b2c3d4e@example.com/a1b2c3d4e5f6/calendar.ics")]
+    [InlineData("<" + OutlookIcs + ">")]
+    [InlineData("outlook.office365.com/owa/calendar/1b2c3d4e@example.com/a1b2c3d4e5f6/calendar.ics")]
+    public async Task Creating_a_subscription_accepts_links_the_clean_up_fixes(string pasted)
+    {
+        var created = await _service.CreateSubscriptionAsync(new CreateExternalCalendarSubscriptionRequest
+        {
+            Name = "Work",
+            IcsUrl = pasted
+        }, Guid.NewGuid());
+
+        created.IcsUrl.Should().Be(OutlookIcs);
+    }
+
+    /// <summary>A weekly series that began four weeks ago, and its next occurrence after now.</summary>
+    private static (DateTime First, DateTime Next) WeeklySlots()
+    {
+        var first = DateTime.UtcNow.Date.AddDays(-27).AddHours(15);
+        var next = first;
+        while (next <= DateTime.UtcNow) next = next.AddDays(7);
+        return (first, next);
+    }
+
     private static string Feed(string? name, params string[] events)
     {
         var sb = new StringBuilder("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n");
@@ -201,13 +314,15 @@ public class ExternalCalendarPreviewTests
         return sb.ToString();
     }
 
-    private static string Event(string uid, string title, DateTime startUtc, TimeSpan length, string? rule = null) =>
+    private static string Event(string uid, string title, DateTime startUtc, TimeSpan length, string? rule = null,
+        string extra = "") =>
         "BEGIN:VEVENT\r\n" +
         $"UID:{uid}\r\n" +
         $"SUMMARY:{title}\r\n" +
         $"DTSTART:{startUtc:yyyyMMdd'T'HHmmss'Z'}\r\n" +
         $"DTEND:{startUtc + length:yyyyMMdd'T'HHmmss'Z'}\r\n" +
         (rule != null ? $"RRULE:{rule}\r\n" : "") +
+        extra +
         "END:VEVENT\r\n";
 
     /// <summary>Serves set answers by URL and records what was asked for; anything unknown is a 404.</summary>

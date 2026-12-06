@@ -66,10 +66,9 @@ public class ExternalCalendarService : IExternalCalendarService
         Guid userId,
         CancellationToken cancellationToken = default)
     {
-        // The controller does not run validators, so the service does.
-        await CreateValidator.ValidateAndThrowAsync(request, cancellationToken);
-
-        // Same clean-up the preview does, so a link pasted from anywhere is treated alike.
+        // Same clean-up the preview does, so a link pasted from anywhere is treated alike. It runs
+        // before validation: the validator only knows http, https and webcal, and would refuse a
+        // webcals:// link or one wrapped in <> that the clean-up handles.
         var link = CalendarFeedLink.Parse(request.IcsUrl);
         if (!link.IsUsable)
         {
@@ -80,6 +79,15 @@ public class ExternalCalendarService : IExternalCalendarService
         }
 
         var icsUrl = link.Url!;
+
+        // The controller does not run validators, so the service does, on the cleaned-up link.
+        await CreateValidator.ValidateAndThrowAsync(new CreateExternalCalendarSubscriptionRequest
+        {
+            Name = request.Name,
+            IcsUrl = icsUrl,
+            Color = request.Color,
+            SyncIntervalMinutes = request.SyncIntervalMinutes
+        }, cancellationToken);
         if (_fetcher.CheckUrl(new Uri(icsUrl)) is not null)
         {
             throw new ValidationException(new[]
@@ -310,9 +318,19 @@ public class ExternalCalendarService : IExternalCalendarService
     }
 
     /// <summary>
+    /// The most days a feed's repeating event may run back from now before it's skipped. A feed is
+    /// untrusted, and Ical.Net walks a rule from its DTSTART, synchronously and beyond the reach of
+    /// cancellation, so a rule is only expanded when that walk is known to be short: at most one
+    /// occurrence a day (<see cref="CanExpand"/>) for no more than this many days.
+    /// </summary>
+    private const int MaxRecurrenceDays = 50_000;
+
+    /// <summary>
     /// The next occurrences across the feed, soonest first, expanding repeating events so a weekly
-    /// meeting shows its next date rather than the day it was first scheduled. Each event contributes
-    /// at most its next occurrence; an event whose rule won't expand is skipped.
+    /// meeting shows its next date rather than the day it was first scheduled. Each series
+    /// contributes at most its next occurrence. A moved instance (an override with a RECURRENCE-ID)
+    /// takes the place of the slot it replaces; cancelled events and instances are left out; and a
+    /// rule that can't be expanded within a small budget is skipped.
     /// </summary>
     private List<ExternalCalendarPreviewEventDto> UpcomingOccurrences(Calendar calendar, DateTime nowUtc)
     {
@@ -320,16 +338,36 @@ public class ExternalCalendarService : IExternalCalendarService
         var before = new CalDateTime(nowUtc + PreviewWindow, "UTC");
         var upcoming = new List<ExternalCalendarPreviewEventDto>();
 
+        // Slots a sibling component replaces or cancels, by series UID and original start.
+        var replaced = calendar.Events
+            .Where(e => e.RecurrenceId != null && !string.IsNullOrEmpty(e.Uid))
+            .Select(e => (e.Uid!, e.RecurrenceId!.AsUtc))
+            .ToHashSet();
+
         foreach (var icalEvent in calendar.Events)
         {
+            if (IsCancelled(icalEvent) || icalEvent.DtStart == null)
+                continue;
+
             try
             {
-                var next = icalEvent.GetOccurrences(from).TakeWhileBefore(before).FirstOrDefault();
+                if (!CanExpand(icalEvent, nowUtc))
+                {
+                    _logger.LogDebug("Calendar preview skipped a repeating event outside the expansion budget");
+                    continue;
+                }
+
+                var isOverride = icalEvent.RecurrenceId != null;
+                var next = icalEvent.GetOccurrences(from)
+                    .TakeWhileBefore(before)
+                    .FirstOrDefault(o => isOverride
+                        || string.IsNullOrEmpty(icalEvent.Uid)
+                        || !replaced.Contains((icalEvent.Uid, o.Period.StartTime.AsUtc)));
                 if (next == null)
                     continue;
 
                 var start = next.Period.StartTime.AsUtc;
-                var length = (icalEvent.DtEnd?.AsUtc ?? icalEvent.DtStart!.AsUtc) - icalEvent.DtStart!.AsUtc;
+                var length = Length(icalEvent);
                 upcoming.Add(new ExternalCalendarPreviewEventDto
                 {
                     Title = icalEvent.Summary ?? "(No Title)",
@@ -345,6 +383,42 @@ public class ExternalCalendarService : IExternalCalendarService
         }
 
         return upcoming.OrderBy(e => e.StartTimeUtc).Take(PreviewEventCount).ToList();
+    }
+
+    private static bool IsCancelled(Ical.Net.CalendarComponents.CalendarEvent icalEvent) =>
+        string.Equals(icalEvent.Status, "CANCELLED", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Whether expanding the event's rules is cheap enough to do on a request: no rule repeats more
+    /// than daily or multiplies by hour, minute or second, and the series starts within
+    /// <see cref="MaxRecurrenceDays"/> of now. A single event always is.
+    /// </summary>
+    private static bool CanExpand(Ical.Net.CalendarComponents.CalendarEvent icalEvent, DateTime nowUtc)
+    {
+        if (icalEvent.RecurrenceRules.Count == 0)
+            return true;
+
+        if ((nowUtc - icalEvent.DtStart!.AsUtc).TotalDays > MaxRecurrenceDays)
+            return false;
+
+        return icalEvent.RecurrenceRules.All(rule =>
+            rule.Frequency >= FrequencyType.Daily
+            && rule.ByHour.Count == 0
+            && rule.ByMinute.Count == 0
+            && rule.BySecond.Count == 0);
+    }
+
+    /// <summary>
+    /// How long one occurrence lasts: to DTEND, or for DURATION, or a day for an all-day event with
+    /// neither.
+    /// </summary>
+    private static TimeSpan Length(Ical.Net.CalendarComponents.CalendarEvent icalEvent)
+    {
+        if (icalEvent.DtEnd != null)
+            return icalEvent.DtEnd.AsUtc - icalEvent.DtStart!.AsUtc;
+        if (icalEvent.Duration is { } duration)
+            return duration.ToTimeSpanUnspecified();
+        return icalEvent.IsAllDay ? TimeSpan.FromDays(1) : TimeSpan.Zero;
     }
 
     private async Task SyncSingleSubscriptionAsync(
