@@ -318,108 +318,30 @@ public class ExternalCalendarService : IExternalCalendarService
     }
 
     /// <summary>
-    /// The most days a feed's repeating event may run back from now before it's skipped. A feed is
-    /// untrusted, and Ical.Net walks a rule from its DTSTART, synchronously and beyond the reach of
-    /// cancellation, so a rule is only expanded when that walk is known to be short: at most one
-    /// occurrence a day (<see cref="CanExpand"/>) for no more than this many days.
+    /// The window a sync stores a repeating event's occurrences for, around now. It rolls forward
+    /// with each sync.
     /// </summary>
-    private const int MaxRecurrenceDays = 50_000;
+    private static readonly TimeSpan SyncWindowBack = TimeSpan.FromDays(90);
+    private static readonly TimeSpan SyncWindowAhead = TimeSpan.FromDays(365);
 
     /// <summary>
-    /// The next occurrences across the feed, soonest first, expanding repeating events so a weekly
-    /// meeting shows its next date rather than the day it was first scheduled. Each series
-    /// contributes at most its next occurrence. A moved instance (an override with a RECURRENCE-ID)
-    /// takes the place of the slot it replaces; cancelled events and instances are left out; and a
-    /// rule that can't be expanded within a small budget is skipped.
+    /// The next occurrences across the feed, soonest first. Each series contributes its next
+    /// occurrence; see <see cref="FeedRecurrence"/> for how series, moved and cancelled instances,
+    /// and costly rules are handled.
     /// </summary>
-    private List<ExternalCalendarPreviewEventDto> UpcomingOccurrences(Calendar calendar, DateTime nowUtc)
-    {
-        var from = new CalDateTime(nowUtc, "UTC");
-        var before = new CalDateTime(nowUtc + PreviewWindow, "UTC");
-        var upcoming = new List<ExternalCalendarPreviewEventDto>();
-
-        // Slots a sibling component replaces or cancels, by series UID and original start.
-        var replaced = calendar.Events
-            .Where(e => e.RecurrenceId != null && !string.IsNullOrEmpty(e.Uid))
-            .Select(e => (e.Uid!, e.RecurrenceId!.AsUtc))
-            .ToHashSet();
-
-        foreach (var icalEvent in calendar.Events)
-        {
-            if (IsCancelled(icalEvent) || icalEvent.DtStart == null)
-                continue;
-
-            try
+    private List<ExternalCalendarPreviewEventDto> UpcomingOccurrences(Calendar calendar, DateTime nowUtc) =>
+        FeedRecurrence.Expand(calendar, nowUtc, nowUtc + PreviewWindow, maxPerSeries: 1,
+                keepSinglesOutsideWindow: false, _logger)
+            .OrderBy(i => i.StartTimeUtc)
+            .Take(PreviewEventCount)
+            .Select(i => new ExternalCalendarPreviewEventDto
             {
-                if (!CanExpand(icalEvent, nowUtc))
-                {
-                    _logger.LogDebug("Calendar preview skipped a repeating event outside the expansion budget");
-                    continue;
-                }
-
-                var isOverride = icalEvent.RecurrenceId != null;
-                var next = icalEvent.GetOccurrences(from)
-                    .TakeWhileBefore(before)
-                    .FirstOrDefault(o => isOverride
-                        || string.IsNullOrEmpty(icalEvent.Uid)
-                        || !replaced.Contains((icalEvent.Uid, o.Period.StartTime.AsUtc)));
-                if (next == null)
-                    continue;
-
-                var start = next.Period.StartTime.AsUtc;
-                var length = Length(icalEvent);
-                upcoming.Add(new ExternalCalendarPreviewEventDto
-                {
-                    Title = icalEvent.Summary ?? "(No Title)",
-                    StartTimeUtc = start,
-                    EndTimeUtc = start + (length < TimeSpan.Zero ? TimeSpan.Zero : length),
-                    IsAllDay = icalEvent.IsAllDay
-                });
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "Calendar preview skipped an event that would not expand");
-            }
-        }
-
-        return upcoming.OrderBy(e => e.StartTimeUtc).Take(PreviewEventCount).ToList();
-    }
-
-    private static bool IsCancelled(Ical.Net.CalendarComponents.CalendarEvent icalEvent) =>
-        string.Equals(icalEvent.Status, "CANCELLED", StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>
-    /// Whether expanding the event's rules is cheap enough to do on a request: no rule repeats more
-    /// than daily or multiplies by hour, minute or second, and the series starts within
-    /// <see cref="MaxRecurrenceDays"/> of now. A single event always is.
-    /// </summary>
-    private static bool CanExpand(Ical.Net.CalendarComponents.CalendarEvent icalEvent, DateTime nowUtc)
-    {
-        if (icalEvent.RecurrenceRules.Count == 0)
-            return true;
-
-        if ((nowUtc - icalEvent.DtStart!.AsUtc).TotalDays > MaxRecurrenceDays)
-            return false;
-
-        return icalEvent.RecurrenceRules.All(rule =>
-            rule.Frequency >= FrequencyType.Daily
-            && rule.ByHour.Count == 0
-            && rule.ByMinute.Count == 0
-            && rule.BySecond.Count == 0);
-    }
-
-    /// <summary>
-    /// How long one occurrence lasts: to DTEND, or for DURATION, or a day for an all-day event with
-    /// neither.
-    /// </summary>
-    private static TimeSpan Length(Ical.Net.CalendarComponents.CalendarEvent icalEvent)
-    {
-        if (icalEvent.DtEnd != null)
-            return icalEvent.DtEnd.AsUtc - icalEvent.DtStart!.AsUtc;
-        if (icalEvent.Duration is { } duration)
-            return duration.ToTimeSpanUnspecified();
-        return icalEvent.IsAllDay ? TimeSpan.FromDays(1) : TimeSpan.Zero;
-    }
+                Title = i.Title,
+                StartTimeUtc = i.StartTimeUtc,
+                EndTimeUtc = i.EndTimeUtc,
+                IsAllDay = i.IsAllDay
+            })
+            .ToList();
 
     private async Task SyncSingleSubscriptionAsync(
         ExternalCalendarSubscription subscription,
@@ -436,17 +358,13 @@ public class ExternalCalendarService : IExternalCalendarService
             // Parse the ICS content
             var calendar = Calendar.Load(icsContent);
 
-            if (calendar?.Events == null || calendar.Events.Count == 0)
-            {
-                _logger.LogWarning("No events found in ICS feed for subscription {Id}", subscription.Id);
-                subscription.LastSyncedAt = DateTime.UtcNow;
-                subscription.LastSyncStatus = "Success (0 events)";
-                await _context.SaveChangesAsync(cancellationToken);
-                return;
-            }
+            if (calendar == null)
+                throw new InvalidOperationException("The feed did not parse as a calendar");
 
             // Build a lookup of existing events by ExternalUid
-            var existingEvents = subscription.Events.ToDictionary(e => e.ExternalUid, e => e);
+            var existingEvents = subscription.Events
+                .GroupBy(e => e.ExternalUid)
+                .ToDictionary(g => g.Key, g => g.First());
             var processedUids = new HashSet<string>();
 
             // TODO: Attendee-to-household-member resolution for ICS subscriptions
@@ -498,41 +416,54 @@ public class ExternalCalendarService : IExternalCalendarService
             //   src/Famick.HomeManagement.Mobile/Services/CalendarSyncOrchestrator.cs
             //   (in the famick-mobile repository)
 
-            foreach (var icalEvent in calendar.Events)
+            // Repeating events are stored as their occurrences over a window that rolls forward
+            // with each sync, so every reader (the calendar, free/busy, "My calendar") sees them
+            // without expanding anything itself. One-off events are kept whatever their date.
+            var now = DateTime.UtcNow;
+            var instances = FeedRecurrence.Expand(calendar, now - SyncWindowBack, now + SyncWindowAhead,
+                CalendarLimits.MaxOccurrencesPerEvent, keepSinglesOutsideWindow: true, _logger);
+
+            var capped = false;
+            foreach (var instance in instances)
             {
-                var uid = icalEvent.Uid;
-                if (string.IsNullOrEmpty(uid)) continue;
+                if (processedUids.Contains(instance.Key))
+                    continue;
+                if (processedUids.Count >= _settings.MaxEventsPerSubscription)
+                {
+                    capped = true;
+                    break;
+                }
 
-                processedUids.Add(uid);
+                processedUids.Add(instance.Key);
 
-                var startTimeUtc = icalEvent.DtStart?.AsUtc ?? DateTime.MinValue;
-                var endTimeUtc = icalEvent.DtEnd?.AsUtc ?? startTimeUtc;
-                var isAllDay = icalEvent.IsAllDay;
-                var title = icalEvent.Summary ?? "(No Title)";
-
-                if (existingEvents.TryGetValue(uid, out var existing))
+                if (existingEvents.TryGetValue(instance.Key, out var existing))
                 {
                     // Update existing event
-                    existing.Title = title;
-                    existing.StartTimeUtc = startTimeUtc;
-                    existing.EndTimeUtc = endTimeUtc;
-                    existing.IsAllDay = isAllDay;
+                    existing.Title = instance.Title;
+                    existing.StartTimeUtc = instance.StartTimeUtc;
+                    existing.EndTimeUtc = instance.EndTimeUtc;
+                    existing.IsAllDay = instance.IsAllDay;
                 }
                 else
                 {
                     // Create new event
-                    var newEvent = new ExternalCalendarEvent
+                    _context.ExternalCalendarEvents.Add(new ExternalCalendarEvent
                     {
                         Id = Guid.NewGuid(),
                         SubscriptionId = subscription.Id,
-                        ExternalUid = uid,
-                        Title = title,
-                        StartTimeUtc = startTimeUtc,
-                        EndTimeUtc = endTimeUtc,
-                        IsAllDay = isAllDay
-                    };
-                    _context.ExternalCalendarEvents.Add(newEvent);
+                        ExternalUid = instance.Key,
+                        Title = instance.Title,
+                        StartTimeUtc = instance.StartTimeUtc,
+                        EndTimeUtc = instance.EndTimeUtc,
+                        IsAllDay = instance.IsAllDay
+                    });
                 }
+            }
+
+            if (capped)
+            {
+                _logger.LogWarning("Subscription {Id} has more than {Max} events; kept the first {Max}",
+                    subscription.Id, _settings.MaxEventsPerSubscription);
             }
 
             // Remove events that are no longer in the feed
@@ -545,12 +476,14 @@ public class ExternalCalendarService : IExternalCalendarService
             }
 
             subscription.LastSyncedAt = DateTime.UtcNow;
-            subscription.LastSyncStatus = $"Success ({calendar.Events.Count} events)";
+            subscription.LastSyncStatus = capped
+                ? $"Success ({processedUids.Count} events; limited to {_settings.MaxEventsPerSubscription})"
+                : $"Success ({processedUids.Count} events)";
 
             await _context.SaveChangesAsync(cancellationToken);
 
-            _logger.LogInformation("Synced subscription {Id}: {EventCount} events processed, {RemovedCount} removed",
-                subscription.Id, calendar.Events.Count, toRemove.Count);
+            _logger.LogInformation("Synced subscription {Id}: {EventCount} events kept, {RemovedCount} removed",
+                subscription.Id, processedUids.Count, toRemove.Count);
         }
         catch (OutboundFetchException ex)
         {
