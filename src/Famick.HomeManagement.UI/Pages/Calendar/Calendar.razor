@@ -10,9 +10,10 @@
 
 <PageTitle>@L["calendar.title"]</PageTitle>
 
-<MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Class="mb-4">
+<MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Wrap="Wrap.Wrap" Class="mb-4">
     <MudText Typo="Typo.h4">@L["calendar.title"]</MudText>
-    <MudStack Row="true" Spacing="2">
+    @* Wraps on narrow screens rather than pushing the page sideways *@
+    <MudStack Row="true" Spacing="2" Wrap="Wrap.Wrap">
         <MudButton Variant="Variant.Outlined"
                    StartIcon="@Icons.Material.Filled.Search"
                    OnClick="@(() => _findSlotsVisible = true)"
@@ -214,10 +215,10 @@ else
                            IsDelete="_scopeIsDelete"
                            OnScopeSelected="HandleScopeSelected" />
 
-@* Find Available Slots Dialog *@
 @* Guided set-up for subscribing to a work or other calendar *@
 <AddCalendarSubscriptionDialog @bind-Visible="_addSubscriptionVisible" OnAdded="@(_ => LoadEventsAsync())" />
 
+@* Find Available Slots Dialog *@
 <FindAvailableSlotDialog @bind-Visible="_findSlotsVisible"
                          OnSlotSelected="HandleSlotSelected" />
 

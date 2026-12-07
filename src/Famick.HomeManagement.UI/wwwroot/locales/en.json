@@ -2543,7 +2543,7 @@
         "googleNotPublic": "Use the Secret address, not the Public address or Public URL above it. Those only work for calendars shared with everyone.",
         "googleMissingTitle": "I don't see Secret address in iCal format",
         "googleMissing": "On a work or school account, your organization's IT may have turned this off. You can send them this:",
-        "googleItRequest": "Could you allow sharing of primary calendars outside our organization, so I can use my calendar's secret iCal address? In the Google Admin console this is Apps > Google Workspace > Calendar > Sharing settings > External sharing options for primary calendars.",
+        "googleItRequest": "Could you allow our calendars to be shared outside our organization, so I can use my calendar's secret iCal address? In the Google Admin console this is under Apps > Google Workspace > Calendar > Sharing settings (external sharing options for primary and secondary calendars).",
         "microsoftOpenWork": "Open Outlook settings (work or school)",
         "microsoftOpenPersonal": "Open Outlook.com settings",
         "microsoftStep1": "In Shared calendars, go to Publish a calendar. Use Publish, not Share a calendar.",
@@ -2552,7 +2552,7 @@
         "microsoftNotHtml": "Copy the ICS link, not the HTML one. If you paste the HTML link, Famick will switch it for you.",
         "microsoftMissingTitle": "I don't see Publish a calendar",
         "microsoftMissing": "Your organization's IT may have turned publishing off. You can send them this:",
-        "microsoftItRequest": "Could you allow calendar publishing for my account, so I can share my Outlook calendar with my household calendar through an ICS link? In Exchange Online this is the sharing policy (Set-SharingPolicy) for anonymous calendar sharing.",
+        "microsoftItRequest": "Could you allow calendar publishing for my account, so I can subscribe to my Outlook calendar through its ICS link? In Exchange Online this is controlled by the sharing policy for anonymous calendar sharing.",
         "icloudOpen": "Open iCloud Calendar",
         "icloudStep1": "Next to the calendar on the left, click the share button.",
         "icloudStep2": "Turn on Public Calendar.",
@@ -2560,21 +2560,26 @@
         "otherStep1": "Look for a link labelled iCal, ICS, webcal or subscribe in the calendar's settings or sharing options.",
         "otherStep2": "Copy the whole link.",
         "copyRequest": "Copy request",
-        "requestCopied": "Copied",
         "screenshotAlt": "Where the link is in {0}",
         "pasteLink": "Paste the link",
         "pasteHelp": "Paste the link you copied. Famick checks it before adding the calendar.",
         "check": "Check link",
         "checking": "Checking...",
         "found": "Found {0}",
-        "foundEvents": "{0} events",
+        "foundEvents": {
+          "one": "{0} event",
+          "other": "{0} events"
+        },
         "upcoming": "Coming up",
         "noUpcoming": "No events in the next 60 days.",
         "allDay": "All day",
         "rewritten": "The link was adjusted to the calendar's feed address.",
         "next": "Next",
         "back": "Back",
-        "add": "Add calendar"
+        "add": "Add calendar",
+        "adding": "Adding...",
+        "linkPrivacy": "Anyone who has this link can see the calendar, so keep it to yourself.",
+        "microsoftBusyOnly": "If only Can view when I'm busy is offered, your organization allows free/busy only, and the calendar will show those times as Busy."
       }
     },
     "icsTokens": {
