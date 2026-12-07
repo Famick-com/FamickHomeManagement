@@ -47,6 +47,14 @@ public interface IExternalCalendarService
     /// <summary>
     /// Syncs a single subscription by fetching its ICS feed and upserting events.
     /// </summary>
+    /// <summary>
+    /// Cleans up a pasted calendar link and fetches it without saving anything, returning the feed's
+    /// name and next events, or why it can't be subscribed to.
+    /// </summary>
+    Task<ExternalCalendarPreviewDto> PreviewSubscriptionAsync(
+        PreviewExternalCalendarRequest request,
+        CancellationToken cancellationToken = default);
+
     Task SyncSubscriptionAsync(
         Guid subscriptionId,
         CancellationToken cancellationToken = default);

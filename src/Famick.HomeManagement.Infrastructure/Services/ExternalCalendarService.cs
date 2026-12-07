@@ -7,7 +7,9 @@ using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Infrastructure.Data;
 using FluentValidation;
 using FluentValidation.Results;
+using Famick.HomeManagement.Shared.Calendar;
 using Ical.Net;
+using Ical.Net.DataTypes;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -64,10 +66,28 @@ public class ExternalCalendarService : IExternalCalendarService
         Guid userId,
         CancellationToken cancellationToken = default)
     {
-        // The controller does not run validators, so the service does.
-        await CreateValidator.ValidateAndThrowAsync(request, cancellationToken);
+        // Same clean-up the preview does, so a link pasted from anywhere is treated alike. It runs
+        // before validation: the validator only knows http, https and webcal, and would refuse a
+        // webcals:// link or one wrapped in <> that the clean-up handles.
+        var link = CalendarFeedLink.Parse(request.IcsUrl);
+        if (!link.IsUsable)
+        {
+            throw new ValidationException(new[]
+            {
+                new ValidationFailure(nameof(request.IcsUrl), CalendarFeedAdvice.Describe(link.Problem!.Value, link.Provider))
+            });
+        }
 
-        var icsUrl = NormalizeIcsUrl(request.IcsUrl);
+        var icsUrl = link.Url!;
+
+        // The controller does not run validators, so the service does, on the cleaned-up link.
+        await CreateValidator.ValidateAndThrowAsync(new CreateExternalCalendarSubscriptionRequest
+        {
+            Name = request.Name,
+            IcsUrl = icsUrl,
+            Color = request.Color,
+            SyncIntervalMinutes = request.SyncIntervalMinutes
+        }, cancellationToken);
         if (_fetcher.CheckUrl(new Uri(icsUrl)) is not null)
         {
             throw new ValidationException(new[]
@@ -195,7 +215,211 @@ public class ExternalCalendarService : IExternalCalendarService
         }
     }
 
+    /// <summary>How many upcoming occurrences a preview shows, and how far ahead it looks for them.</summary>
+    private const int PreviewEventCount = 5;
+    private static readonly TimeSpan PreviewWindow = TimeSpan.FromDays(60);
+
+    public async Task<ExternalCalendarPreviewDto> PreviewSubscriptionAsync(
+        PreviewExternalCalendarRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var link = CalendarFeedLink.Parse(request.IcsUrl);
+        var preview = new ExternalCalendarPreviewDto
+        {
+            IcsUrl = link.Url,
+            LinkWasRewritten = link.WasRewritten,
+            Provider = link.Provider,
+            Note = link.Note,
+            SuggestedName = CalendarFeedAdvice.SuggestedName(link.Provider)
+        };
+
+        if (!link.IsUsable)
+            return Refuse(preview, link.Problem!.Value);
+
+        var url = new Uri(link.Url!);
+        if (_fetcher.CheckUrl(url) is not null)
+            return Refuse(preview, CalendarFeedProblem.NotAllowed);
+
+        OutboundFetchResult result;
+        try
+        {
+            result = await _fetcher.GetAsync(url, _settings.MaxIcsFeedBytes, cancellationToken: cancellationToken);
+        }
+        catch (OutboundFetchException ex)
+        {
+            _logger.LogInformation("Calendar preview fetch failed: {Failure} {Status}", ex.Failure, ex.StatusCode);
+            return Refuse(preview, ProblemFor(ex));
+        }
+
+        var text = Decode(result.Body);
+        if (!text.Contains("BEGIN:VCALENDAR", StringComparison.OrdinalIgnoreCase))
+        {
+            // A provider that won't share a calendar answers with its sign-in or error page.
+            var webPage = (result.ContentType?.Contains("html", StringComparison.OrdinalIgnoreCase) ?? false)
+                          || text.TrimStart().StartsWith('<');
+            return Refuse(preview, webPage ? CalendarFeedProblem.NotPublished : CalendarFeedProblem.NotACalendar);
+        }
+
+        Calendar? calendar;
+        try
+        {
+            calendar = Calendar.Load(text);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogInformation(ex, "Calendar preview could not parse the feed");
+            calendar = null;
+        }
+
+        if (calendar == null)
+            return Refuse(preview, CalendarFeedProblem.NotACalendar);
+
+        var name = calendar.Properties.FirstOrDefault(p => p.Name == "X-WR-CALNAME")?.Value?.ToString()?.Trim();
+        preview.IsUsable = true;
+        preview.CalendarName = string.IsNullOrEmpty(name) ? null : name;
+        preview.EventCount = calendar.Events.Count;
+        preview.UpcomingEvents = UpcomingOccurrences(calendar, DateTime.UtcNow);
+        if (link.Note is { } note)
+            preview.Message = CalendarFeedAdvice.Describe(note);
+
+        return preview;
+    }
+
     #region Private Methods
+
+    private static ExternalCalendarPreviewDto Refuse(ExternalCalendarPreviewDto preview, CalendarFeedProblem problem)
+    {
+        preview.IsUsable = false;
+        preview.Problem = problem;
+        preview.Message = CalendarFeedAdvice.Describe(problem, preview.Provider);
+        return preview;
+    }
+
+    private static CalendarFeedProblem ProblemFor(OutboundFetchException ex) => ex.Failure switch
+    {
+        OutboundFetchFailure.HttpError => ex.StatusCode switch
+        {
+            401 or 403 => CalendarFeedProblem.NotPublished,
+            404 or 410 => CalendarFeedProblem.NotFound,
+            _ => CalendarFeedProblem.Unreachable
+        },
+        OutboundFetchFailure.UrlNotAllowed or OutboundFetchFailure.AddressNotAllowed => CalendarFeedProblem.NotAllowed,
+        OutboundFetchFailure.TooLarge => CalendarFeedProblem.TooLarge,
+        OutboundFetchFailure.TimedOut => CalendarFeedProblem.TimedOut,
+        _ => CalendarFeedProblem.Unreachable
+    };
+
+    private static string Decode(byte[] body)
+    {
+        // RFC 5545 makes UTF-8 the default; honour a BOM if the feed has one.
+        using var reader = new StreamReader(new MemoryStream(body), System.Text.Encoding.UTF8,
+            detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd();
+    }
+
+    /// <summary>
+    /// The most days a feed's repeating event may run back from now before it's skipped. A feed is
+    /// untrusted, and Ical.Net walks a rule from its DTSTART, synchronously and beyond the reach of
+    /// cancellation, so a rule is only expanded when that walk is known to be short: at most one
+    /// occurrence a day (<see cref="CanExpand"/>) for no more than this many days.
+    /// </summary>
+    private const int MaxRecurrenceDays = 50_000;
+
+    /// <summary>
+    /// The next occurrences across the feed, soonest first, expanding repeating events so a weekly
+    /// meeting shows its next date rather than the day it was first scheduled. Each series
+    /// contributes at most its next occurrence. A moved instance (an override with a RECURRENCE-ID)
+    /// takes the place of the slot it replaces; cancelled events and instances are left out; and a
+    /// rule that can't be expanded within a small budget is skipped.
+    /// </summary>
+    private List<ExternalCalendarPreviewEventDto> UpcomingOccurrences(Calendar calendar, DateTime nowUtc)
+    {
+        var from = new CalDateTime(nowUtc, "UTC");
+        var before = new CalDateTime(nowUtc + PreviewWindow, "UTC");
+        var upcoming = new List<ExternalCalendarPreviewEventDto>();
+
+        // Slots a sibling component replaces or cancels, by series UID and original start.
+        var replaced = calendar.Events
+            .Where(e => e.RecurrenceId != null && !string.IsNullOrEmpty(e.Uid))
+            .Select(e => (e.Uid!, e.RecurrenceId!.AsUtc))
+            .ToHashSet();
+
+        foreach (var icalEvent in calendar.Events)
+        {
+            if (IsCancelled(icalEvent) || icalEvent.DtStart == null)
+                continue;
+
+            try
+            {
+                if (!CanExpand(icalEvent, nowUtc))
+                {
+                    _logger.LogDebug("Calendar preview skipped a repeating event outside the expansion budget");
+                    continue;
+                }
+
+                var isOverride = icalEvent.RecurrenceId != null;
+                var next = icalEvent.GetOccurrences(from)
+                    .TakeWhileBefore(before)
+                    .FirstOrDefault(o => isOverride
+                        || string.IsNullOrEmpty(icalEvent.Uid)
+                        || !replaced.Contains((icalEvent.Uid, o.Period.StartTime.AsUtc)));
+                if (next == null)
+                    continue;
+
+                var start = next.Period.StartTime.AsUtc;
+                var length = Length(icalEvent);
+                upcoming.Add(new ExternalCalendarPreviewEventDto
+                {
+                    Title = icalEvent.Summary ?? "(No Title)",
+                    StartTimeUtc = start,
+                    EndTimeUtc = start + (length < TimeSpan.Zero ? TimeSpan.Zero : length),
+                    IsAllDay = icalEvent.IsAllDay
+                });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Calendar preview skipped an event that would not expand");
+            }
+        }
+
+        return upcoming.OrderBy(e => e.StartTimeUtc).Take(PreviewEventCount).ToList();
+    }
+
+    private static bool IsCancelled(Ical.Net.CalendarComponents.CalendarEvent icalEvent) =>
+        string.Equals(icalEvent.Status, "CANCELLED", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Whether expanding the event's rules is cheap enough to do on a request: no rule repeats more
+    /// than daily or multiplies by hour, minute or second, and the series starts within
+    /// <see cref="MaxRecurrenceDays"/> of now. A single event always is.
+    /// </summary>
+    private static bool CanExpand(Ical.Net.CalendarComponents.CalendarEvent icalEvent, DateTime nowUtc)
+    {
+        if (icalEvent.RecurrenceRules.Count == 0)
+            return true;
+
+        if ((nowUtc - icalEvent.DtStart!.AsUtc).TotalDays > MaxRecurrenceDays)
+            return false;
+
+        return icalEvent.RecurrenceRules.All(rule =>
+            rule.Frequency >= FrequencyType.Daily
+            && rule.ByHour.Count == 0
+            && rule.ByMinute.Count == 0
+            && rule.BySecond.Count == 0);
+    }
+
+    /// <summary>
+    /// How long one occurrence lasts: to DTEND, or for DURATION, or a day for an all-day event with
+    /// neither.
+    /// </summary>
+    private static TimeSpan Length(Ical.Net.CalendarComponents.CalendarEvent icalEvent)
+    {
+        if (icalEvent.DtEnd != null)
+            return icalEvent.DtEnd.AsUtc - icalEvent.DtStart!.AsUtc;
+        if (icalEvent.Duration is { } duration)
+            return duration.ToTimeSpanUnspecified();
+        return icalEvent.IsAllDay ? TimeSpan.FromDays(1) : TimeSpan.Zero;
+    }
 
     private async Task SyncSingleSubscriptionAsync(
         ExternalCalendarSubscription subscription,
@@ -349,11 +573,7 @@ public class ExternalCalendarService : IExternalCalendarService
     private async Task<string> FetchIcsFeedAsync(string url, CancellationToken cancellationToken)
     {
         var result = await _fetcher.GetAsync(new Uri(url), _settings.MaxIcsFeedBytes, cancellationToken: cancellationToken);
-
-        // RFC 5545 makes UTF-8 the default; honour a BOM if the feed has one.
-        using var reader = new StreamReader(new MemoryStream(result.Body), System.Text.Encoding.UTF8,
-            detectEncodingFromByteOrderMarks: true);
-        return await reader.ReadToEndAsync(cancellationToken);
+        return Decode(result.Body);
     }
 
     private static string DescribeFetchFailure(OutboundFetchException ex) => ex.Failure switch
@@ -403,15 +623,6 @@ public class ExternalCalendarService : IExternalCalendarService
         return $"#{color}";
     }
 
-    private static string NormalizeIcsUrl(string url)
-    {
-        // Convert webcal:// to https://
-        if (url.StartsWith("webcal://", StringComparison.OrdinalIgnoreCase))
-        {
-            return "https://" + url["webcal://".Length..];
-        }
-        return url;
-    }
 
     private static ExternalCalendarSubscriptionDto MapToDto(ExternalCalendarSubscription subscription)
     {

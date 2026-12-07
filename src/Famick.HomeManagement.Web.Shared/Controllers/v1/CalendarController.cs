@@ -357,6 +357,23 @@ public class CalendarController : ApiControllerBase
     }
 
     /// <summary>
+    /// Checks a pasted calendar link before subscribing: cleans it up, fetches it, and returns the
+    /// feed's name and next events, or why it can't be used. Saves nothing.
+    /// </summary>
+    [HttpPost("subscriptions/preview")]
+    [Authorize(Policy = "RequireEditor")]
+    [ProducesResponseType(typeof(ExternalCalendarPreviewDto), 200)]
+    [ProducesResponseType(401)]
+    public async Task<IActionResult> PreviewSubscription(
+        [FromBody] PreviewExternalCalendarRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var preview = await _externalCalendarService.PreviewSubscriptionAsync(request, cancellationToken);
+
+        return ApiResponse(preview);
+    }
+
+    /// <summary>
     /// Creates a new external calendar subscription
     /// </summary>
     [HttpPost("subscriptions")]
