@@ -38,8 +38,10 @@ public static class CalendarFeedAdvice
             ? "That link no longer works. If the Secret address was reset, copy the new one."
             : "That link no longer works. The calendar may have been unpublished or its link reset; copy a fresh one.",
         CalendarFeedProblem.NotACalendar => "That address didn't return a calendar. Check you copied the iCal or ICS link.",
-        CalendarFeedProblem.Unreachable =>
-            "The calendar's server couldn't be reached. Check the link, or try again in a moment.",
+        CalendarFeedProblem.Unreachable => provider == CalendarFeedProvider.Microsoft
+            ? "Outlook answered with an error. If you only just published the calendar or reset its links, copy " +
+              "the ICS link again; otherwise Outlook may be having trouble, so try again later."
+            : "The calendar's server couldn't be reached. Check the link, or try again in a moment.",
         CalendarFeedProblem.TimedOut => "The calendar's server took too long to answer. Try again in a moment.",
         CalendarFeedProblem.TooLarge => "This calendar is too big to import.",
         CalendarFeedProblem.NotAllowed => "This address can't be used for a calendar.",

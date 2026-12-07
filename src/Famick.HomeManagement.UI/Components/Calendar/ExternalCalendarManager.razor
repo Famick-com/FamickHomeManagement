@@ -8,13 +8,16 @@
             <MudText Typo="Typo.subtitle1">@L["calendar.subscriptions.title"]</MudText>
             <MudText Typo="Typo.body2" Color="Color.Secondary">@L["calendar.subscriptions.description"]</MudText>
         </div>
-        <MudButton Variant="Variant.Outlined"
-                   Color="Color.Primary"
-                   StartIcon="@Icons.Material.Filled.Add"
-                   OnClick="OpenAddDialog"
-                   Size="Size.Small">
-            @L["calendar.subscriptions.add"]
-        </MudButton>
+        <MudTooltip Text="@(CanEdit ? null : L["common.viewerNoPermission"])" Disabled="@CanEdit">
+            <MudButton Variant="Variant.Outlined"
+                       Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.Add"
+                       OnClick="@(() => _addVisible = true)"
+                       Disabled="@(!CanEdit)"
+                       Size="Size.Small">
+                @L["calendar.subscriptions.add"]
+            </MudButton>
+        </MudTooltip>
     </MudStack>
 
     @if (_isLoading)
@@ -55,15 +58,17 @@
                                        Size="Size.Small"
                                        Color="Color.Primary"
                                        OnClick="@(() => SyncSubscription(sub))"
-                                       Disabled="@_isSyncing" />
+                                       Disabled="@(_isSyncing || !CanEdit)" />
                         <MudIconButton Icon="@Icons.Material.Filled.Edit"
                                        Size="Size.Small"
                                        Color="Color.Primary"
-                                       OnClick="@(() => OpenEditDialog(sub))" />
+                                       OnClick="@(() => OpenEditDialog(sub))"
+                                       Disabled="@(!CanEdit)" />
                         <MudIconButton Icon="@Icons.Material.Filled.Delete"
                                        Size="Size.Small"
                                        Color="Color.Error"
-                                       OnClick="@(() => DeleteSubscription(sub))" />
+                                       OnClick="@(() => DeleteSubscription(sub))"
+                                       Disabled="@(!CanEdit)" />
                     </MudStack>
                 </MudCardContent>
             </MudCard>
@@ -74,7 +79,7 @@
 @* Add/Edit Dialog *@
 <MudDialog @bind-Visible="_dialogVisible" Options="@(new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true })">
     <TitleContent>
-        <MudText Typo="Typo.h6">@(_editingSub != null ? L["calendar.subscriptions.edit"] : L["calendar.subscriptions.add"])</MudText>
+        <MudText Typo="Typo.h6">@L["calendar.subscriptions.edit"]</MudText>
     </TitleContent>
     <DialogContent>
         <MudStack Spacing="3">
@@ -85,9 +90,8 @@
             <MudTextField @bind-Value="_formIcsUrl"
                           Label="@L["calendar.subscriptions.icsUrl"]"
                           HelperText="@L["calendar.subscriptions.icsUrlHelp"]"
-                          Required="true"
                           Variant="Variant.Outlined"
-                          Disabled="@(_editingSub != null)" />
+                          Disabled="true" />
             <div>
                 <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mb-1">@L["calendar.subscriptions.color"]</MudText>
                 <div class="d-flex flex-wrap gap-1">
@@ -120,13 +124,20 @@
     </DialogActions>
 </MudDialog>
 
+@* Adding goes through the guided set-up; the dialog above edits an existing subscription. *@
+<AddCalendarSubscriptionDialog @bind-Visible="_addVisible" OnAdded="@(_ => LoadSubscriptionsAsync())" />
+
 @code {
+    [CascadingParameter(Name = "CanEdit")]
+    private bool CanEdit { get; set; }
+
     private bool _isLoading = true;
     private bool _isSaving;
     private bool _isSyncing;
     private List<ExternalCalendarSubscriptionDto> _subscriptions = new();
 
     // Dialog state
+    private bool _addVisible;
     private bool _dialogVisible;
     private ExternalCalendarSubscriptionDto? _editingSub;
     private string _formName = string.Empty;
@@ -134,7 +145,7 @@
     private string? _formColor = "#9E9E9E";
     private int _formSyncInterval = 60;
 
-    private static readonly List<(string Hex, string Name)> SubscriptionColors = new()
+    internal static readonly List<(string Hex, string Name)> SubscriptionColors = new()
     {
         ("#9E9E9E", "Gray"),
         ("#2196F3", "Blue"),
@@ -176,16 +187,6 @@
         }
     }
 
-    private void OpenAddDialog()
-    {
-        _editingSub = null;
-        _formName = string.Empty;
-        _formIcsUrl = string.Empty;
-        _formColor = "#9E9E9E";
-        _formSyncInterval = 60;
-        _dialogVisible = true;
-    }
-
     private void OpenEditDialog(ExternalCalendarSubscriptionDto sub)
     {
         _editingSub = sub;
@@ -203,56 +204,29 @@
 
     private async Task SaveSubscription()
     {
-        if (string.IsNullOrWhiteSpace(_formName)) return;
+        if (_editingSub == null || string.IsNullOrWhiteSpace(_formName)) return;
 
         _isSaving = true;
         try
         {
-            if (_editingSub != null)
+            var request = new UpdateExternalCalendarSubscriptionRequest
             {
-                var request = new UpdateExternalCalendarSubscriptionRequest
-                {
-                    Name = _formName,
-                    Color = _formColor,
-                    IsActive = _editingSub.IsActive,
-                    SyncIntervalMinutes = _formSyncInterval
-                };
-                var result = await ApiClient.PutAsync<UpdateExternalCalendarSubscriptionRequest, ExternalCalendarSubscriptionDto>(
-                    $"api/v1/calendar/subscriptions/{_editingSub.Id}", request);
-                if (result.IsSuccess)
-                {
-                    Snackbar.Add(L["calendar.subscriptions.updated"], Severity.Success);
-                    _dialogVisible = false;
-                    await LoadSubscriptionsAsync();
-                }
-                else
-                {
-                    Snackbar.Add(result.ErrorMessage ?? L["common.error"], Severity.Error);
-                }
+                Name = _formName,
+                Color = _formColor,
+                IsActive = _editingSub.IsActive,
+                SyncIntervalMinutes = _formSyncInterval
+            };
+            var result = await ApiClient.PutAsync<UpdateExternalCalendarSubscriptionRequest, ExternalCalendarSubscriptionDto>(
+                $"api/v1/calendar/subscriptions/{_editingSub.Id}", request);
+            if (result.IsSuccess)
+            {
+                Snackbar.Add(L["calendar.subscriptions.updated"], Severity.Success);
+                _dialogVisible = false;
+                await LoadSubscriptionsAsync();
             }
             else
             {
-                if (string.IsNullOrWhiteSpace(_formIcsUrl)) return;
-
-                var request = new CreateExternalCalendarSubscriptionRequest
-                {
-                    Name = _formName,
-                    IcsUrl = _formIcsUrl,
-                    Color = _formColor,
-                    SyncIntervalMinutes = _formSyncInterval
-                };
-                var result = await ApiClient.PostAsync<CreateExternalCalendarSubscriptionRequest, ExternalCalendarSubscriptionDto>(
-                    "api/v1/calendar/subscriptions", request);
-                if (result.IsSuccess)
-                {
-                    Snackbar.Add(L["calendar.subscriptions.created"], Severity.Success);
-                    _dialogVisible = false;
-                    await LoadSubscriptionsAsync();
-                }
-                else
-                {
-                    Snackbar.Add(result.ErrorMessage ?? L["common.error"], Severity.Error);
-                }
+                Snackbar.Add(result.ErrorMessage ?? L["common.error"], Severity.Error);
             }
         }
         catch (Exception ex)

@@ -295,6 +295,11 @@ public class ExternalCalendarService : IExternalCalendarService
         return preview;
     }
 
+    /// <remarks>
+    /// A server error stays Unreachable for every provider. Outlook answers an unpublished or reset link
+    /// with a 500, but also sometimes a published one, so a 500 alone doesn't establish that the link no
+    /// longer works; the Outlook wording for Unreachable covers both (<see cref="CalendarFeedAdvice"/>).
+    /// </remarks>
     private static CalendarFeedProblem ProblemFor(OutboundFetchException ex) => ex.Failure switch
     {
         OutboundFetchFailure.HttpError => ex.StatusCode switch

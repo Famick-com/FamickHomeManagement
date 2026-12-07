@@ -120,6 +120,22 @@ public class ExternalCalendarPreviewTests
     }
 
     [Theory]
+    [InlineData(500)]
+    [InlineData(502)]
+    [InlineData(503)]
+    public async Task An_Outlook_server_error_says_both_what_it_might_be_and_what_to_do(int status)
+    {
+        // A 500 comes back for an unpublished or reset link, but also for some published ones, so it can't
+        // be read as "no longer works" on its own.
+        _fetcher.Fail(OutlookIcs, new OutboundFetchException(OutboundFetchFailure.HttpError, status));
+
+        var preview = await _service.PreviewSubscriptionAsync(new PreviewExternalCalendarRequest { IcsUrl = OutlookIcs });
+
+        preview.Problem.Should().Be(CalendarFeedProblem.Unreachable);
+        preview.Message.Should().Contain("copy the ICS link again").And.Contain("try again later");
+    }
+
+    [Theory]
     [InlineData(OutboundFetchFailure.TimedOut, CalendarFeedProblem.TimedOut)]
     [InlineData(OutboundFetchFailure.Unreachable, CalendarFeedProblem.Unreachable)]
     [InlineData(OutboundFetchFailure.TooLarge, CalendarFeedProblem.TooLarge)]

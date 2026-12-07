@@ -1,0 +1,471 @@
+@inject IApiClient ApiClient
+@inject ISnackbar Snackbar
+@inject IJSRuntime JSRuntime
+@inject ILocalizer L
+@using Famick.HomeManagement.Core.DTOs.Calendar
+@using Famick.HomeManagement.Shared.Calendar
+
+@* Guided set-up for subscribing to a calendar: pick where it lives, follow that provider's steps to
+   copy its feed link, paste it, see what it brings in, and add it. *@
+<MudDialog Visible="Visible" VisibleChanged="OnVisibleChangedAsync"
+           Options="@(new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = !_saving })">
+    <TitleContent>
+        <MudText Typo="Typo.h6">@L["calendar.subscriptions.setup.title"]</MudText>
+    </TitleContent>
+    <DialogContent>
+        @switch (_step)
+        {
+            case Step.Provider:
+                <MudText Typo="Typo.subtitle1" Class="mb-3">@L["calendar.subscriptions.setup.chooseProvider"]</MudText>
+                <MudStack Spacing="2">
+                    @foreach (var (provider, icon, name, hint) in Providers)
+                    {
+                        @* Buttons rather than clickable cards, so they can be reached and chosen from the keyboard *@
+                        <MudButton Variant="Variant.Outlined" FullWidth="true" OnClick="@(() => ChooseProvider(provider))"
+                                   Class="pa-3" Style="text-transform: none; justify-content: flex-start; text-align: left;">
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="3" Style="width: 100%;">
+                                <MudIcon Icon="@icon" Color="Color.Primary" />
+                                <div style="flex: 1;">
+                                    <MudText Typo="Typo.body1" Style="font-weight: 500;">@L[name]</MudText>
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary">@L[hint]</MudText>
+                                </div>
+                                <MudIcon Icon="@Icons.Material.Filled.ChevronRight" Color="Color.Secondary" />
+                            </MudStack>
+                        </MudButton>
+                    }
+                </MudStack>
+                break;
+
+            case Step.Instructions:
+                <MudStack Spacing="3">
+                    @if (_provider is CalendarFeedProvider.Google or CalendarFeedProvider.Microsoft)
+                    {
+                        <MudAlert Severity="Severity.Info" Dense="true">@L["calendar.subscriptions.setup.onComputer"]</MudAlert>
+                    }
+
+                    @switch (_provider)
+                    {
+                        case CalendarFeedProvider.Google:
+                            <MudButton Variant="Variant.Outlined" Color="Color.Primary" EndIcon="@Icons.Material.Filled.OpenInNew"
+                                       Href="https://calendar.google.com/calendar/r/settings" Target="_blank">
+                                @L["calendar.subscriptions.setup.googleOpen"]
+                            </MudButton>
+                            <ol class="famick-calsetup-steps">
+                                <li>@L["calendar.subscriptions.setup.googleStep1"]</li>
+                                <li>@L["calendar.subscriptions.setup.googleStep2"]</li>
+                                <li>@L["calendar.subscriptions.setup.googleStep3"]</li>
+                            </ol>
+                            <MudImage Src="_content/Famick.HomeManagement.UI/images/calendar-setup/google-integrate-calendar.png"
+                                      Alt="@L["calendar.subscriptions.setup.screenshotAlt", L["calendar.subscriptions.setup.providerGoogle"]]"
+                                      Fluid="true" Class="famick-calsetup-screenshot" />
+                            <MudText Typo="Typo.body2" Color="Color.Secondary">@L["calendar.subscriptions.setup.googleNotPublic"]</MudText>
+                            <MudExpansionPanels Elevation="0" Outlined="true">
+                                <MudExpansionPanel Text="@L["calendar.subscriptions.setup.googleMissingTitle"]">
+                                    <MudText Typo="Typo.body2" Class="mb-2">@L["calendar.subscriptions.setup.googleMissing"]</MudText>
+                                    <MudText Typo="Typo.body2" Class="famick-calsetup-request">@L["calendar.subscriptions.setup.googleItRequest"]</MudText>
+                                    <MudButton Size="Size.Small" StartIcon="@Icons.Material.Filled.ContentCopy" Class="mt-2"
+                                               OnClick="@(() => CopyAsync(L["calendar.subscriptions.setup.googleItRequest"]))">
+                                        @L["calendar.subscriptions.setup.copyRequest"]
+                                    </MudButton>
+                                </MudExpansionPanel>
+                            </MudExpansionPanels>
+                            break;
+
+                        case CalendarFeedProvider.Microsoft:
+                            <MudStack Row="true" Spacing="2" Wrap="Wrap.Wrap">
+                                <MudButton Variant="Variant.Outlined" Color="Color.Primary" EndIcon="@Icons.Material.Filled.OpenInNew"
+                                           Href="https://outlook.office.com/calendar/options/calendar/SharedCalendars" Target="_blank">
+                                    @L["calendar.subscriptions.setup.microsoftOpenWork"]
+                                </MudButton>
+                                <MudButton Variant="Variant.Outlined" Color="Color.Primary" EndIcon="@Icons.Material.Filled.OpenInNew"
+                                           Href="https://outlook.live.com/calendar/0/options/calendar/SharedCalendars" Target="_blank">
+                                    @L["calendar.subscriptions.setup.microsoftOpenPersonal"]
+                                </MudButton>
+                            </MudStack>
+                            <ol class="famick-calsetup-steps">
+                                <li>@L["calendar.subscriptions.setup.microsoftStep1"]</li>
+                                <li>@L["calendar.subscriptions.setup.microsoftStep2"]</li>
+                                <li>@L["calendar.subscriptions.setup.microsoftStep3"]</li>
+                            </ol>
+                            <MudText Typo="Typo.body2" Color="Color.Secondary">@L["calendar.subscriptions.setup.microsoftBusyOnly"]</MudText>
+                            <MudImage Src="_content/Famick.HomeManagement.UI/images/calendar-setup/outlook-publish-a-calendar.png"
+                                      Alt="@L["calendar.subscriptions.setup.screenshotAlt", L["calendar.subscriptions.setup.providerMicrosoft"]]"
+                                      Fluid="true" Class="famick-calsetup-screenshot" />
+                            <MudText Typo="Typo.body2" Color="Color.Secondary">@L["calendar.subscriptions.setup.microsoftNotHtml"]</MudText>
+                            <MudExpansionPanels Elevation="0" Outlined="true">
+                                <MudExpansionPanel Text="@L["calendar.subscriptions.setup.microsoftMissingTitle"]">
+                                    <MudText Typo="Typo.body2" Class="mb-2">@L["calendar.subscriptions.setup.microsoftMissing"]</MudText>
+                                    <MudText Typo="Typo.body2" Class="famick-calsetup-request">@L["calendar.subscriptions.setup.microsoftItRequest"]</MudText>
+                                    <MudButton Size="Size.Small" StartIcon="@Icons.Material.Filled.ContentCopy" Class="mt-2"
+                                               OnClick="@(() => CopyAsync(L["calendar.subscriptions.setup.microsoftItRequest"]))">
+                                        @L["calendar.subscriptions.setup.copyRequest"]
+                                    </MudButton>
+                                </MudExpansionPanel>
+                            </MudExpansionPanels>
+                            break;
+
+                        case CalendarFeedProvider.ICloud:
+                            <MudButton Variant="Variant.Outlined" Color="Color.Primary" EndIcon="@Icons.Material.Filled.OpenInNew"
+                                       Href="https://www.icloud.com/calendar/" Target="_blank">
+                                @L["calendar.subscriptions.setup.icloudOpen"]
+                            </MudButton>
+                            <ol class="famick-calsetup-steps">
+                                <li>@L["calendar.subscriptions.setup.icloudStep1"]</li>
+                                <li>@L["calendar.subscriptions.setup.icloudStep2"]</li>
+                                <li>@L["calendar.subscriptions.setup.icloudStep3"]</li>
+                            </ol>
+                            break;
+
+                        default:
+                            <ol class="famick-calsetup-steps">
+                                <li>@L["calendar.subscriptions.setup.otherStep1"]</li>
+                                <li>@L["calendar.subscriptions.setup.otherStep2"]</li>
+                            </ol>
+                            break;
+                    }
+                </MudStack>
+                break;
+
+            case Step.Link:
+                <MudStack Spacing="3">
+                    <MudText Typo="Typo.body2">@L["calendar.subscriptions.setup.pasteHelp"]</MudText>
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">@L["calendar.subscriptions.setup.linkPrivacy"]</MudText>
+                    <MudStack Row="true" AlignItems="AlignItems.Start" Spacing="2">
+                        <MudTextField T="string" Value="_link" ValueChanged="OnLinkChanged"
+                                      Label="@L["calendar.subscriptions.setup.pasteLink"]"
+                                      Variant="Variant.Outlined" Immediate="true" AutoFocus="true"
+                                      OnBlur="@(() => CheckAsync(force: false))" Disabled="_saving" Style="flex: 1;" />
+                        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Class="mt-2"
+                                   OnClick="@(() => CheckAsync(force: true))"
+                                   Disabled="@(_checking || _saving || string.IsNullOrWhiteSpace(_link))">
+                            @(_checking ? L["calendar.subscriptions.setup.checking"] : L["calendar.subscriptions.setup.check"])
+                        </MudButton>
+                    </MudStack>
+
+                    @if (_checking)
+                    {
+                        <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+                    }
+                    else if (_preview is { IsUsable: false } refused)
+                    {
+                        <MudAlert Severity="Severity.Warning">@refused.Message</MudAlert>
+                    }
+                    else if (_preview is { IsUsable: true } found)
+                    {
+                        <MudAlert Severity="Severity.Success" Dense="true">
+                            @L["calendar.subscriptions.setup.found", found.CalendarName ?? found.SuggestedName]
+                            &bull; @L.Plural("calendar.subscriptions.setup.foundEvents", found.EventCount, found.EventCount)
+                        </MudAlert>
+                        @if (found.LinkWasRewritten)
+                        {
+                            <MudText Typo="Typo.caption" Color="Color.Secondary">@L["calendar.subscriptions.setup.rewritten"]</MudText>
+                        }
+                        @if (found.Note != null && !string.IsNullOrEmpty(found.Message))
+                        {
+                            <MudAlert Severity="Severity.Info" Dense="true">@found.Message</MudAlert>
+                        }
+
+                        <div>
+                            <MudText Typo="Typo.subtitle2" Class="mb-1">@L["calendar.subscriptions.setup.upcoming"]</MudText>
+                            @if (found.UpcomingEvents.Count == 0)
+                            {
+                                <MudText Typo="Typo.body2" Color="Color.Secondary">@L["calendar.subscriptions.setup.noUpcoming"]</MudText>
+                            }
+                            @foreach (var evt in found.UpcomingEvents)
+                            {
+                                <MudText Typo="Typo.body2">
+                                    <span style="color: var(--mud-palette-text-secondary);">@FormatWhen(evt)</span>
+                                    &nbsp;@evt.Title
+                                </MudText>
+                            }
+                        </div>
+
+                        <MudTextField @bind-Value="_name"
+                                      Label="@L["calendar.subscriptions.name"]"
+                                      Required="true"
+                                      Variant="Variant.Outlined" />
+                        <div>
+                            <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mb-1">@L["calendar.subscriptions.color"]</MudText>
+                            <div class="d-flex flex-wrap gap-1">
+                                @foreach (var (hex, colorName) in ExternalCalendarManager.SubscriptionColors)
+                                {
+                                    <MudTooltip Text="@colorName">
+                                        <MudIconButton Icon="@(_color == hex ? Icons.Material.Filled.CheckCircle : Icons.Material.Filled.Circle)"
+                                                       Style="@($"color: {hex};")"
+                                                       Size="Size.Small"
+                                                       aria-label="@colorName"
+                                                       OnClick="@(() => _color = hex)" />
+                                    </MudTooltip>
+                                }
+                            </div>
+                        </div>
+                    }
+                </MudStack>
+                break;
+        }
+    </DialogContent>
+    <DialogActions>
+        @if (_step != Step.Provider)
+        {
+            <MudButton OnClick="Back" Disabled="_saving">@L["calendar.subscriptions.setup.back"]</MudButton>
+        }
+        <MudSpacer />
+        <MudButton OnClick="CloseAsync" Disabled="_saving">@L["common.cancel"]</MudButton>
+        @if (_step == Step.Instructions)
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => _step = Step.Link)">
+                @L["calendar.subscriptions.setup.next"]
+            </MudButton>
+        }
+        else if (_step == Step.Link)
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="AddAsync"
+                       Disabled="@(_saving || !CanAdd)">
+                @if (_saving)
+                {
+                    <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+                    @L["calendar.subscriptions.setup.adding"]
+                }
+                else
+                {
+                    @L["calendar.subscriptions.setup.add"]
+                }
+            </MudButton>
+        }
+    </DialogActions>
+</MudDialog>
+
+<style>
+    .famick-calsetup-steps { margin: 0; padding-left: 1.25rem; }
+    .famick-calsetup-steps li { margin-bottom: 0.25rem; }
+    .famick-calsetup-screenshot { border: 1px solid var(--mud-palette-lines-default); border-radius: 4px; }
+    .famick-calsetup-request { padding: 0.5rem 0.75rem; border-left: 3px solid var(--mud-palette-primary); background: var(--mud-palette-background-gray); }
+</style>
+
+@code {
+    [Parameter] public bool Visible { get; set; }
+    [Parameter] public EventCallback<bool> VisibleChanged { get; set; }
+
+    /// <summary>Raised with the new subscription once it's added and its first sync has been asked for.</summary>
+    [Parameter] public EventCallback<ExternalCalendarSubscriptionDto> OnAdded { get; set; }
+
+    private enum Step { Provider, Instructions, Link }
+
+    private static readonly (CalendarFeedProvider Provider, string Icon, string Name, string Hint)[] Providers =
+    [
+        (CalendarFeedProvider.Google, Icons.Custom.Brands.Google,
+            "calendar.subscriptions.setup.providerGoogle", "calendar.subscriptions.setup.providerGoogleHint"),
+        (CalendarFeedProvider.Microsoft, Icons.Custom.Brands.Microsoft,
+            "calendar.subscriptions.setup.providerMicrosoft", "calendar.subscriptions.setup.providerMicrosoftHint"),
+        (CalendarFeedProvider.ICloud, Icons.Custom.Brands.Apple,
+            "calendar.subscriptions.setup.providerICloud", "calendar.subscriptions.setup.providerICloudHint"),
+        (CalendarFeedProvider.Other, Icons.Material.Filled.Link,
+            "calendar.subscriptions.setup.providerOther", "calendar.subscriptions.setup.providerOtherHint"),
+    ];
+
+    private Step _step = Step.Provider;
+    private CalendarFeedProvider _provider;
+    private string _link = string.Empty;
+    // The last link checked (whatever the answer), so a blur doesn't ask again; the button always does.
+    private string? _lastCheckedLink;
+    private bool _checking;
+    private bool _saving;
+    private ExternalCalendarPreviewDto? _preview;
+    private string _name = string.Empty;
+    // The name the dialog filled in, so a later link's name can replace it but a typed one is kept.
+    private string? _autoName;
+    private string? _color = ExternalCalendarManager.SubscriptionColors[0].Hex;
+    // Bumped on every opening. A check or save that finishes after the dialog was closed or reopened
+    // belongs to an earlier session and must not touch this one.
+    private int _session;
+
+    /// <summary>Add needs a usable preview of exactly the link in the box, and a name.</summary>
+    private bool CanAdd =>
+        _preview is { IsUsable: true }
+        && _lastCheckedLink == _link.Trim()
+        && !string.IsNullOrWhiteSpace(_name);
+
+    protected override void OnParametersSet()
+    {
+        // Each opening starts from the beginning.
+        if (Visible && !_wasVisible)
+            Reset();
+        _wasVisible = Visible;
+    }
+
+    private bool _wasVisible;
+
+    private void Reset()
+    {
+        _session++;
+        _step = Step.Provider;
+        _link = string.Empty;
+        _lastCheckedLink = null;
+        _preview = null;
+        _name = string.Empty;
+        _autoName = null;
+        _color = ExternalCalendarManager.SubscriptionColors[0].Hex;
+        _checking = false;
+        _saving = false;
+    }
+
+    private void ChooseProvider(CalendarFeedProvider provider)
+    {
+        _provider = provider;
+        _step = Step.Instructions;
+    }
+
+    private void Back() => _step = _step == Step.Link ? Step.Instructions : Step.Provider;
+
+    private async Task OnLinkChanged(string value)
+    {
+        var added = value.Length - _link.Length;
+        _link = value;
+
+        // A different link than the one checked needs checking again; until then Add stays off. The
+        // marker goes with the preview, so changing a link and changing it back gets checked again.
+        if (value.Trim() != _lastCheckedLink)
+        {
+            _preview = null;
+            _lastCheckedLink = null;
+        }
+
+        // A paste into an empty or partly filled box arrives as one big change: check it straight away.
+        // Anything else waits for the button or a blur.
+        if (added >= 15)
+            await CheckAsync(force: false);
+    }
+
+    private async Task CheckAsync(bool force)
+    {
+        var link = _link.Trim();
+        if (link.Length == 0 || _checking || (!force && link == _lastCheckedLink))
+            return;
+
+        var session = _session;
+        _checking = true;
+        StateHasChanged();
+        try
+        {
+            var result = await ApiClient.PostAsync<PreviewExternalCalendarRequest, ExternalCalendarPreviewDto>(
+                "api/v1/calendar/subscriptions/preview", new PreviewExternalCalendarRequest { IcsUrl = link });
+
+            // Only apply the answer if the dialog wasn't closed or reopened and the link wasn't edited
+            // while it was in flight. A stale answer is dropped, but the follow-up check below still runs.
+            if (session == _session && link == _link.Trim())
+            {
+                if (result.IsSuccess && result.Data != null)
+                {
+                    _preview = result.Data;
+                    _lastCheckedLink = link;
+                    if (_preview.IsUsable && (string.IsNullOrWhiteSpace(_name) || _name == _autoName))
+                        _name = _autoName = _preview.CalendarName ?? _preview.SuggestedName;
+                }
+                else
+                {
+                    _preview = null;
+                    Snackbar.Add(result.ErrorMessage ?? L["common.error"], Severity.Error);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (session == _session && link == _link.Trim())
+                Snackbar.Add($"Error: {ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            if (session == _session)
+                _checking = false;
+        }
+
+        // A link edited while this check ran gets its own check now.
+        if (session == _session && link != _link.Trim() && _link.Trim().Length > 0)
+            await CheckAsync(force: false);
+    }
+
+    private async Task AddAsync()
+    {
+        if (_saving || !CanAdd || _preview?.IcsUrl is not { } icsUrl)
+            return;
+
+        var session = _session;
+        _saving = true;
+        ExternalCalendarSubscriptionDto? created = null;
+        try
+        {
+            var result = await ApiClient.PostAsync<CreateExternalCalendarSubscriptionRequest, ExternalCalendarSubscriptionDto>(
+                "api/v1/calendar/subscriptions", new CreateExternalCalendarSubscriptionRequest
+                {
+                    Name = _name.Trim(),
+                    IcsUrl = icsUrl,
+                    Color = _color
+                });
+            if (!result.IsSuccess || result.Data == null)
+            {
+                Snackbar.Add(result.ErrorMessage ?? L["common.error"], Severity.Error);
+                return;
+            }
+
+            created = result.Data;
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Error: {ex.Message}", Severity.Error);
+            return;
+        }
+        finally
+        {
+            if (created == null && session == _session)
+                _saving = false;
+        }
+
+        // It's added now, whatever the first sync does: a failed or slow sync is recorded on the
+        // subscription and retried on schedule, so it mustn't leave Add enabled for a duplicate.
+        try
+        {
+            await ApiClient.PostAsync<object>($"api/v1/calendar/subscriptions/{created.Id}/sync", new { });
+        }
+        catch (Exception)
+        {
+            // The scheduled sync picks it up.
+        }
+
+        Snackbar.Add(L["calendar.subscriptions.created"], Severity.Success);
+        await OnAdded.InvokeAsync(created);
+        if (session == _session)
+            await CloseAsync();
+    }
+
+    private async Task CopyAsync(string text)
+    {
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("navigator.clipboard.writeText", text);
+            Snackbar.Add(L["common.copied"], Severity.Success);
+        }
+        catch (JSException)
+        {
+            // No clipboard outside a secure context (a self-hosted server over plain http), or permission refused.
+            Snackbar.Add(L["common.copyFailed"], Severity.Error);
+        }
+    }
+
+    private string FormatWhen(ExternalCalendarPreviewEventDto evt)
+    {
+        // An all-day event's start is its date at midnight UTC, so it's shown as that date, not converted.
+        if (evt.IsAllDay)
+            return $"{evt.StartTimeUtc:ddd MMM d} · {L["calendar.subscriptions.setup.allDay"]}";
+        return evt.StartTimeUtc.ToLocalTime().ToString("ddd MMM d, h:mm tt");
+    }
+
+    private Task CloseAsync() => OnVisibleChangedAsync(false);
+
+    // Escape and Cancel both close through here, so the parent's flag follows and its button opens
+    // the dialog again.
+    private async Task OnVisibleChangedAsync(bool visible)
+    {
+        Visible = visible;
+        await VisibleChanged.InvokeAsync(visible);
+    }
+}
