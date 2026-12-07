@@ -20,6 +20,17 @@
             @L["calendar.availability.title"]
         </MudButton>
         <MudTooltip Text="@(CanEdit ? null : L["common.viewerNoPermission"])" Disabled="@CanEdit">
+            @* Fills the row's height like Find available time, which the tooltip wrapper would otherwise prevent *@
+            <MudButton Variant="Variant.Outlined"
+                       StartIcon="@Icons.Material.Filled.EventAvailable"
+                       OnClick="@(() => _addSubscriptionVisible = true)"
+                       Disabled="@(!CanEdit)"
+                       Size="Size.Small"
+                       Style="height: 100%;">
+                @L["calendar.subscriptions.addWork"]
+            </MudButton>
+        </MudTooltip>
+        <MudTooltip Text="@(CanEdit ? null : L["common.viewerNoPermission"])" Disabled="@CanEdit">
             <MudButton Variant="Variant.Filled"
                        Color="Color.Primary"
                        StartIcon="@Icons.Material.Filled.Add"
@@ -204,6 +215,9 @@ else
                            OnScopeSelected="HandleScopeSelected" />
 
 @* Find Available Slots Dialog *@
+@* Guided set-up for subscribing to a work or other calendar *@
+<AddCalendarSubscriptionDialog @bind-Visible="_addSubscriptionVisible" OnAdded="@(_ => LoadEventsAsync())" />
+
 <FindAvailableSlotDialog @bind-Visible="_findSlotsVisible"
                          OnSlotSelected="HandleSlotSelected" />
 
@@ -216,6 +230,7 @@ else
 
     private bool _isLoading = true;
     private string _currentView = "agenda";
+    private bool _addSubscriptionVisible;
     private DateTime _rangeStart;
     private DateTime _rangeEnd;
     private List<CalendarOccurrenceDto> _events = new();
