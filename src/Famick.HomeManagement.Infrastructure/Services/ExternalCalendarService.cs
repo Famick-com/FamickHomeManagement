@@ -248,7 +248,7 @@ public class ExternalCalendarService : IExternalCalendarService
         catch (OutboundFetchException ex)
         {
             _logger.LogInformation("Calendar preview fetch failed: {Failure} {Status}", ex.Failure, ex.StatusCode);
-            return Refuse(preview, ProblemFor(ex));
+            return Refuse(preview, ProblemFor(ex, link.Provider));
         }
 
         var text = Decode(result.Body);
@@ -295,12 +295,18 @@ public class ExternalCalendarService : IExternalCalendarService
         return preview;
     }
 
-    private static CalendarFeedProblem ProblemFor(OutboundFetchException ex) => ex.Failure switch
+    /// <remarks>
+    /// Outlook answers a publish link that isn't published, or whose links were reset, with a server
+    /// error rather than a 404, so for Outlook a 5xx means the link no longer works. Elsewhere it means
+    /// the calendar's server is in trouble.
+    /// </remarks>
+    private static CalendarFeedProblem ProblemFor(OutboundFetchException ex, CalendarFeedProvider provider) => ex.Failure switch
     {
         OutboundFetchFailure.HttpError => ex.StatusCode switch
         {
             401 or 403 => CalendarFeedProblem.NotPublished,
             404 or 410 => CalendarFeedProblem.NotFound,
+            >= 500 when provider == CalendarFeedProvider.Microsoft => CalendarFeedProblem.NotFound,
             _ => CalendarFeedProblem.Unreachable
         },
         OutboundFetchFailure.UrlNotAllowed or OutboundFetchFailure.AddressNotAllowed => CalendarFeedProblem.NotAllowed,

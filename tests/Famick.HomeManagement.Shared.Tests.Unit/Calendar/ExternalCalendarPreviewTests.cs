@@ -119,6 +119,18 @@ public class ExternalCalendarPreviewTests
         preview.Problem.Should().Be(problem);
     }
 
+    [Fact]
+    public async Task An_Outlook_link_that_answers_with_a_server_error_no_longer_works()
+    {
+        // Outlook answers an unpublished or reset publish link with a 500, not a 404.
+        _fetcher.Fail(OutlookIcs, new OutboundFetchException(OutboundFetchFailure.HttpError, 500));
+
+        var preview = await _service.PreviewSubscriptionAsync(new PreviewExternalCalendarRequest { IcsUrl = OutlookIcs });
+
+        preview.Problem.Should().Be(CalendarFeedProblem.NotFound);
+        preview.Message.Should().Contain("no longer works");
+    }
+
     [Theory]
     [InlineData(OutboundFetchFailure.TimedOut, CalendarFeedProblem.TimedOut)]
     [InlineData(OutboundFetchFailure.Unreachable, CalendarFeedProblem.Unreachable)]
