@@ -31,6 +31,7 @@ public class CalendarEventService : ICalendarEventService
         CalendarEventFilterRequest filter,
         CancellationToken cancellationToken = default)
     {
+        filter = await InUtcAsync(filter, cancellationToken);
         _logger.LogInformation("Getting calendar events from {Start} to {End}", filter.StartDate, filter.EndDate);
 
         var occurrences = new List<CalendarOccurrenceDto>();
@@ -318,6 +319,59 @@ public class CalendarEventService : ICalendarEventService
         }
 
         return await query.OrderBy(e => e.StartTimeUtc).ToListAsync(cancellationToken);
+    }
+
+    #endregion
+
+    #region Private Methods - Range
+
+    /// <summary>
+    /// The range in UTC. A date or time given without a zone (<c>?startDate=2026-12-01</c>) is the
+    /// household's wall clock, so a date is the start of that day where the household is; the
+    /// database takes only UTC for these columns.
+    /// </summary>
+    private async Task<CalendarEventFilterRequest> InUtcAsync(
+        CalendarEventFilterRequest filter, CancellationToken cancellationToken)
+    {
+        if (filter.StartDate.Kind == DateTimeKind.Utc && filter.EndDate.Kind == DateTimeKind.Utc)
+            return filter;
+
+        var zone = filter.StartDate.Kind == DateTimeKind.Unspecified || filter.EndDate.Kind == DateTimeKind.Unspecified
+            ? await TenantTimeZoneAsync(cancellationToken)
+            : TimeZoneInfo.Utc;
+        return new CalendarEventFilterRequest
+        {
+            StartDate = ToUtc(filter.StartDate, zone),
+            EndDate = ToUtc(filter.EndDate, zone),
+            UserIds = filter.UserIds,
+            IncludeExternalEvents = filter.IncludeExternalEvents
+        };
+    }
+
+    /// <summary>
+    /// A time in UTC: as it is when it says UTC, from the server's clock when it says local, and
+    /// otherwise as a wall-clock time in <paramref name="zone"/>.
+    /// </summary>
+    public static DateTime ToUtc(DateTime value, TimeZoneInfo zone) => value.Kind switch
+    {
+        DateTimeKind.Utc => value,
+        DateTimeKind.Local => value.ToUniversalTime(),
+        // A time the clocks skip over (the hour lost in spring) reads as the hour after it
+        _ => TimeZoneInfo.ConvertTimeToUtc(zone.IsInvalidTime(value) ? value.AddHours(1) : value, zone),
+    };
+
+    private async Task<TimeZoneInfo> TenantTimeZoneAsync(CancellationToken cancellationToken)
+    {
+        var tenantId = _context.EffectiveTenantId;
+        if (tenantId == null)
+            return TimeZoneInfo.Utc;
+
+        var timeZoneId = await _context.Tenants
+            .AsNoTracking()
+            .Where(t => t.Id == tenantId)
+            .Select(t => t.TimeZoneId)
+            .FirstOrDefaultAsync(cancellationToken);
+        return RecurrenceExpander.ResolveTimeZone(timeZoneId);
     }
 
     #endregion
