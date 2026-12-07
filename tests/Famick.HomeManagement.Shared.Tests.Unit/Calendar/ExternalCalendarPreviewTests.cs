@@ -132,6 +132,19 @@ public class ExternalCalendarPreviewTests
     }
 
     [Theory]
+    [InlineData(502)]
+    [InlineData(503)]
+    [InlineData(504)]
+    public async Task An_Outlook_outage_still_reads_as_unreachable(int status)
+    {
+        _fetcher.Fail(OutlookIcs, new OutboundFetchException(OutboundFetchFailure.HttpError, status));
+
+        var preview = await _service.PreviewSubscriptionAsync(new PreviewExternalCalendarRequest { IcsUrl = OutlookIcs });
+
+        preview.Problem.Should().Be(CalendarFeedProblem.Unreachable);
+    }
+
+    [Theory]
     [InlineData(OutboundFetchFailure.TimedOut, CalendarFeedProblem.TimedOut)]
     [InlineData(OutboundFetchFailure.Unreachable, CalendarFeedProblem.Unreachable)]
     [InlineData(OutboundFetchFailure.TooLarge, CalendarFeedProblem.TooLarge)]

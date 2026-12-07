@@ -322,9 +322,13 @@
         var added = value.Length - _link.Length;
         _link = value;
 
-        // A different link than the one checked needs checking again; until then Add stays off.
+        // A different link than the one checked needs checking again; until then Add stays off. The
+        // marker goes with the preview, so changing a link and changing it back gets checked again.
         if (value.Trim() != _lastCheckedLink)
+        {
             _preview = null;
+            _lastCheckedLink = null;
+        }
 
         // A paste into an empty or partly filled box arrives as one big change: check it straight away.
         // Anything else waits for the button or a blur.
@@ -346,26 +350,27 @@
             var result = await ApiClient.PostAsync<PreviewExternalCalendarRequest, ExternalCalendarPreviewDto>(
                 "api/v1/calendar/subscriptions/preview", new PreviewExternalCalendarRequest { IcsUrl = link });
 
-            // The dialog was closed or reopened, or the link was edited, while this was in flight.
-            if (session != _session || link != _link.Trim())
-                return;
-
-            if (result.IsSuccess && result.Data != null)
+            // Only apply the answer if the dialog wasn't closed or reopened and the link wasn't edited
+            // while it was in flight. A stale answer is dropped, but the follow-up check below still runs.
+            if (session == _session && link == _link.Trim())
             {
-                _preview = result.Data;
-                _lastCheckedLink = link;
-                if (_preview.IsUsable && (string.IsNullOrWhiteSpace(_name) || _name == _autoName))
-                    _name = _autoName = _preview.CalendarName ?? _preview.SuggestedName;
-            }
-            else
-            {
-                _preview = null;
-                Snackbar.Add(result.ErrorMessage ?? L["common.error"], Severity.Error);
+                if (result.IsSuccess && result.Data != null)
+                {
+                    _preview = result.Data;
+                    _lastCheckedLink = link;
+                    if (_preview.IsUsable && (string.IsNullOrWhiteSpace(_name) || _name == _autoName))
+                        _name = _autoName = _preview.CalendarName ?? _preview.SuggestedName;
+                }
+                else
+                {
+                    _preview = null;
+                    Snackbar.Add(result.ErrorMessage ?? L["common.error"], Severity.Error);
+                }
             }
         }
         catch (Exception ex)
         {
-            if (session == _session)
+            if (session == _session && link == _link.Trim())
                 Snackbar.Add($"Error: {ex.Message}", Severity.Error);
         }
         finally
