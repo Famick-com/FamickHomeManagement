@@ -181,6 +181,44 @@ public class CalendarHouseholdTimeZoneTests
         ics.Should().Contain($"EXDATE;TZID=Europe/Berlin:{nextLocal:yyyyMMdd}T180000");
     }
 
+    [Fact]
+    public async Task A_range_of_dates_without_times_is_those_days_where_the_household_is()
+    {
+        // 11:30pm on 1 December in New York is 04:30Z on the 2nd; 8pm on 30 November is 01:00Z on the 1st.
+        var lateOnTheFirst = Event("Late", new DateTime(2026, 12, 2, 4, 30, 0, DateTimeKind.Utc));
+        var eveningBefore = Event("Before", new DateTime(2026, 12, 1, 1, 0, 0, DateTimeKind.Utc));
+        SeedHousehold("America/New_York", lateOnTheFirst, eveningBefore);
+
+        var occurrences = await EventService().GetCalendarEventsAsync(new CalendarEventFilterRequest
+        {
+            StartDate = new DateTime(2026, 12, 1),
+            EndDate = new DateTime(2026, 12, 2),
+            IncludeExternalEvents = false
+        });
+
+        occurrences.Select(o => o.Title).Should().Equal("Late");
+    }
+
+    [Fact]
+    public void A_time_is_taken_to_UTC_by_what_it_says_about_its_zone()
+    {
+        var utc = new DateTime(2026, 12, 1, 5, 0, 0, DateTimeKind.Utc);
+
+        CalendarEventService.ToUtc(utc, NewYork).Should().Be(utc);
+        CalendarEventService.ToUtc(new DateTime(2026, 12, 1), NewYork).Should().Be(utc);
+        CalendarEventService.ToUtc(utc.ToLocalTime(), NewYork).Should().Be(utc);
+        CalendarEventService.ToUtc(new DateTime(2026, 12, 1), TimeZoneInfo.Utc)
+            .Should().Be(new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc));
+    }
+
+    [Fact]
+    public void A_time_the_clocks_skip_reads_as_the_hour_after()
+    {
+        // The clocks go from 2am to 3am in New York on 8 March 2026: 2:30 doesn't happen, 3:30 EDT does.
+        CalendarEventService.ToUtc(new DateTime(2026, 3, 8, 2, 30, 0), NewYork)
+            .Should().Be(new DateTime(2026, 3, 8, 7, 30, 0, DateTimeKind.Utc));
+    }
+
     private async Task<string> FeedAsync(string timeZoneId, params CalendarEvent[] events)
     {
         SeedHousehold(timeZoneId, events);
