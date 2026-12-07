@@ -119,29 +119,20 @@ public class ExternalCalendarPreviewTests
         preview.Problem.Should().Be(problem);
     }
 
-    [Fact]
-    public async Task An_Outlook_link_that_answers_with_a_server_error_no_longer_works()
-    {
-        // Outlook answers an unpublished or reset publish link with a 500, not a 404.
-        _fetcher.Fail(OutlookIcs, new OutboundFetchException(OutboundFetchFailure.HttpError, 500));
-
-        var preview = await _service.PreviewSubscriptionAsync(new PreviewExternalCalendarRequest { IcsUrl = OutlookIcs });
-
-        preview.Problem.Should().Be(CalendarFeedProblem.NotFound);
-        preview.Message.Should().Contain("no longer works");
-    }
-
     [Theory]
+    [InlineData(500)]
     [InlineData(502)]
     [InlineData(503)]
-    [InlineData(504)]
-    public async Task An_Outlook_outage_still_reads_as_unreachable(int status)
+    public async Task An_Outlook_server_error_says_both_what_it_might_be_and_what_to_do(int status)
     {
+        // A 500 comes back for an unpublished or reset link, but also for some published ones, so it can't
+        // be read as "no longer works" on its own.
         _fetcher.Fail(OutlookIcs, new OutboundFetchException(OutboundFetchFailure.HttpError, status));
 
         var preview = await _service.PreviewSubscriptionAsync(new PreviewExternalCalendarRequest { IcsUrl = OutlookIcs });
 
         preview.Problem.Should().Be(CalendarFeedProblem.Unreachable);
+        preview.Message.Should().Contain("copy the ICS link again").And.Contain("try again later");
     }
 
     [Theory]
