@@ -31,4 +31,10 @@ public class CalendarSettings
     /// Largest ICS feed a subscription sync will download, in bytes.
     /// </summary>
     public long MaxIcsFeedBytes { get; set; } = 5 * 1024 * 1024;
+
+    /// <summary>
+    /// Most events one subscription keeps once its repeating events are expanded. Sync stops
+    /// adding occurrences past this, so a feed full of daily series can't fill the database.
+    /// </summary>
+    public int MaxEventsPerSubscription { get; set; } = 5000;
 }
