@@ -46,6 +46,7 @@ public class HouseholdDeviceViewsTests
         Mock.Of<IFileAccessTokenService>(),
         Mock.Of<IDietaryProfileService>(),
         Mock.Of<IValidator<Famick.HomeManagement.Core.DTOs.MealPlanner.UpdateDietaryProfileRequest>>(),
+        new Famick.HomeManagement.Core.Validators.Contacts.AddRelationshipRequestValidator(),
         Mock.Of<IContactSyncPushService>(),
         Mock.Of<IFeatureFlagService>(),
         Mock.Of<ITenantProvider>(t => t.TenantId == Guid.NewGuid()),

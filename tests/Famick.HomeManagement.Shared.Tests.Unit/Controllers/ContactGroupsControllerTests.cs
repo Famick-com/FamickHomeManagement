@@ -2,6 +2,7 @@ using Famick.HomeManagement.Core.DTOs.Common;
 using Famick.HomeManagement.Core.DTOs.Contacts;
 using Famick.HomeManagement.Core.Exceptions;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Core.Validators.Contacts;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Web.Shared.Controllers.v1;
 using FluentAssertions;
@@ -41,6 +42,7 @@ public class ContactGroupsControllerTests
             mockTokenService.Object,
             mockDietaryProfileService.Object,
             mockDietaryProfileValidator.Object,
+            new AddRelationshipRequestValidator(),
             mockContactSyncPush.Object,
             Mock.Of<IFeatureFlagService>(),
             _mockTenantProvider.Object,
@@ -309,6 +311,37 @@ public class ContactGroupsControllerTests
 
         var objectResult = result.Should().BeOfType<ObjectResult>().Subject;
         objectResult.StatusCode.Should().Be(400);
+    }
+
+    #endregion
+
+    #region Relationships
+
+    [Fact]
+    public async Task AddRelationship_WithATypeThatDoesNotExist_ReturnsBadRequestAndStoresNothing()
+    {
+        var request = new AddRelationshipRequest { TargetContactId = Guid.NewGuid(), RelationshipType = 0 };
+
+        var result = await _controller.AddRelationship(Guid.NewGuid(), request, CancellationToken.None);
+
+        result.Should().BeOfType<BadRequestObjectResult>();
+        _mockContactService.Verify(
+            s => s.AddRelationshipAsync(It.IsAny<Guid>(), It.IsAny<AddRelationshipRequest>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task AddRelationship_WithAValidType_StoresIt()
+    {
+        var contactId = Guid.NewGuid();
+        var request = new AddRelationshipRequest { TargetContactId = Guid.NewGuid(), RelationshipType = RelationshipType.Mother };
+        _mockContactService
+            .Setup(s => s.AddRelationshipAsync(contactId, request, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ContactRelationshipDto());
+
+        var result = await _controller.AddRelationship(contactId, request, CancellationToken.None);
+
+        result.Should().BeOfType<CreatedAtActionResult>();
     }
 
     #endregion

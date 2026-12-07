@@ -28,6 +28,7 @@ public class ContactsController : ApiControllerBase
     private readonly IFileAccessTokenService _tokenService;
     private readonly IDietaryProfileService _dietaryProfileService;
     private readonly IValidator<UpdateDietaryProfileRequest> _dietaryProfileValidator;
+    private readonly IValidator<AddRelationshipRequest> _relationshipValidator;
     private readonly IContactSyncPushService _contactSyncPush;
     private readonly IFeatureFlagService _featureFlags;
 
@@ -37,6 +38,7 @@ public class ContactsController : ApiControllerBase
         IFileAccessTokenService tokenService,
         IDietaryProfileService dietaryProfileService,
         IValidator<UpdateDietaryProfileRequest> dietaryProfileValidator,
+        IValidator<AddRelationshipRequest> relationshipValidator,
         IContactSyncPushService contactSyncPush,
         IFeatureFlagService featureFlags,
         ITenantProvider tenantProvider,
@@ -48,6 +50,7 @@ public class ContactsController : ApiControllerBase
         _tokenService = tokenService;
         _dietaryProfileService = dietaryProfileService;
         _dietaryProfileValidator = dietaryProfileValidator;
+        _relationshipValidator = relationshipValidator;
         _contactSyncPush = contactSyncPush;
         _featureFlags = featureFlags;
     }
@@ -898,6 +901,10 @@ public class ContactsController : ApiControllerBase
         CancellationToken ct)
     {
         _logger.LogInformation("Adding relationship to contact {ContactId}", id);
+
+        var validation = await _relationshipValidator.ValidateAsync(request, ct);
+        if (!validation.IsValid)
+            return ValidationErrorResponse(new Dictionary<string, string[]>(validation.ToDictionary()));
 
         var relationship = await _contactService.AddRelationshipAsync(id, request, ct);
 
