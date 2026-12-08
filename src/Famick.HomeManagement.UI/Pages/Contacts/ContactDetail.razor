@@ -44,7 +44,7 @@
             <Authorized>
                 <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.AddHome"
                            OnClick="@(() => Navigation.NavTo(LinkedHouseholds.InvitationRoute(_contact!.Id), forceLoad: true))">
-                    @L["contacts.linkedHouseholds.createHousehold"]
+                    @L[_contact!.IsGroup ? "contacts.linkedHouseholds.inviteHousehold" : "contacts.linkedHouseholds.invitePerson"]
                 </MudButton>
             </Authorized>
         </AuthorizeView>
