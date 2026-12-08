@@ -1805,7 +1805,8 @@
       "copyBanner": "{0} keeps these details up to date. Your notes, tags and relationships are your own.",
       "visibleTo": "Visible to linked households: {0}",
       "manage": "Manage linked households",
-      "createHousehold": "Create a Famick household"
+      "inviteHousehold": "Invite this household to Famick",
+      "invitePerson": "Invite this person to Famick"
     }
   },
   "storageBins": {
