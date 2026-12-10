@@ -80,6 +80,12 @@ namespace Famick.HomeManagement.Domain.Entities
         public DateTime? StartDate { get; set; }
 
         /// <summary>
+        /// Household-local time of day the chore is due. Null means it is due for the whole day.
+        /// When <see cref="StartDate"/> is set, its local time of day matches this.
+        /// </summary>
+        public TimeOnly? DueTime { get; set; }
+
+        /// <summary>
         /// Optional equipment this chore is associated with (for maintenance tasks)
         /// </summary>
         public Guid? EquipmentId { get; set; }

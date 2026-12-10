@@ -529,6 +529,10 @@ namespace Famick.HomeManagement.Infrastructure.Migrations
                         .HasColumnType("text")
                         .HasColumnName("description");
 
+                    b.Property<TimeOnly?>("DueTime")
+                        .HasColumnType("time without time zone")
+                        .HasColumnName("due_time");
+
                     b.Property<Guid?>("EquipmentId")
                         .HasColumnType("uuid")
                         .HasColumnName("equipment_id");

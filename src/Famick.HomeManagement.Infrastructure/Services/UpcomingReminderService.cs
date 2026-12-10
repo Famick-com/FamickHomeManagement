@@ -277,7 +277,7 @@ public class UpcomingReminderService : IUpcomingReminderService
 
         var choreDues = chores
             .Select(c => (Chore: c, Due: ChoreSchedule.Next(
-                ChoreScheduleInput.From(c, timeZone),
+                ChoreScheduleInput.From(c),
                 ChoreSchedule.LastCompletionUtc(c.LogEntries),
                 now,
                 timeZone)))

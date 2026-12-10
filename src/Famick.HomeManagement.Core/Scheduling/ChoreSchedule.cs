@@ -21,22 +21,10 @@ public sealed record ChoreScheduleInput(
     TimeOnly? DueTime)
 {
     /// <summary>
-    /// Reads the schedule from a chore. A start date with a time other than local midnight
-    /// carries the chore's due time; that is how the mobile editor's "specific time" is stored.
+    /// Reads the schedule from a chore.
     /// </summary>
-    public static ChoreScheduleInput From(Chore chore, TimeZoneInfo timeZone)
-    {
-        TimeOnly? dueTime = null;
-        if (chore.StartDate is { } start)
-        {
-            var local = TimeZoneInfo.ConvertTimeFromUtc(HouseholdTimeZone.AsUtc(start), timeZone);
-            var time = TimeOnly.FromDateTime(local);
-            if (time != TimeOnly.MinValue)
-                dueTime = time;
-        }
-
-        return new ChoreScheduleInput(chore.PeriodType, chore.PeriodDays, chore.StartDate, chore.Rollover, dueTime);
-    }
+    public static ChoreScheduleInput From(Chore chore) =>
+        new(chore.PeriodType, chore.PeriodDays, chore.StartDate, chore.Rollover, chore.DueTime);
 }
 
 /// <summary>
@@ -70,6 +58,31 @@ public static class ChoreSchedule
     public static DateTime? LastCompletionUtc(IEnumerable<ChoreLog>? log) =>
         log?.Where(l => !l.Undone && !l.Skipped && l.TrackedTime.HasValue)
             .Max(l => l.TrackedTime);
+
+    /// <summary>
+    /// Keeps a chore's start date and due time consistent as they are saved.
+    /// </summary>
+    /// <remarks>
+    /// Apps that predate <see cref="Chore.DueTime"/> store a chore's time of day in its start
+    /// date and don't send a due time. So with no due time, a start date whose household-local
+    /// time isn't midnight supplies one. With a due time, the start date moves to that time on
+    /// the same local date, so an older app reading it back shows the same time.
+    /// </remarks>
+    public static (DateTime? StartDateUtc, TimeOnly? DueTime) AlignStartDateAndDueTime(
+        DateTime? startDateUtc,
+        TimeOnly? dueTime,
+        TimeZoneInfo timeZone)
+    {
+        if (startDateUtc is not { } start)
+            return (null, dueTime);
+
+        var local = TimeZoneInfo.ConvertTimeFromUtc(HouseholdTimeZone.AsUtc(start), timeZone);
+        if (dueTime is { } time)
+            return (HouseholdTimeZone.ToUtc(DateOnly.FromDateTime(local), time, timeZone), time);
+
+        var startTime = TimeOnly.FromDateTime(local);
+        return (start, startTime == TimeOnly.MinValue ? null : startTime);
+    }
 
     /// <summary>
     /// When <paramref name="chore"/> is next due, or null for a chore that is only done manually.

@@ -81,6 +81,10 @@ namespace Famick.HomeManagement.Infrastructure.Configuration
                 .HasColumnName("product_amount")
                 .HasColumnType("numeric(18,4)");
 
+            builder.Property(c => c.DueTime)
+                .HasColumnName("due_time")
+                .HasColumnType("time without time zone");
+
             builder.Property(c => c.EquipmentId)
                 .HasColumnName("equipment_id")
                 .HasColumnType("uuid");

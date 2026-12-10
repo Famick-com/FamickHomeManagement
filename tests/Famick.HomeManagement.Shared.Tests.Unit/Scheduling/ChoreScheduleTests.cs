@@ -123,25 +123,63 @@ public class ChoreScheduleTests
     }
 
     [Fact]
-    public void A_start_date_with_a_time_gives_the_chore_a_due_time()
+    public void A_due_time_makes_the_chore_due_and_overdue_at_that_time()
     {
-        var entity = new Chore { PeriodType = "daily", StartDate = NewYorkTime(12, 1, 9) };
-        var chore = ChoreScheduleInput.From(entity, NewYork);
-
-        chore.DueTime.Should().Be(new TimeOnly(9, 0));
+        var entity = new Chore { PeriodType = "daily", DueTime = new TimeOnly(9, 0) };
+        var chore = ChoreScheduleInput.From(entity);
 
         var due = Next(chore, NewYorkTime(12, 9, 10), NewYorkTime(12, 9, 11))!;
+        due.DueTime.Should().Be(new TimeOnly(9, 0));
         due.DueAtUtc.Should().Be(NewYorkTime(12, 10, 9));
         due.IsOverdue(NewYorkTime(12, 10, 8, 59)).Should().BeFalse();
         due.IsOverdue(NewYorkTime(12, 10, 9)).Should().BeTrue();
     }
 
     [Fact]
-    public void A_start_date_at_local_midnight_means_no_due_time()
+    public void A_start_dates_time_of_day_does_not_make_a_due_time_on_its_own()
     {
-        var entity = new Chore { PeriodType = "daily", StartDate = NewYorkTime(12, 1, 0) };
+        var entity = new Chore { PeriodType = "daily", StartDate = NewYorkTime(12, 1, 9) };
 
-        ChoreScheduleInput.From(entity, NewYork).DueTime.Should().BeNull();
+        ChoreScheduleInput.From(entity).DueTime.Should().BeNull();
+    }
+
+    [Fact]
+    public void Without_a_due_time_a_start_date_with_a_time_supplies_one()
+    {
+        // How the phone's "specific time" switch has always saved a chore.
+        var start = NewYorkTime(12, 1, 9, 30);
+
+        var (startUtc, dueTime) = ChoreSchedule.AlignStartDateAndDueTime(start, null, NewYork);
+
+        startUtc.Should().Be(start);
+        dueTime.Should().Be(new TimeOnly(9, 30));
+    }
+
+    [Fact]
+    public void Without_a_due_time_a_start_date_at_local_midnight_stays_all_day()
+    {
+        var start = NewYorkTime(12, 1, 0);
+
+        ChoreSchedule.AlignStartDateAndDueTime(start, null, NewYork)
+            .Should().Be((start, (TimeOnly?)null));
+    }
+
+    [Fact]
+    public void A_due_time_moves_the_start_date_to_that_time_on_the_same_local_day()
+    {
+        // 9 PM on 1 December in New York is already the 2nd in UTC.
+        var (startUtc, dueTime) = ChoreSchedule.AlignStartDateAndDueTime(
+            NewYorkTime(12, 1, 21), new TimeOnly(7, 15), NewYork);
+
+        startUtc.Should().Be(NewYorkTime(12, 1, 7, 15));
+        dueTime.Should().Be(new TimeOnly(7, 15));
+    }
+
+    [Fact]
+    public void A_due_time_without_a_start_date_is_kept()
+    {
+        ChoreSchedule.AlignStartDateAndDueTime(null, new TimeOnly(8, 0), NewYork)
+            .Should().Be(((DateTime?)null, (TimeOnly?)new TimeOnly(8, 0)));
     }
 
     [Fact]
