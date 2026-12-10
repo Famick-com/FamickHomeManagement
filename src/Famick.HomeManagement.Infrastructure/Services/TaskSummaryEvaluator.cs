@@ -1,5 +1,6 @@
 using Famick.HomeManagement.Messaging.DTOs;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Core.Scheduling;
 using Famick.HomeManagement.Messaging.Interfaces;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Data;
@@ -31,29 +32,35 @@ public class TaskSummaryEvaluator : INotificationEvaluator
         Guid tenantId,
         CancellationToken cancellationToken = default)
     {
-        var today = DateTime.UtcNow.Date;
+        var now = DateTime.UtcNow;
+        var today = now.Date;
 
         // Incomplete TodoItems
         var incompleteTodos = await _db.TodoItems
             .Where(t => t.TenantId == tenantId && !t.IsCompleted)
             .CountAsync(cancellationToken);
 
-        // Overdue periodic chores (exclude manually triggered)
-        var overdueChores = await _db.Chores
+        // Overdue periodic chores (exclude manually triggered). Every period type counts:
+        // PeriodDays is a weekday or a day of the month for some of them, not an interval,
+        // so the due date comes from the same calculation the chore list uses.
+        var timeZoneId = await _db.Tenants
+            .Where(t => t.Id == tenantId)
+            .Select(t => t.TimeZoneId)
+            .FirstOrDefaultAsync(cancellationToken);
+        var timeZone = HouseholdTimeZone.Resolve(timeZoneId);
+
+        var chores = await _db.Chores
             .Include(c => c.LogEntries)
-            .Where(c => c.TenantId == tenantId && c.PeriodType != "manually" && c.PeriodDays != null)
+            .Where(c => c.TenantId == tenantId && c.PeriodType != "manually")
             .ToListAsync(cancellationToken);
 
-        var overdueChoreCount = overdueChores.Count(c =>
-        {
-            var lastLog = c.LogEntries?
-                .Where(l => !l.Undone && !l.Skipped && l.TrackedTime.HasValue)
-                .OrderByDescending(l => l.TrackedTime)
-                .FirstOrDefault();
-
-            if (lastLog?.TrackedTime is null) return true; // Never executed = overdue
-            return lastLog.TrackedTime.Value.Date.AddDays(c.PeriodDays!.Value) <= today;
-        });
+        var overdueChoreCount = chores.Count(c =>
+            ChoreSchedule.Next(
+                ChoreScheduleInput.From(c, timeZone),
+                ChoreSchedule.LastCompletionUtc(c.LogEntries),
+                now,
+                timeZone) is { } due
+            && due.IsOverdue(now));
 
         // Overdue equipment maintenance schedules. This used to count vehicle schedules only,
         // because vehicles were the only thing that had them; since vehicles folded into

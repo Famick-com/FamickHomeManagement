@@ -7,7 +7,9 @@
 @inject ISnackbar Snackbar
 @inject ILocalizer L
 @using Famick.HomeManagement.Core.DTOs.Chores
+@using Famick.HomeManagement.Core.DTOs.Tenant
 @using Famick.HomeManagement.Core.DTOs.Users
+@using Famick.HomeManagement.Core.Scheduling
 @using System.Text.Json
 
 <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-4">
@@ -91,6 +93,16 @@ else
                                              Min="1"
                                              Max="31"
                                              ReadOnly="@(!CanEdit)" />
+                        }
+
+                        @if (_model.PeriodType != "manually")
+                        {
+                            <MudDatePicker @bind-Date="_startDate"
+                                           Label="@L["chores.startDate"]"
+                                           HelperText="@L["chores.startDateHelp"]"
+                                           Variant="Variant.Outlined"
+                                           Clearable="true"
+                                           Disabled="@(!CanEdit)" />
                         }
 
                         <MudCheckBox @bind-Value="_model.TrackDateOnly"
@@ -215,7 +227,7 @@ else
                             @if (_chore.NextExecutionDate.HasValue)
                             {
                                 <MudText Typo="Typo.body1">
-                                    @_chore.NextExecutionDate.Value.ToString("D")
+                                    @_chore.NextDueDate?.ToString("D")
                                 </MudText>
                                 @if (!string.IsNullOrEmpty(_chore.NextExecutionAssignedToUserName))
                                 {
@@ -328,6 +340,14 @@ else
 
     private ChoreDto? _chore;
     private CreateChoreRequest _model = new();
+
+    // The start date as a household-local calendar date for the picker. The stored value is UTC
+    // and can carry a time of day set on the phone, which BuildStartDate keeps.
+    private DateTime? _startDate;
+
+    // Start dates are household dates, so they're converted in the household's time zone rather
+    // than the browser's. The browser's zone is only a stand-in if the household can't be read.
+    private TimeZoneInfo _householdZone = TimeZoneInfo.Local;
     private List<ManagedUserDto> _users = new();
     private List<ChoreLogDto> _executionHistory = new();
 
@@ -356,11 +376,19 @@ else
         _isLoading = true;
         try
         {
-            // Load users
-            var usersResult = await ApiClient.GetAsync<List<ManagedUserDto>>("api/v1/users");
-            if (usersResult.IsSuccess && usersResult.Data != null)
+            // Load users and the household's time zone
+            var usersTask = ApiClient.GetAsync<List<ManagedUserDto>>("api/v1/users");
+            var tenantTask = ApiClient.GetAsync<TenantDto>("api/v1/tenant");
+            await Task.WhenAll(usersTask, tenantTask);
+
+            if (usersTask.Result.IsSuccess && usersTask.Result.Data != null)
             {
-                _users = usersResult.Data;
+                _users = usersTask.Result.Data;
+            }
+
+            if (tenantTask.Result.IsSuccess && tenantTask.Result.Data != null)
+            {
+                _householdZone = HouseholdTimeZone.Resolve(tenantTask.Result.Data.TimeZoneId);
             }
 
             // Load chore if editing
@@ -387,6 +415,9 @@ else
                         ProductId = _chore.ProductId,
                         ProductAmount = _chore.ProductAmount
                     };
+                    _startDate = _chore.StartDate is { } start
+                        ? HouseholdTimeZone.LocalDate(start, _householdZone).ToDateTime(TimeOnly.MinValue)
+                        : null;
                     _assignmentType = _chore.AssignmentType;
 
                     // Parse assignment config to populate dropdowns
@@ -458,6 +489,30 @@ else
         }
     }
 
+    /// <summary>
+    /// The start date to save. An untouched date goes back exactly as stored, and a changed
+    /// one keeps the stored time of day, so a time set on the phone survives a web edit.
+    /// </summary>
+    private DateTime? BuildStartDate()
+    {
+        // The picker is hidden for a manual chore; keep whatever was stored.
+        if (_model.PeriodType == "manually")
+            return _chore?.StartDate;
+        if (_startDate is not { } picked)
+            return null;
+
+        var pickedDate = DateOnly.FromDateTime(picked);
+        if (_chore?.StartDate is { } stored)
+        {
+            var storedLocal = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(stored, DateTimeKind.Utc), _householdZone);
+            if (pickedDate == DateOnly.FromDateTime(storedLocal))
+                return stored;
+            return HouseholdTimeZone.ToUtc(pickedDate, TimeOnly.FromDateTime(storedLocal), _householdZone);
+        }
+
+        return HouseholdTimeZone.ToUtc(pickedDate, TimeOnly.MinValue, _householdZone);
+    }
+
     private async Task SaveChore()
     {
         await _form.Validate();
@@ -484,6 +539,7 @@ else
 
             // Set product ID
             _model.ProductId = _selectedProduct?.Id;
+            _model.StartDate = BuildStartDate();
 
             if (IsNew)
             {
@@ -512,7 +568,8 @@ else
                     AssignmentConfig = _model.AssignmentConfig,
                     ConsumeProductOnExecution = _model.ConsumeProductOnExecution,
                     ProductId = _model.ProductId,
-                    ProductAmount = _model.ProductAmount
+                    ProductAmount = _model.ProductAmount,
+                    StartDate = _model.StartDate
                 };
 
                 var result = await ApiClient.PutAsync<UpdateChoreRequest, ChoreDto>($"api/v1/chores/{Id}", updateRequest);

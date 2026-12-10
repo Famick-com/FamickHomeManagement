@@ -1186,6 +1186,8 @@
     "dayOfWeek": "Day of Week",
     "dayOfMonth": "Day of Month",
     "trackDateOnly": "Track Date Only",
+    "startDate": "Start date",
+    "startDateHelp": "The first day this chore is due",
     "trackDateOnlyHelp": "Only track the date, ignore time of day",
     "rollover": "Rollover missed executions",
     "rolloverHelp": "If missed, marks as overdue until completed",

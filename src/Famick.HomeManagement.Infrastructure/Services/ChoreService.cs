@@ -2,6 +2,7 @@ using Famick.HomeManagement.Core.DTOs.Chores;
 using Famick.HomeManagement.Core.Mapping;
 using Famick.HomeManagement.Core.Exceptions;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Core.Scheduling;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -13,6 +14,7 @@ public class ChoreService : IChoreService
 {
     private readonly HomeManagementDbContext _context;
     private readonly ILogger<ChoreService> _logger;
+    private readonly Dictionary<Guid, TimeZoneInfo> _timeZones = new();
 
     public ChoreService(
         HomeManagementDbContext context,
@@ -50,10 +52,8 @@ public class ChoreService : IChoreService
 
         _logger.LogInformation("Created chore: {Id} - {Name}", chore.Id, chore.Name);
 
-        // Calculate next execution date for the DTO
-        var nextExecutionDate = await CalculateNextExecutionDateInternalAsync(chore, null, cancellationToken);
         var choreDto = ChoreMapper.ToDto(chore);
-        choreDto.NextExecutionDate = nextExecutionDate;
+        ApplyNextDue(choreDto, await NextDueAsync(chore, null, cancellationToken));
 
         return choreDto;
     }
@@ -70,10 +70,8 @@ public class ChoreService : IChoreService
         if (chore == null) return null;
 
         var lastExecution = await GetLastExecutionTimeAsync(id, cancellationToken);
-        var nextExecutionDate = await CalculateNextExecutionDateInternalAsync(chore, lastExecution, cancellationToken);
-
         var choreDto = ChoreMapper.ToDto(chore);
-        choreDto.NextExecutionDate = nextExecutionDate;
+        ApplyNextDue(choreDto, await NextDueAsync(chore, lastExecution, cancellationToken));
 
         return choreDto;
     }
@@ -112,11 +110,12 @@ public class ChoreService : IChoreService
         foreach (var chore in chores)
         {
             var lastExecution = await GetLastExecutionTimeAsync(chore.Id, cancellationToken);
-            var nextExecutionDate = await CalculateNextExecutionDateInternalAsync(chore, lastExecution, cancellationToken);
+            var due = await NextDueAsync(chore, lastExecution, cancellationToken);
 
             var summary = ChoreMapper.ToSummaryDto(chore);
-            summary.NextExecutionDate = nextExecutionDate;
-            summary.IsOverdue = nextExecutionDate.HasValue && nextExecutionDate.Value < DateTime.UtcNow;
+            summary.NextExecutionDate = due?.DueAtUtc;
+            summary.NextDueDate = due?.DueDate;
+            summary.IsOverdue = due?.IsOverdue(DateTime.UtcNow) ?? false;
 
             // Apply overdue filter if specified
             if (filter?.IsOverdue.HasValue == true && filter.IsOverdue.Value != summary.IsOverdue)
@@ -181,10 +180,8 @@ public class ChoreService : IChoreService
             .FirstAsync(c => c.Id == id, cancellationToken);
 
         var lastExecution = await GetLastExecutionTimeAsync(id, cancellationToken);
-        var nextExecutionDate = await CalculateNextExecutionDateInternalAsync(chore, lastExecution, cancellationToken);
-
         var choreDto = ChoreMapper.ToDto(chore);
-        choreDto.NextExecutionDate = nextExecutionDate;
+        ApplyNextDue(choreDto, await NextDueAsync(chore, lastExecution, cancellationToken));
 
         return choreDto;
     }
@@ -327,7 +324,7 @@ public class ChoreService : IChoreService
         }
 
         var lastExecution = await GetLastExecutionTimeAsync(choreId, cancellationToken);
-        return await CalculateNextExecutionDateInternalAsync(chore, lastExecution, cancellationToken);
+        return (await NextDueAsync(chore, lastExecution, cancellationToken))?.DueAtUtc;
     }
 
     public async Task<List<ChoreSummaryDto>> GetOverdueChoresAsync(
@@ -344,10 +341,13 @@ public class ChoreService : IChoreService
         var cutoffDate = DateTime.UtcNow.AddDays(daysAhead);
         var allChores = await ListAsync(null, cancellationToken);
 
+        // A chore due today without a time is not overdue until the day ends, but its
+        // NextExecutionDate is the start of that day, so "not yet overdue" is the test here
+        // rather than "in the future".
         return allChores
             .Where(c => c.NextExecutionDate.HasValue &&
                        c.NextExecutionDate.Value <= cutoffDate &&
-                       c.NextExecutionDate.Value >= DateTime.UtcNow)
+                       !c.IsOverdue)
             .ToList();
     }
 
@@ -451,115 +451,35 @@ public class ChoreService : IChoreService
         return lastLog?.TrackedTime;
     }
 
-    private async Task<DateTime?> CalculateNextExecutionDateInternalAsync(
+    private async Task<ChoreDue?> NextDueAsync(
         Chore chore,
         DateTime? lastExecution,
         CancellationToken cancellationToken)
     {
-        // If manually scheduled, no automatic next execution date
-        if (chore.PeriodType == "manually")
-        {
-            return null;
-        }
-
-        DateTime? nextDate;
-
-        // If no execution history, use StartDate if set, otherwise calculate from now
-        if (lastExecution == null)
-        {
-            if (chore.StartDate.HasValue)
-            {
-                nextDate = chore.StartDate.Value;
-            }
-            else
-            {
-                nextDate = chore.PeriodType switch
-                {
-                    "daily" => DateTime.UtcNow.Date,
-                    "weekly" when chore.PeriodDays.HasValue =>
-                        GetNextWeekday(DateTime.UtcNow, (DayOfWeek)chore.PeriodDays.Value),
-                    "weekly" => DateTime.UtcNow.Date, // Weekly without specific day = 7 days from now
-                    "monthly" when chore.PeriodDays.HasValue =>
-                        GetNextMonthlyDateFromNow(chore.PeriodDays.Value),
-                    "dynamic-regular" => DateTime.UtcNow.Date,
-                    _ => DateTime.UtcNow
-                };
-            }
-        }
-        else
-        {
-            var baseDate = lastExecution.Value;
-
-            nextDate = chore.PeriodType switch
-            {
-                "daily" => baseDate.AddDays(1),
-                "weekly" when chore.PeriodDays.HasValue =>
-                    GetNextWeekday(baseDate.AddDays(1), (DayOfWeek)chore.PeriodDays.Value),
-                "weekly" => baseDate.AddDays(7),
-                "monthly" when chore.PeriodDays.HasValue =>
-                    GetNextMonthlyDate(baseDate, chore.PeriodDays.Value),
-                "dynamic-regular" when chore.PeriodDays.HasValue =>
-                    baseDate.AddDays(chore.PeriodDays.Value),
-                _ => (DateTime?)null
-            };
-        }
-
-        // Apply rollover if needed - advance overdue chores to now
-        if (nextDate.HasValue && chore.Rollover && nextDate.Value < DateTime.UtcNow)
-        {
-            nextDate = DateTime.UtcNow;
-        }
-
-        // Never schedule before the start date
-        if (nextDate.HasValue && chore.StartDate.HasValue && nextDate.Value < chore.StartDate.Value)
-        {
-            nextDate = chore.StartDate.Value;
-        }
-
-        await Task.CompletedTask; // Async method signature for consistency
-        return nextDate;
+        var timeZone = await GetTimeZoneAsync(chore.TenantId, cancellationToken);
+        return ChoreSchedule.Next(
+            ChoreScheduleInput.From(chore, timeZone), lastExecution, DateTime.UtcNow, timeZone);
     }
 
-    private DateTime GetNextWeekday(DateTime from, DayOfWeek targetDay)
+    private static void ApplyNextDue(ChoreDto dto, ChoreDue? due)
     {
-        // Calculate days until target weekday
-        int daysUntil = ((int)targetDay - (int)from.DayOfWeek + 7) % 7;
-        if (daysUntil == 0)
-        {
-            // If today is the target day, use today (or next week if we want to skip today)
-            daysUntil = 0;
-        }
-        return from.Date.AddDays(daysUntil);
+        dto.NextExecutionDate = due?.DueAtUtc;
+        dto.NextDueDate = due?.DueDate;
+        dto.IsOverdue = due?.IsOverdue(DateTime.UtcNow) ?? false;
     }
 
-    private DateTime GetNextMonthlyDateFromNow(int dayOfMonth)
+    private async Task<TimeZoneInfo> GetTimeZoneAsync(Guid tenantId, CancellationToken cancellationToken)
     {
-        var now = DateTime.UtcNow;
-        var daysInCurrentMonth = DateTime.DaysInMonth(now.Year, now.Month);
-        var targetDay = Math.Min(dayOfMonth, daysInCurrentMonth);
+        if (_timeZones.TryGetValue(tenantId, out var cached))
+            return cached;
 
-        // If the target day hasn't passed this month, use this month
-        if (now.Day <= targetDay)
-        {
-            return new DateTime(now.Year, now.Month, targetDay, 0, 0, 0, DateTimeKind.Utc);
-        }
-
-        // Otherwise, use next month
-        var nextMonth = now.AddMonths(1);
-        var daysInNextMonth = DateTime.DaysInMonth(nextMonth.Year, nextMonth.Month);
-        targetDay = Math.Min(dayOfMonth, daysInNextMonth);
-        return new DateTime(nextMonth.Year, nextMonth.Month, targetDay, 0, 0, 0, DateTimeKind.Utc);
-    }
-
-    private DateTime GetNextMonthlyDate(DateTime baseDate, int dayOfMonth)
-    {
-        // Handle edge cases (e.g., Jan 31 -> Feb 28)
-        var nextMonth = baseDate.AddMonths(1);
-        var daysInMonth = DateTime.DaysInMonth(nextMonth.Year, nextMonth.Month);
-        var targetDay = Math.Min(dayOfMonth, daysInMonth);
-
-        return new DateTime(nextMonth.Year, nextMonth.Month, targetDay,
-            baseDate.Hour, baseDate.Minute, baseDate.Second, DateTimeKind.Utc);
+        var timeZoneId = await _context.Tenants
+            .Where(t => t.Id == tenantId)
+            .Select(t => t.TimeZoneId)
+            .FirstOrDefaultAsync(cancellationToken);
+        var timeZone = HouseholdTimeZone.Resolve(timeZoneId);
+        _timeZones[tenantId] = timeZone;
+        return timeZone;
     }
 
     private List<Guid> ParseAssignmentConfig(string? config)

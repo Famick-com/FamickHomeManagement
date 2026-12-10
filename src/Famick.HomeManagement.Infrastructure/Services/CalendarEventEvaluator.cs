@@ -1,5 +1,6 @@
 using Famick.HomeManagement.Messaging.DTOs;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Core.Scheduling;
 using Famick.HomeManagement.Messaging.Interfaces;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Data;
@@ -39,7 +40,7 @@ public class CalendarEventEvaluator : INotificationEvaluator
         var tenant = await _db.Tenants
             .AsNoTracking()
             .FirstOrDefaultAsync(t => t.Id == tenantId, cancellationToken);
-        var timeZone = ResolveTimeZone(tenant?.TimeZoneId);
+        var timeZone = HouseholdTimeZone.Resolve(tenant?.TimeZoneId);
 
         // Get all events with reminders that have "Involved" members
         var events = await _db.CalendarEvents
@@ -159,32 +160,6 @@ public class CalendarEventEvaluator : INotificationEvaluator
                 DeepLinkUrl = deepLink
             }
         );
-    }
-
-    /// <summary>
-    /// Resolves a household's time zone, falling back to UTC when the stored id is unusable.
-    /// </summary>
-    /// <remarks>
-    /// The id comes from household settings, so it can be absent, stale, or simply wrong.
-    /// <see cref="TimeZoneInfo.FindSystemTimeZoneById"/> throws on all three, and an
-    /// unhandled throw here loses every reminder for the household rather than just
-    /// mis-stating a time — a much worse failure than showing UTC. The reminder now names
-    /// the zone it used, so a fallback is visible in the message instead of silent.
-    /// </remarks>
-    private static TimeZoneInfo ResolveTimeZone(string? timeZoneId)
-    {
-        try
-        {
-            return TimeZoneInfo.FindSystemTimeZoneById(timeZoneId ?? "America/New_York");
-        }
-        catch (TimeZoneNotFoundException)
-        {
-            return TimeZoneInfo.Utc;
-        }
-        catch (InvalidTimeZoneException)
-        {
-            return TimeZoneInfo.Utc;
-        }
     }
 
     /// <summary>

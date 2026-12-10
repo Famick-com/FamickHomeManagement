@@ -14,7 +14,19 @@ public class ChoreDto
     public Guid? NextExecutionAssignedToUserId { get; set; }
     public string? NextExecutionAssignedToUserName { get; set; }
     public DateTime? StartDate { get; set; }
+    /// <summary>
+    /// When the chore is next due, in UTC: the start of the household-local due date, or the
+    /// due time when it has one.
+    /// </summary>
     public DateTime? NextExecutionDate { get; set; }
+
+    /// <summary>
+    /// The household-local date the chore is next due on. Show this rather than the date part
+    /// of <see cref="NextExecutionDate"/>, which is a UTC instant.
+    /// </summary>
+    public DateOnly? NextDueDate { get; set; }
+
+    public bool IsOverdue { get; set; }
     public bool ConsumeProductOnExecution { get; set; }
     public Guid? ProductId { get; set; }
     public string? ProductName { get; set; }

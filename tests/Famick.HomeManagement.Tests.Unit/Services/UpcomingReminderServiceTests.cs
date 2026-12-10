@@ -385,6 +385,75 @@ public class UpcomingReminderServiceTests : IDisposable
         result.Should().Contain(r => r.Type == MessageType.TaskSummary && r.Key.StartsWith("task:"));
     }
 
+    private Guid SeedChore(string periodType, int? periodDays = null, params DateTime[] completions)
+    {
+        using var scope = _serviceProvider.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<HomeManagementDbContext>();
+        var chore = new Chore
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            Name = "Water plants",
+            PeriodType = periodType,
+            PeriodDays = periodDays
+        };
+        db.Chores.Add(chore);
+        foreach (var done in completions)
+        {
+            db.ChoresLog.Add(new ChoreLog
+            {
+                Id = Guid.NewGuid(),
+                TenantId = TenantId,
+                ChoreId = chore.Id,
+                TrackedTime = done
+            });
+        }
+        db.SaveChanges();
+        return chore.Id;
+    }
+
+    [Fact]
+    public async Task GetUpcoming_WeeklyChore_RemindsOnItsWeekday()
+    {
+        // PeriodDays is the weekday here, not an interval. The feed used to add it to the last
+        // completion, and treated a chore that had never been done as overdue.
+        var dueDate = DateTime.UtcNow.Date.AddDays(2);
+        var choreId = SeedChore("weekly", (int)dueDate.DayOfWeek);
+
+        using var scope = _serviceProvider.CreateScope();
+        var result = await CreateService(scope).GetUpcomingAsync(TenantId, UserId, days: 14);
+
+        var reminder = result.Should().ContainSingle(r => r.Key.StartsWith("chore:")).Subject;
+        reminder.Key.Should().Be($"chore:{choreId}:{dueDate:yyyy-MM-dd}");
+        reminder.FireAtUtc.Should().Be(dueDate.AddHours(8));
+    }
+
+    [Fact]
+    public async Task GetUpcoming_DailyChore_RemindsTheNextDay()
+    {
+        // Daily chores have no PeriodDays, and the feed used to skip every chore without one.
+        var now = DateTime.UtcNow;
+        var choreId = SeedChore("daily", null, now);
+
+        using var scope = _serviceProvider.CreateScope();
+        var result = await CreateService(scope).GetUpcomingAsync(TenantId, UserId, days: 14);
+
+        result.Should().Contain(r => r.Key == $"chore:{choreId}:{now.Date.AddDays(1):yyyy-MM-dd}");
+    }
+
+    [Fact]
+    public async Task GetUpcoming_OverdueChore_IsCountedInTheDigestRatherThanRemindedAlone()
+    {
+        SeedChore("daily", null, DateTime.UtcNow.AddDays(-3));
+
+        using var scope = _serviceProvider.CreateScope();
+        var result = await CreateService(scope).GetUpcomingAsync(TenantId, UserId, days: 14);
+
+        result.Should().NotContain(r => r.Key.StartsWith("chore:"));
+        result.Should().ContainSingle(r => r.Key.StartsWith("task:"))
+            .Which.Body.Should().Contain("1 overdue chore(s)");
+    }
+
     [Fact]
     public async Task GetUpcoming_ResultsAreOrderedByFireTime()
     {

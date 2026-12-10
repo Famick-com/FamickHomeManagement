@@ -21,6 +21,8 @@ public static partial class ChoreMapper
     [MapperIgnoreTarget(nameof(ChoreDto.NextExecutionAssignedToUserName))]
     [MapperIgnoreTarget(nameof(ChoreDto.ProductName))]
     [MapperIgnoreTarget(nameof(ChoreDto.NextExecutionDate))]
+    [MapperIgnoreTarget(nameof(ChoreDto.NextDueDate))]
+    [MapperIgnoreTarget(nameof(ChoreDto.IsOverdue))]
     private static partial ChoreDto ToDtoPartial(Chore source);
 
     public static ChoreSummaryDto ToSummaryDto(Chore source)
@@ -34,6 +36,7 @@ public static partial class ChoreMapper
 
     [MapperIgnoreTarget(nameof(ChoreSummaryDto.AssignedToUserName))]
     [MapperIgnoreTarget(nameof(ChoreSummaryDto.NextExecutionDate))]
+    [MapperIgnoreTarget(nameof(ChoreSummaryDto.NextDueDate))]
     [MapperIgnoreTarget(nameof(ChoreSummaryDto.IsOverdue))]
     private static partial ChoreSummaryDto ToSummaryDtoPartial(Chore source);
 

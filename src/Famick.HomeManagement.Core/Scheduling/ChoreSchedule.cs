@@ -1,0 +1,187 @@
+using Famick.HomeManagement.Domain.Entities;
+
+namespace Famick.HomeManagement.Core.Scheduling;
+
+/// <summary>
+/// The schedule fields of a chore, as the next-due calculation reads them.
+/// </summary>
+/// <param name="PeriodType">'manually', 'daily', 'weekly', 'monthly' or 'dynamic-regular'.</param>
+/// <param name="PeriodDays">
+/// Means something different per period type: the weekday for weekly (0 = Sunday), the day of
+/// the month for monthly, and the number of days between runs for dynamic-regular.
+/// </param>
+/// <param name="StartDateUtc">The first scheduled run, if the chore has one.</param>
+/// <param name="Rollover">A missed chore moves to today rather than staying on its old date.</param>
+/// <param name="DueTime">The household-local time of day the chore is due, if it has one.</param>
+public sealed record ChoreScheduleInput(
+    string PeriodType,
+    int? PeriodDays,
+    DateTime? StartDateUtc,
+    bool Rollover,
+    TimeOnly? DueTime)
+{
+    /// <summary>
+    /// Reads the schedule from a chore. A start date with a time other than local midnight
+    /// carries the chore's due time; that is how the mobile editor's "specific time" is stored.
+    /// </summary>
+    public static ChoreScheduleInput From(Chore chore, TimeZoneInfo timeZone)
+    {
+        TimeOnly? dueTime = null;
+        if (chore.StartDate is { } start)
+        {
+            var local = TimeZoneInfo.ConvertTimeFromUtc(HouseholdTimeZone.AsUtc(start), timeZone);
+            var time = TimeOnly.FromDateTime(local);
+            if (time != TimeOnly.MinValue)
+                dueTime = time;
+        }
+
+        return new ChoreScheduleInput(chore.PeriodType, chore.PeriodDays, chore.StartDate, chore.Rollover, dueTime);
+    }
+}
+
+/// <summary>
+/// When a chore is next due.
+/// </summary>
+/// <param name="DueDate">The household-local date it is due on.</param>
+/// <param name="DueTime">The household-local time it is due at, or null when it is due for the whole day.</param>
+/// <param name="DueAtUtc">The start of the due date, or the due time when there is one.</param>
+/// <param name="OverdueAtUtc">
+/// When it becomes overdue: the due time, or the end of the due date for a chore without one.
+/// </param>
+public sealed record ChoreDue(DateOnly DueDate, TimeOnly? DueTime, DateTime DueAtUtc, DateTime OverdueAtUtc)
+{
+    public bool IsOverdue(DateTime nowUtc) => nowUtc >= OverdueAtUtc;
+}
+
+/// <summary>
+/// The one place a chore's next due date is worked out. The chore list, the daily summary and
+/// the phone's reminder feed all use it, so they can't disagree about when a chore is due.
+/// </summary>
+/// <remarks>
+/// Everything is computed on the household's local dates. A chore done at 9 PM in New York on a
+/// Tuesday was done on Tuesday, even though it was already Wednesday in UTC.
+/// </remarks>
+public static class ChoreSchedule
+{
+    /// <summary>
+    /// The latest completion that counts toward the schedule: not undone, not a skip, and with
+    /// a recorded time.
+    /// </summary>
+    public static DateTime? LastCompletionUtc(IEnumerable<ChoreLog>? log) =>
+        log?.Where(l => !l.Undone && !l.Skipped && l.TrackedTime.HasValue)
+            .Max(l => l.TrackedTime);
+
+    /// <summary>
+    /// When <paramref name="chore"/> is next due, or null for a chore that is only done manually.
+    /// </summary>
+    public static ChoreDue? Next(
+        ChoreScheduleInput chore,
+        DateTime? lastCompletionUtc,
+        DateTime nowUtc,
+        TimeZoneInfo timeZone)
+    {
+        if (chore.PeriodType == "manually")
+            return null;
+
+        var today = HouseholdTimeZone.LocalDate(nowUtc, timeZone);
+        DateOnly? startDate = chore.StartDateUtc is { } start
+            ? HouseholdTimeZone.LocalDate(start, timeZone)
+            : null;
+        var weekday = Weekday(chore, startDate);
+        var dayOfMonth = DayOfMonth(chore, startDate);
+
+        DateOnly? due;
+        if (lastCompletionUtc is not { } last)
+        {
+            due = startDate ?? chore.PeriodType switch
+            {
+                "weekly" when weekday.HasValue => OnOrAfter(today, weekday.Value),
+                "monthly" when dayOfMonth.HasValue => MonthlyOnOrAfter(today, dayOfMonth.Value),
+                "daily" or "weekly" or "monthly" or "dynamic-regular" => today,
+                _ => null
+            };
+        }
+        else
+        {
+            var lastDate = HouseholdTimeZone.LocalDate(last, timeZone);
+            due = chore.PeriodType switch
+            {
+                "daily" => lastDate.AddDays(1),
+                "weekly" when weekday.HasValue => OnOrAfter(lastDate.AddDays(1), weekday.Value),
+                "weekly" => lastDate.AddDays(7),
+                "monthly" when dayOfMonth.HasValue => InMonth(lastDate.AddMonths(1), dayOfMonth.Value),
+                "monthly" => lastDate.AddMonths(1),
+                "dynamic-regular" when chore.PeriodDays is > 0 => lastDate.AddDays(chore.PeriodDays.Value),
+                _ => null
+            };
+        }
+
+        if (due is not { } dueDate)
+            return null;
+
+        if (chore.Rollover && dueDate < today)
+            dueDate = today;
+
+        if (startDate is { } first && dueDate < first)
+            dueDate = first;
+
+        return Build(dueDate, chore.DueTime, timeZone);
+    }
+
+    private static ChoreDue Build(DateOnly dueDate, TimeOnly? dueTime, TimeZoneInfo timeZone)
+    {
+        var startOfDay = HouseholdTimeZone.ToUtc(dueDate, TimeOnly.MinValue, timeZone);
+        if (dueTime is { } time)
+        {
+            var at = HouseholdTimeZone.ToUtc(dueDate, time, timeZone);
+            return new ChoreDue(dueDate, time, at, at);
+        }
+
+        // The last representable date has no next day to end on.
+        var endOfDay = dueDate < DateOnly.MaxValue
+            ? HouseholdTimeZone.ToUtc(dueDate.AddDays(1), TimeOnly.MinValue, timeZone)
+            : DateTime.MaxValue;
+        return new ChoreDue(dueDate, null, startOfDay, endOfDay);
+    }
+
+    /// <summary>
+    /// The weekday a weekly chore falls on: the one chosen, or the start date's when none was.
+    /// </summary>
+    private static DayOfWeek? Weekday(ChoreScheduleInput chore, DateOnly? startDate)
+    {
+        if (chore.PeriodType != "weekly")
+            return null;
+        if (chore.PeriodDays is >= 0 and <= 6)
+            return (DayOfWeek)chore.PeriodDays.Value;
+        return startDate?.DayOfWeek;
+    }
+
+    /// <summary>
+    /// The day of the month a monthly chore falls on: the one chosen, or the start date's when
+    /// none was.
+    /// </summary>
+    private static int? DayOfMonth(ChoreScheduleInput chore, DateOnly? startDate)
+    {
+        if (chore.PeriodType != "monthly")
+            return null;
+        if (chore.PeriodDays is >= 1 and <= 31)
+            return chore.PeriodDays.Value;
+        return startDate?.Day;
+    }
+
+    private static DateOnly OnOrAfter(DateOnly from, DayOfWeek weekday) =>
+        from.AddDays(((int)weekday - (int)from.DayOfWeek + 7) % 7);
+
+    /// <summary>
+    /// The given day in <paramref name="month"/>'s month, clamped to its length, so the 31st
+    /// lands on the 28th, 29th or 30th in a shorter month.
+    /// </summary>
+    private static DateOnly InMonth(DateOnly month, int day) =>
+        new(month.Year, month.Month, Math.Min(day, DateTime.DaysInMonth(month.Year, month.Month)));
+
+    private static DateOnly MonthlyOnOrAfter(DateOnly from, int day)
+    {
+        var thisMonth = InMonth(from, day);
+        return thisMonth >= from ? thisMonth : InMonth(from.AddMonths(1), day);
+    }
+}
