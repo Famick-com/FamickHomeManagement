@@ -137,7 +137,10 @@ public static class ChoreSchedule
             return new ChoreDue(dueDate, time, at, at);
         }
 
-        var endOfDay = HouseholdTimeZone.ToUtc(dueDate.AddDays(1), TimeOnly.MinValue, timeZone);
+        // The last representable date has no next day to end on.
+        var endOfDay = dueDate < DateOnly.MaxValue
+            ? HouseholdTimeZone.ToUtc(dueDate.AddDays(1), TimeOnly.MinValue, timeZone)
+            : DateTime.MaxValue;
         return new ChoreDue(dueDate, null, startOfDay, endOfDay);
     }
 

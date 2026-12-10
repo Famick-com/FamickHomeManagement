@@ -206,6 +206,25 @@ public class ChoreScheduleTests
     }
 
     [Fact]
+    public void A_start_date_on_the_last_representable_day_still_has_a_schedule()
+    {
+        var lastDay = new DateTime(9999, 12, 31, 0, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 12, 9, 12, 0, 0, DateTimeKind.Utc);
+
+        foreach (var zone in new[] { TimeZoneInfo.Utc, NewYork, Auckland })
+        {
+            var start = TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(lastDay, DateTimeKind.Unspecified), zone);
+            var due = Next(Chore("daily", startUtc: start), null, now, zone)!;
+
+            due.DueDate.Should().Be(DateOnly.MaxValue);
+            due.IsOverdue(now).Should().BeFalse();
+        }
+
+        Next(Chore("daily", startUtc: lastDay, dueTime: new TimeOnly(23, 0)), null, now, NewYork)!
+            .IsOverdue(now).Should().BeFalse();
+    }
+
+    [Fact]
     public void An_out_of_range_weekday_is_treated_as_no_weekday()
     {
         Next(Chore("weekly", 9), NewYorkTime(12, 10, 18), NewYorkTime(12, 10, 19))!
