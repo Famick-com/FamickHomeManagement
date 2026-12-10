@@ -1,0 +1,231 @@
+using Famick.HomeManagement.Core.Scheduling;
+using Famick.HomeManagement.Domain.Entities;
+using FluentAssertions;
+
+namespace Famick.HomeManagement.Shared.Tests.Unit.Scheduling;
+
+/// <summary>
+/// A chore's next due date, worked out on the household's local calendar. The chore list, the
+/// daily summary and the phone's reminder feed all take it from here.
+/// </summary>
+public class ChoreScheduleTests
+{
+    private static readonly TimeZoneInfo NewYork = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
+    private static readonly TimeZoneInfo Auckland = TimeZoneInfo.FindSystemTimeZoneById("Pacific/Auckland");
+    private static readonly TimeZoneInfo Kolkata = TimeZoneInfo.FindSystemTimeZoneById("Asia/Kolkata");
+
+    // December 2026: Monday the 7th, Wednesday the 9th, Thursday the 10th.
+    private static DateTime NewYorkTime(int month, int day, int hour, int minute = 0, int year = 2026) =>
+        TimeZoneInfo.ConvertTimeToUtc(new DateTime(year, month, day, hour, minute, 0, DateTimeKind.Unspecified), NewYork);
+
+    private static ChoreScheduleInput Chore(
+        string periodType, int? periodDays = null, DateTime? startUtc = null, bool rollover = false, TimeOnly? dueTime = null) =>
+        new(periodType, periodDays, startUtc, rollover, dueTime);
+
+    private static ChoreDue? Next(ChoreScheduleInput chore, DateTime? lastUtc, DateTime nowUtc, TimeZoneInfo? zone = null) =>
+        ChoreSchedule.Next(chore, lastUtc, nowUtc, zone ?? NewYork);
+
+    [Fact]
+    public void A_weekly_chore_stays_on_its_weekday_when_it_is_done_late()
+    {
+        // Every Wednesday, done on Thursday.
+        var due = Next(Chore("weekly", (int)DayOfWeek.Wednesday), NewYorkTime(12, 10, 18), NewYorkTime(12, 10, 19));
+
+        due!.DueDate.Should().Be(new DateOnly(2026, 12, 16));
+        due.DueDate.DayOfWeek.Should().Be(DayOfWeek.Wednesday);
+    }
+
+    [Fact]
+    public void A_weekly_chore_without_a_weekday_uses_the_start_dates_weekday()
+    {
+        var chore = Chore("weekly", startUtc: NewYorkTime(12, 2, 0));
+
+        Next(chore, NewYorkTime(12, 10, 18), NewYorkTime(12, 10, 19))!
+            .DueDate.Should().Be(new DateOnly(2026, 12, 16));
+    }
+
+    [Fact]
+    public void A_weekly_chore_with_no_weekday_or_start_date_repeats_a_week_after_it_was_done()
+    {
+        Next(Chore("weekly"), NewYorkTime(12, 10, 18), NewYorkTime(12, 10, 19))!
+            .DueDate.Should().Be(new DateOnly(2026, 12, 17));
+    }
+
+    [Fact]
+    public void A_weekly_chore_never_done_is_due_on_its_next_weekday_including_today()
+    {
+        var wednesdays = Chore("weekly", (int)DayOfWeek.Wednesday);
+
+        Next(wednesdays, null, NewYorkTime(12, 9, 8))!.DueDate.Should().Be(new DateOnly(2026, 12, 9));
+        Next(wednesdays, null, NewYorkTime(12, 10, 8))!.DueDate.Should().Be(new DateOnly(2026, 12, 16));
+    }
+
+    [Fact]
+    public void A_daily_chore_is_due_the_day_after_it_was_done_and_today_when_never_done()
+    {
+        Next(Chore("daily"), NewYorkTime(12, 9, 18), NewYorkTime(12, 9, 19))!.DueDate.Should().Be(new DateOnly(2026, 12, 10));
+        Next(Chore("daily"), null, NewYorkTime(12, 9, 19))!.DueDate.Should().Be(new DateOnly(2026, 12, 9));
+    }
+
+    [Fact]
+    public void A_monthly_chore_falls_on_its_day_of_the_month_not_every_that_many_days()
+    {
+        Next(Chore("monthly", 15), NewYorkTime(12, 15, 10), NewYorkTime(12, 16, 10))!
+            .DueDate.Should().Be(new DateOnly(2027, 1, 15));
+    }
+
+    [Fact]
+    public void A_monthly_chore_on_the_31st_lands_on_the_last_day_of_a_shorter_month()
+    {
+        Next(Chore("monthly", 31), NewYorkTime(1, 31, 10, year: 2027), NewYorkTime(2, 1, 10, year: 2027))!
+            .DueDate.Should().Be(new DateOnly(2027, 2, 28));
+    }
+
+    [Fact]
+    public void A_monthly_chore_never_done_is_due_on_its_next_day_of_the_month()
+    {
+        Next(Chore("monthly", 15), null, NewYorkTime(12, 9, 10))!.DueDate.Should().Be(new DateOnly(2026, 12, 15));
+        Next(Chore("monthly", 15), null, NewYorkTime(12, 20, 10))!.DueDate.Should().Be(new DateOnly(2027, 1, 15));
+    }
+
+    [Fact]
+    public void A_custom_interval_counts_days_from_when_it_was_done()
+    {
+        Next(Chore("dynamic-regular", 3), NewYorkTime(12, 9, 18), NewYorkTime(12, 9, 19))!
+            .DueDate.Should().Be(new DateOnly(2026, 12, 12));
+    }
+
+    [Fact]
+    public void A_manual_chore_has_no_due_date()
+    {
+        Next(Chore("manually"), NewYorkTime(12, 9, 18), NewYorkTime(12, 9, 19)).Should().BeNull();
+    }
+
+    [Fact]
+    public void Done_late_in_the_evening_counts_as_done_on_that_local_day()
+    {
+        // 9 PM Tuesday in New York is already Wednesday in UTC.
+        var tuesdayNight = NewYorkTime(12, 8, 21);
+        tuesdayNight.Day.Should().Be(9);
+
+        Next(Chore("daily"), tuesdayNight, NewYorkTime(12, 8, 22))!.DueDate.Should().Be(new DateOnly(2026, 12, 9));
+    }
+
+    [Fact]
+    public void A_chore_without_a_time_is_due_all_day_and_overdue_once_the_day_ends()
+    {
+        var due = Next(Chore("daily"), NewYorkTime(12, 8, 18), NewYorkTime(12, 9, 8))!;
+
+        due.DueTime.Should().BeNull();
+        due.DueAtUtc.Should().Be(NewYorkTime(12, 9, 0));
+        due.IsOverdue(NewYorkTime(12, 9, 23, 59)).Should().BeFalse();
+        due.IsOverdue(NewYorkTime(12, 10, 0)).Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_start_date_with_a_time_gives_the_chore_a_due_time()
+    {
+        var entity = new Chore { PeriodType = "daily", StartDate = NewYorkTime(12, 1, 9) };
+        var chore = ChoreScheduleInput.From(entity, NewYork);
+
+        chore.DueTime.Should().Be(new TimeOnly(9, 0));
+
+        var due = Next(chore, NewYorkTime(12, 9, 10), NewYorkTime(12, 9, 11))!;
+        due.DueAtUtc.Should().Be(NewYorkTime(12, 10, 9));
+        due.IsOverdue(NewYorkTime(12, 10, 8, 59)).Should().BeFalse();
+        due.IsOverdue(NewYorkTime(12, 10, 9)).Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_start_date_at_local_midnight_means_no_due_time()
+    {
+        var entity = new Chore { PeriodType = "daily", StartDate = NewYorkTime(12, 1, 0) };
+
+        ChoreScheduleInput.From(entity, NewYork).DueTime.Should().BeNull();
+    }
+
+    [Fact]
+    public void Rollover_moves_a_missed_chore_to_today()
+    {
+        var lastWeek = NewYorkTime(12, 1, 18);
+        var now = NewYorkTime(12, 9, 10);
+
+        var kept = Next(Chore("daily"), lastWeek, now)!;
+        kept.DueDate.Should().Be(new DateOnly(2026, 12, 2));
+        kept.IsOverdue(now).Should().BeTrue();
+
+        var rolled = Next(Chore("daily", rollover: true), lastWeek, now)!;
+        rolled.DueDate.Should().Be(new DateOnly(2026, 12, 9));
+        rolled.IsOverdue(now).Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_future_start_date_is_the_first_due_date_and_is_not_overdue()
+    {
+        var due = Next(Chore("weekly", (int)DayOfWeek.Monday, startUtc: NewYorkTime(12, 21, 0)), null, NewYorkTime(12, 9, 10))!;
+
+        due.DueDate.Should().Be(new DateOnly(2026, 12, 21));
+        due.IsOverdue(NewYorkTime(12, 9, 10)).Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_chore_is_never_due_before_its_start_date()
+    {
+        Next(Chore("daily", startUtc: NewYorkTime(12, 20, 0)), NewYorkTime(12, 9, 10), NewYorkTime(12, 9, 11))!
+            .DueDate.Should().Be(new DateOnly(2026, 12, 20));
+    }
+
+    [Fact]
+    public void East_of_UTC_the_local_date_is_already_tomorrow()
+    {
+        // 8 PM UTC on the 9th is 9 AM on the 10th in Auckland.
+        var done = new DateTime(2026, 12, 9, 20, 0, 0, DateTimeKind.Utc);
+
+        Next(Chore("daily"), done, done.AddHours(1), Auckland)!.DueDate.Should().Be(new DateOnly(2026, 12, 11));
+    }
+
+    [Fact]
+    public void A_half_hour_zone_starts_the_due_day_at_its_own_midnight()
+    {
+        var due = Next(Chore("daily"), null, new DateTime(2026, 12, 9, 12, 0, 0, DateTimeKind.Utc), Kolkata)!;
+
+        due.DueDate.Should().Be(new DateOnly(2026, 12, 9));
+        due.DueAtUtc.Should().Be(new DateTime(2026, 12, 8, 18, 30, 0, DateTimeKind.Utc));
+    }
+
+    [Fact]
+    public void A_due_time_inside_the_spring_forward_gap_moves_past_it()
+    {
+        // 2:30 AM doesn't exist in New York on 8 March 2026; the clocks jump from 2:00 to 3:00 EDT.
+        var chore = Chore("daily", dueTime: new TimeOnly(2, 30));
+
+        var due = Next(chore, NewYorkTime(3, 7, 10), NewYorkTime(3, 7, 11))!;
+
+        due.DueDate.Should().Be(new DateOnly(2026, 3, 8));
+        due.DueAtUtc.Should().Be(new DateTime(2026, 3, 8, 7, 0, 0, DateTimeKind.Utc));
+    }
+
+    [Fact]
+    public void An_out_of_range_weekday_is_treated_as_no_weekday()
+    {
+        Next(Chore("weekly", 9), NewYorkTime(12, 10, 18), NewYorkTime(12, 10, 19))!
+            .DueDate.Should().Be(new DateOnly(2026, 12, 17));
+    }
+
+    [Fact]
+    public void Only_real_completions_count_as_the_last_one()
+    {
+        var done = NewYorkTime(12, 3, 10);
+        var log = new[]
+        {
+            new ChoreLog { TrackedTime = done },
+            new ChoreLog { TrackedTime = NewYorkTime(12, 5, 10), Undone = true },
+            new ChoreLog { TrackedTime = NewYorkTime(12, 6, 10), Skipped = true },
+            new ChoreLog { TrackedTime = null },
+        };
+
+        ChoreSchedule.LastCompletionUtc(log).Should().Be(done);
+        ChoreSchedule.LastCompletionUtc([]).Should().BeNull();
+        ChoreSchedule.LastCompletionUtc(null).Should().BeNull();
+    }
+}

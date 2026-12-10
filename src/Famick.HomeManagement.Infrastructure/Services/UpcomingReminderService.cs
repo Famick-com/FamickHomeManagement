@@ -3,6 +3,7 @@ using System.Text;
 using Famick.HomeManagement.Core.Configuration;
 using Famick.HomeManagement.Core.DTOs.Notifications;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Core.Scheduling;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Data;
@@ -21,7 +22,8 @@ namespace Famick.HomeManagement.Infrastructure.Services;
 /// (<see cref="CalendarEventEvaluator"/>, <see cref="ExpiryEvaluator"/>, <see cref="LowStockEvaluator"/>,
 /// <see cref="TaskSummaryEvaluator"/>) so cloud push and self-hosted local reminders stay consistent.
 /// They are copied (not refactored out of the evaluators) so changing this feed never risks altering
-/// the live cloud digest behaviour.
+/// the live cloud digest behaviour. Chore due dates are the exception: both sides take them from
+/// <see cref="ChoreSchedule"/>, the same calculation the chore list uses.
 /// </summary>
 public class UpcomingReminderService : IUpcomingReminderService
 {
@@ -55,7 +57,7 @@ public class UpcomingReminderService : IUpcomingReminderService
         var tenant = await _db.Tenants
             .AsNoTracking()
             .FirstOrDefaultAsync(t => t.Id == tenantId, cancellationToken);
-        var timeZone = ResolveTimeZone(tenant?.TimeZoneId);
+        var timeZone = HouseholdTimeZone.Resolve(tenant?.TimeZoneId);
 
         // Per-type push preference for this user (default enabled when no row — matches MessageService).
         var disabledTypes = await _db.NotificationPreferences
@@ -270,10 +272,20 @@ public class UpcomingReminderService : IUpcomingReminderService
 
         var chores = await _db.Chores
             .Include(c => c.LogEntries)
-            .Where(c => c.TenantId == tenantId && c.PeriodType != "manually" && c.PeriodDays != null)
+            .Where(c => c.TenantId == tenantId && c.PeriodType != "manually")
             .ToListAsync(ct);
 
-        var overdueChoreCount = chores.Count(c => ChoreNextDue(c) is { } due && due <= today);
+        var choreDues = chores
+            .Select(c => (Chore: c, Due: ChoreSchedule.Next(
+                ChoreScheduleInput.From(c, timeZone),
+                ChoreSchedule.LastCompletionUtc(c.LogEntries),
+                now,
+                timeZone)))
+            .Where(x => x.Due is not null)
+            .Select(x => (x.Chore, Due: x.Due!))
+            .ToList();
+
+        var overdueChoreCount = choreDues.Count(x => x.Due.IsOverdue(now));
 
         var overdueMaintenanceCount = await _db.EquipmentMaintenanceSchedules
             .Where(s => s.TenantId == tenantId && s.IsActive && s.NextDueDate != null && s.NextDueDate <= today)
@@ -298,11 +310,11 @@ public class UpcomingReminderService : IUpcomingReminderService
         }
 
         // --- Date-anchored future chore due dates ---
-        foreach (var c in chores)
+        foreach (var (c, due) in choreDues)
         {
-            var due = ChoreNextDue(c);
-            if (due is not { } dueDate || dueDate <= today) continue; // future only; overdue counted above
-            var fireAt = LocalDateAtHourUtc(dueDate, timeZone);
+            if (due.IsOverdue(now)) continue; // counted in the digest above
+            var dueDate = due.DueDate;
+            var fireAt = LocalDateAtHourUtc(dueDate.ToDateTime(TimeOnly.MinValue), timeZone);
             if (fireAt <= now || fireAt > windowEnd) continue;
 
             var title = $"Chore due: {c.Name}";
@@ -383,43 +395,7 @@ public class UpcomingReminderService : IUpcomingReminderService
         return result;
     }
 
-    /// <summary>
-    /// Next due date for a periodic chore = last completion + PeriodDays. Null when the chore has
-    /// no period; a chore that has never been executed is treated as due today (mirrors
-    /// TaskSummaryEvaluator's "never executed = overdue").
-    /// </summary>
-    private static DateTime? ChoreNextDue(Chore chore)
-    {
-        if (chore.PeriodDays is not { } periodDays) return null;
-
-        var lastLog = chore.LogEntries?
-            .Where(l => !l.Undone && !l.Skipped && l.TrackedTime.HasValue)
-            .OrderByDescending(l => l.TrackedTime)
-            .FirstOrDefault();
-
-        if (lastLog?.TrackedTime is null)
-            return DateTime.UtcNow.Date; // never executed → due now
-
-        return lastLog.TrackedTime.Value.Date.AddDays(periodDays);
-    }
-
     // ---- Helpers ----------------------------------------------------------------------------
-
-    private static TimeZoneInfo ResolveTimeZone(string? timeZoneId)
-    {
-        try
-        {
-            return TimeZoneInfo.FindSystemTimeZoneById(timeZoneId ?? "America/New_York");
-        }
-        catch (TimeZoneNotFoundException)
-        {
-            return TimeZoneInfo.Utc;
-        }
-        catch (InvalidTimeZoneException)
-        {
-            return TimeZoneInfo.Utc;
-        }
-    }
 
     /// <summary>UTC instant for <paramref name="localDate"/> at <see cref="DigestLocalHour"/> in <paramref name="tz"/>.</summary>
     private static DateTime LocalDateAtHourUtc(DateTime localDate, TimeZoneInfo tz)

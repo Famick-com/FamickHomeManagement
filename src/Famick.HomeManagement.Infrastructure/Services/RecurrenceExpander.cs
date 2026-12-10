@@ -1,3 +1,4 @@
+using Famick.HomeManagement.Core.Scheduling;
 using Famick.HomeManagement.Core.Validators.Calendar;
 using Famick.HomeManagement.Domain.Entities;
 using Ical.Net;
@@ -123,19 +124,8 @@ public static class RecurrenceExpander
     /// <summary>
     /// The household's time zone, or UTC when it isn't set or the system doesn't know it.
     /// </summary>
-    public static TimeZoneInfo ResolveTimeZone(string? timeZoneId)
-    {
-        if (string.IsNullOrWhiteSpace(timeZoneId))
-            return TimeZoneInfo.Utc;
-        try
-        {
-            return TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
-        }
-        catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException)
-        {
-            return TimeZoneInfo.Utc;
-        }
-    }
+    public static TimeZoneInfo ResolveTimeZone(string? timeZoneId) =>
+        HouseholdTimeZone.Resolve(timeZoneId);
 
     /// <summary>
     /// An instant as wall-clock time in <paramref name="timeZone"/>, which Ical.Net then

@@ -132,11 +132,11 @@
                             {
                                 @if (context.Item.IsOverdue)
                                 {
-                                    <MudChip T="string" Size="Size.Small" Color="Color.Error">@context.Item.NextExecutionDate.Value.ToString("d")</MudChip>
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Error">@context.Item.NextDueDate?.ToString("d")</MudChip>
                                 }
                                 else
                                 {
-                                    <MudText>@context.Item.NextExecutionDate.Value.ToString("d")</MudText>
+                                    <MudText>@context.Item.NextDueDate?.ToString("d")</MudText>
                                 }
                             }
                             else
@@ -186,7 +186,7 @@
                                     {
                                         <MudText Typo="Typo.body2" Color="@(chore.IsOverdue ? Color.Error : Color.Secondary)">
                                             <MudIcon Icon="@Icons.Material.Filled.Event" Size="Size.Small" Class="mr-1" />
-                                            @chore.NextExecutionDate.Value.ToString("d")
+                                            @chore.NextDueDate?.ToString("d")
                                         </MudText>
                                     }
                                 </MudStack>

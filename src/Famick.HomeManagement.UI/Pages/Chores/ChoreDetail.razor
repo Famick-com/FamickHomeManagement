@@ -93,6 +93,16 @@ else
                                              ReadOnly="@(!CanEdit)" />
                         }
 
+                        @if (_model.PeriodType != "manually")
+                        {
+                            <MudDatePicker @bind-Date="_startDate"
+                                           Label="@L["chores.startDate"]"
+                                           HelperText="@L["chores.startDateHelp"]"
+                                           Variant="Variant.Outlined"
+                                           Clearable="true"
+                                           Disabled="@(!CanEdit)" />
+                        }
+
                         <MudCheckBox @bind-Value="_model.TrackDateOnly"
                                      Label="@L["chores.trackDateOnly"]"
                                      Color="Color.Primary"
@@ -215,7 +225,7 @@ else
                             @if (_chore.NextExecutionDate.HasValue)
                             {
                                 <MudText Typo="Typo.body1">
-                                    @_chore.NextExecutionDate.Value.ToString("D")
+                                    @_chore.NextDueDate?.ToString("D")
                                 </MudText>
                                 @if (!string.IsNullOrEmpty(_chore.NextExecutionAssignedToUserName))
                                 {
@@ -328,6 +338,10 @@ else
 
     private ChoreDto? _chore;
     private CreateChoreRequest _model = new();
+
+    // The start date as a local calendar date for the picker. The stored value is UTC and can
+    // carry a time of day set on the phone, which BuildStartDate keeps.
+    private DateTime? _startDate;
     private List<ManagedUserDto> _users = new();
     private List<ChoreLogDto> _executionHistory = new();
 
@@ -387,6 +401,7 @@ else
                         ProductId = _chore.ProductId,
                         ProductAmount = _chore.ProductAmount
                     };
+                    _startDate = _chore.StartDate?.ToLocalTime().Date;
                     _assignmentType = _chore.AssignmentType;
 
                     // Parse assignment config to populate dropdowns
@@ -458,6 +473,29 @@ else
         }
     }
 
+    /// <summary>
+    /// The start date to save. An untouched date goes back exactly as stored, and a changed
+    /// one keeps the stored time of day, so a time set on the phone survives a web edit.
+    /// </summary>
+    private DateTime? BuildStartDate()
+    {
+        // The picker is hidden for a manual chore; keep whatever was stored.
+        if (_model.PeriodType == "manually")
+            return _chore?.StartDate;
+        if (_startDate is not { } picked)
+            return null;
+
+        if (_chore?.StartDate is { } stored)
+        {
+            var storedLocal = stored.ToLocalTime();
+            if (picked.Date == storedLocal.Date)
+                return stored;
+            return DateTime.SpecifyKind(picked.Date + storedLocal.TimeOfDay, DateTimeKind.Local).ToUniversalTime();
+        }
+
+        return DateTime.SpecifyKind(picked.Date, DateTimeKind.Local).ToUniversalTime();
+    }
+
     private async Task SaveChore()
     {
         await _form.Validate();
@@ -484,6 +522,7 @@ else
 
             // Set product ID
             _model.ProductId = _selectedProduct?.Id;
+            _model.StartDate = BuildStartDate();
 
             if (IsNew)
             {
@@ -512,7 +551,8 @@ else
                     AssignmentConfig = _model.AssignmentConfig,
                     ConsumeProductOnExecution = _model.ConsumeProductOnExecution,
                     ProductId = _model.ProductId,
-                    ProductAmount = _model.ProductAmount
+                    ProductAmount = _model.ProductAmount,
+                    StartDate = _model.StartDate
                 };
 
                 var result = await ApiClient.PutAsync<UpdateChoreRequest, ChoreDto>($"api/v1/chores/{Id}", updateRequest);
