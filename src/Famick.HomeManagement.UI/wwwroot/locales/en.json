@@ -1188,6 +1188,8 @@
     "trackDateOnly": "Track Date Only",
     "startDate": "Start date",
     "startDateHelp": "The first day this chore is due",
+    "dueTime": "Due time",
+    "dueTimeHelp": "Leave empty if any time that day will do",
     "trackDateOnlyHelp": "Only track the date, ignore time of day",
     "rollover": "Rollover missed executions",
     "rolloverHelp": "If missed, marks as overdue until completed",

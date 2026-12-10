@@ -31,6 +31,7 @@ public class ChoreMappingTests
             AssignmentConfig = "user1,user2",
             NextExecutionAssignedToUserId = userId,
             StartDate = now.AddDays(-30),
+            DueTime = new TimeOnly(18, 30),
             ConsumeProductOnExecution = true,
             ProductId = productId,
             ProductAmount = 2.5m,
@@ -54,6 +55,7 @@ public class ChoreMappingTests
         dto.NextExecutionAssignedToUserId.Should().Be(userId);
         dto.NextExecutionAssignedToUserName.Should().Be("Alice Wonder");
         dto.StartDate.Should().Be(now.AddDays(-30));
+        dto.DueTime.Should().Be(new TimeOnly(18, 30));
         dto.ConsumeProductOnExecution.Should().BeTrue();
         dto.ProductId.Should().Be(productId);
         dto.ProductName.Should().Be("Plant Food");
@@ -121,10 +123,13 @@ public class ChoreMappingTests
             Id = choreId,
             Name = "Vacuum",
             PeriodType = "daily",
+            DueTime = new TimeOnly(7, 0),
             NextExecutionAssignedToUser = new User { FirstName = "Charlie", LastName = "Brown" }
         };
 
         var dto = ChoreMapper.ToSummaryDto(chore);
+
+        dto.DueTime.Should().Be(new TimeOnly(7, 0));
 
         dto.Id.Should().Be(choreId);
         dto.Name.Should().Be("Vacuum");
@@ -183,6 +188,7 @@ public class ChoreMappingTests
             AssignmentType = "specific-user",
             AssignmentConfig = "user-id-1",
             StartDate = startDate,
+            DueTime = new TimeOnly(10, 0),
             ConsumeProductOnExecution = true,
             ProductId = productId,
             ProductAmount = 1.0m
@@ -199,6 +205,7 @@ public class ChoreMappingTests
         entity.AssignmentType.Should().Be("specific-user");
         entity.AssignmentConfig.Should().Be("user-id-1");
         entity.StartDate.Should().Be(startDate);
+        entity.DueTime.Should().Be(new TimeOnly(10, 0));
         entity.ConsumeProductOnExecution.Should().BeTrue();
         entity.ProductId.Should().Be(productId);
         entity.ProductAmount.Should().Be(1.0m);
@@ -242,12 +249,13 @@ public class ChoreMappingTests
             AssignmentType = "round-robin",
             AssignmentConfig = "a,b,c",
             StartDate = DateTime.UtcNow,
+            DueTime = null,
             ConsumeProductOnExecution = false,
             ProductId = null,
             ProductAmount = null
         };
 
-        var entity = new Chore();
+        var entity = new Chore { DueTime = new TimeOnly(6, 0) };
         ChoreMapper.Update(request, entity);
 
         entity.Name.Should().Be("Updated chore");
@@ -256,6 +264,7 @@ public class ChoreMappingTests
         entity.PeriodDays.Should().Be(30);
         entity.TrackDateOnly.Should().BeFalse();
         entity.Rollover.Should().BeFalse();
+        entity.DueTime.Should().BeNull();
     }
 
     [Fact]

@@ -103,6 +103,13 @@ else
                                            Variant="Variant.Outlined"
                                            Clearable="true"
                                            Disabled="@(!CanEdit)" />
+                            <MudTimePicker @bind-Time="_dueTime"
+                                           Label="@L["chores.dueTime"]"
+                                           HelperText="@L["chores.dueTimeHelp"]"
+                                           Variant="Variant.Outlined"
+                                           AmPm="true"
+                                           Clearable="true"
+                                           Disabled="@(!CanEdit)" />
                         }
 
                         <MudCheckBox @bind-Value="_model.TrackDateOnly"
@@ -227,7 +234,7 @@ else
                             @if (_chore.NextExecutionDate.HasValue)
                             {
                                 <MudText Typo="Typo.body1">
-                                    @_chore.NextDueDate?.ToString("D")
+                                    @_chore.NextDueDate?.ToString("D") @_chore.DueTime?.ToString("t")
                                 </MudText>
                                 @if (!string.IsNullOrEmpty(_chore.NextExecutionAssignedToUserName))
                                 {
@@ -341,9 +348,10 @@ else
     private ChoreDto? _chore;
     private CreateChoreRequest _model = new();
 
-    // The start date as a household-local calendar date for the picker. The stored value is UTC
-    // and can carry a time of day set on the phone, which BuildStartDate keeps.
+    // The start date as a household-local calendar date for the picker. The stored value is UTC,
+    // at the chore's due time on that date.
     private DateTime? _startDate;
+    private TimeSpan? _dueTime;
 
     // Start dates are household dates, so they're converted in the household's time zone rather
     // than the browser's. The browser's zone is only a stand-in if the household can't be read.
@@ -418,6 +426,7 @@ else
                     _startDate = _chore.StartDate is { } start
                         ? HouseholdTimeZone.LocalDate(start, _householdZone).ToDateTime(TimeOnly.MinValue)
                         : null;
+                    _dueTime = _chore.DueTime?.ToTimeSpan();
                     _assignmentType = _chore.AssignmentType;
 
                     // Parse assignment config to populate dropdowns
@@ -490,27 +499,23 @@ else
     }
 
     /// <summary>
-    /// The start date to save. An untouched date goes back exactly as stored, and a changed
-    /// one keeps the stored time of day, so a time set on the phone survives a web edit.
+    /// The start date and due time to save. The start date goes at the due time, or at the start
+    /// of the day when there isn't one, so older phone apps that read the time from the start
+    /// date see the same time.
     /// </summary>
-    private DateTime? BuildStartDate()
+    private (DateTime? StartDate, TimeOnly? DueTime) BuildSchedule()
     {
-        // The picker is hidden for a manual chore; keep whatever was stored.
+        // The pickers are hidden for a manual chore; keep whatever was stored.
         if (_model.PeriodType == "manually")
-            return _chore?.StartDate;
+            return (_chore?.StartDate, _chore?.DueTime);
+
+        TimeOnly? dueTime = _dueTime is { } time ? TimeOnly.FromTimeSpan(time) : null;
         if (_startDate is not { } picked)
-            return null;
+            return (null, dueTime);
 
-        var pickedDate = DateOnly.FromDateTime(picked);
-        if (_chore?.StartDate is { } stored)
-        {
-            var storedLocal = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(stored, DateTimeKind.Utc), _householdZone);
-            if (pickedDate == DateOnly.FromDateTime(storedLocal))
-                return stored;
-            return HouseholdTimeZone.ToUtc(pickedDate, TimeOnly.FromDateTime(storedLocal), _householdZone);
-        }
-
-        return HouseholdTimeZone.ToUtc(pickedDate, TimeOnly.MinValue, _householdZone);
+        var startDate = HouseholdTimeZone.ToUtc(
+            DateOnly.FromDateTime(picked), dueTime ?? TimeOnly.MinValue, _householdZone);
+        return (startDate, dueTime);
     }
 
     private async Task SaveChore()
@@ -539,7 +544,7 @@ else
 
             // Set product ID
             _model.ProductId = _selectedProduct?.Id;
-            _model.StartDate = BuildStartDate();
+            (_model.StartDate, _model.DueTime) = BuildSchedule();
 
             if (IsNew)
             {
@@ -569,7 +574,8 @@ else
                     ConsumeProductOnExecution = _model.ConsumeProductOnExecution,
                     ProductId = _model.ProductId,
                     ProductAmount = _model.ProductAmount,
-                    StartDate = _model.StartDate
+                    StartDate = _model.StartDate,
+                    DueTime = _model.DueTime
                 };
 
                 var result = await ApiClient.PutAsync<UpdateChoreRequest, ChoreDto>($"api/v1/chores/{Id}", updateRequest);

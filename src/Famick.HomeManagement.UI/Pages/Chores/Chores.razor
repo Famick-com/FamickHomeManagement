@@ -132,11 +132,11 @@
                             {
                                 @if (context.Item.IsOverdue)
                                 {
-                                    <MudChip T="string" Size="Size.Small" Color="Color.Error">@context.Item.NextDueDate?.ToString("d")</MudChip>
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Error">@DueText(context.Item)</MudChip>
                                 }
                                 else
                                 {
-                                    <MudText>@context.Item.NextDueDate?.ToString("d")</MudText>
+                                    <MudText>@DueText(context.Item)</MudText>
                                 }
                             }
                             else
@@ -186,7 +186,7 @@
                                     {
                                         <MudText Typo="Typo.body2" Color="@(chore.IsOverdue ? Color.Error : Color.Secondary)">
                                             <MudIcon Icon="@Icons.Material.Filled.Event" Size="Size.Small" Class="mr-1" />
-                                            @chore.NextDueDate?.ToString("d")
+                                            @DueText(chore)
                                         </MudText>
                                     }
                                 </MudStack>
@@ -344,6 +344,11 @@
             Snackbar.Add($"Error: {ex.Message}", Severity.Error);
         }
     }
+
+    private static string DueText(ChoreSummaryDto chore) =>
+        chore.DueTime is { } time
+            ? $"{chore.NextDueDate:d} {time:t}"
+            : $"{chore.NextDueDate:d}";
 
     private string GetPeriodTypeDisplay(string periodType)
     {

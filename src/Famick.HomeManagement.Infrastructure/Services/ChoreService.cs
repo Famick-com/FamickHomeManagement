@@ -43,6 +43,7 @@ public class ChoreService : IChoreService
 
         var chore = ChoreMapper.FromCreateRequest(request);
         chore.Id = Guid.NewGuid();
+        await AlignStartDateAndDueTimeAsync(chore, _context.EffectiveTenantId, cancellationToken);
 
         // Set initial assignment based on assignment type
         SetInitialAssignment(chore, request.AssignmentType, request.AssignmentConfig);
@@ -165,6 +166,7 @@ public class ChoreService : IChoreService
         }
 
         ChoreMapper.Update(request, chore);
+        await AlignStartDateAndDueTimeAsync(chore, chore.TenantId, cancellationToken);
 
         // Update assignment based on assignment type
         SetInitialAssignment(chore, request.AssignmentType, request.AssignmentConfig);
@@ -458,7 +460,21 @@ public class ChoreService : IChoreService
     {
         var timeZone = await GetTimeZoneAsync(chore.TenantId, cancellationToken);
         return ChoreSchedule.Next(
-            ChoreScheduleInput.From(chore, timeZone), lastExecution, DateTime.UtcNow, timeZone);
+            ChoreScheduleInput.From(chore), lastExecution, DateTime.UtcNow, timeZone);
+    }
+
+    /// <summary>
+    /// Fills in the due time from the start date for apps that don't send one yet, and keeps the
+    /// start date's time on the due time. See <see cref="ChoreSchedule.AlignStartDateAndDueTime"/>.
+    /// </summary>
+    private async Task AlignStartDateAndDueTimeAsync(Chore chore, Guid? tenantId, CancellationToken cancellationToken)
+    {
+        if (chore.StartDate is null)
+            return;
+
+        var timeZone = await GetTimeZoneAsync(tenantId ?? Guid.Empty, cancellationToken);
+        (chore.StartDate, chore.DueTime) =
+            ChoreSchedule.AlignStartDateAndDueTime(chore.StartDate, chore.DueTime, timeZone);
     }
 
     private static void ApplyNextDue(ChoreDto dto, ChoreDue? due)
