@@ -46,6 +46,7 @@ public static class ExportRegistry
         [typeof(UserCloudLoginOptIn)] = System("A per-user account setting that means nothing outside the deployment it was made in."),
         [typeof(Notification)] = System("Delivered messages. Restoring them would re-surface notifications about things long since dealt with."),
         [typeof(NotificationPreference)] = System("Per-user delivery settings, re-established by the user."),
+        [typeof(NotificationDispatch)] = System("A record of which reminders were sent, kept only to avoid sending them twice."),
         [typeof(UserMealPlannerPreference)] = System("Per-user UI state."),
         [typeof(UserMealPlannerTip)] = System("Per-user UI state — which tips have been dismissed."),
         [typeof(ContactUserShare)] = System("A sharing grant between users; access control rather than content."),

@@ -13,6 +13,8 @@ namespace Famick.HomeManagement.Infrastructure.Services;
 /// Evaluates upcoming calendar events and produces reminder notifications
 /// for "Involved" members within the event's reminder window.
 /// Runs on a 5-minute polling interval (separate from the daily notification service).
+/// It returns every reminder whose window is open; the job sends each one once by claiming its
+/// <see cref="NotificationItem.DedupeKey"/> in the send ledger.
 /// </summary>
 public class CalendarEventEvaluator : INotificationEvaluator
 {
@@ -20,6 +22,8 @@ public class CalendarEventEvaluator : INotificationEvaluator
     private readonly ILogger<CalendarEventEvaluator> _logger;
 
     public MessageType Type => MessageType.CalendarReminder;
+
+    public NotificationCadence Cadence => NotificationCadence.Polling;
 
     public CalendarEventEvaluator(
         HomeManagementDbContext db,
@@ -57,18 +61,6 @@ public class CalendarEventEvaluator : INotificationEvaluator
                  (!e.RecurrenceEndDate.HasValue || e.RecurrenceEndDate.Value > now)))
             .ToListAsync(cancellationToken);
 
-        // Get existing calendar reminder notifications to avoid re-notifying
-        var existingNotifications = await _db.Notifications
-            .Where(n => n.TenantId == tenantId && n.Type == MessageType.CalendarReminder)
-            .Where(n => n.CreatedAt >= now.AddDays(-1)) // Only check recent ones
-            .Select(n => new { n.UserId, n.DeepLinkUrl })
-            .ToListAsync(cancellationToken);
-
-        var existingDeepLinks = existingNotifications
-            .Where(n => n.DeepLinkUrl != null)
-            .Select(n => $"{n.UserId}:{n.DeepLinkUrl}")
-            .ToHashSet();
-
         foreach (var evt in events)
         {
             var reminderMinutes = evt.ReminderMinutesBefore!.Value;
@@ -84,14 +76,12 @@ public class CalendarEventEvaluator : INotificationEvaluator
                 if (now >= reminderTime && now < evt.StartTimeUtc)
                 {
                     var deepLink = $"/calendar/events/{evt.Id}";
+                    var dedupeKey = $"cal:{evt.Id}:{evt.StartTimeUtc:o}";
 
                     foreach (var member in involvedMembers)
                     {
-                        var dedupeKey = $"{member.UserId}:{deepLink}";
-                        if (existingDeepLinks.Contains(dedupeKey)) continue;
-
                         notifications.Add(BuildReminderNotification(
-                            member.UserId, evt.Title, evt.StartTimeUtc, deepLink, timeZone));
+                            member.UserId, evt.Title, evt.StartTimeUtc, deepLink, dedupeKey, timeZone));
                     }
                 }
             }
@@ -117,28 +107,26 @@ public class CalendarEventEvaluator : INotificationEvaluator
                     {
                         var title = exception?.OverrideTitle ?? evt.Title;
                         var deepLink = $"/calendar/events/{evt.Id}?date={occStart:yyyy-MM-ddTHH:mm:ssZ}";
+                        var dedupeKey = $"cal:{evt.Id}:{occStart:o}";
 
                         foreach (var member in involvedMembers)
                         {
-                            var dedupeKey = $"{member.UserId}:{deepLink}";
-                            if (existingDeepLinks.Contains(dedupeKey)) continue;
-
                             notifications.Add(BuildReminderNotification(
-                                member.UserId, title, actualStart, deepLink, timeZone));
+                                member.UserId, title, actualStart, deepLink, dedupeKey, timeZone));
                         }
                     }
                 }
             }
         }
 
-        _logger.LogInformation("Calendar reminder evaluator produced {Count} notification(s) for tenant {TenantId}",
+        _logger.LogDebug("Calendar reminder evaluator produced {Count} notification(s) for tenant {TenantId}",
             notifications.Count, tenantId);
 
         return notifications;
     }
 
     private static NotificationItem BuildReminderNotification(
-        Guid userId, string title, DateTime startTimeUtc, string deepLink, TimeZoneInfo timeZone)
+        Guid userId, string title, DateTime startTimeUtc, string deepLink, string dedupeKey, TimeZoneInfo timeZone)
     {
         var localStart = TimeZoneInfo.ConvertTimeFromUtc(startTimeUtc, timeZone);
         var timeStr = localStart.ToString("h:mm tt", System.Globalization.CultureInfo.InvariantCulture);
@@ -158,7 +146,8 @@ public class CalendarEventEvaluator : INotificationEvaluator
                 StartDate = dateStr,
                 TimeZoneLabel = zoneStr,
                 DeepLinkUrl = deepLink
-            }
+            },
+            dedupeKey
         );
     }
 

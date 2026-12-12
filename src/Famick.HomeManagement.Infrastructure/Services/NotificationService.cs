@@ -169,31 +169,6 @@ public class NotificationService : INotificationService
         return notification.Id;
     }
 
-    public async Task<string?> GetLastContentHashAsync(
-        Guid userId,
-        MessageType type,
-        CancellationToken cancellationToken = default)
-    {
-        return await _db.Notifications
-            .Where(n => n.UserId == userId && n.Type == type && n.ContentHash != null)
-            .OrderByDescending(n => n.CreatedAt)
-            .Select(n => n.ContentHash)
-            .FirstOrDefaultAsync(cancellationToken);
-    }
-
-    public async Task<bool> WasNotifiedTodayAsync(
-        Guid userId,
-        MessageType type,
-        CancellationToken cancellationToken = default)
-    {
-        var todayUtc = DateTime.UtcNow.Date;
-        return await _db.Notifications
-            .AnyAsync(n => n.UserId == userId
-                && n.Type == type
-                && n.CreatedAt >= todayUtc,
-                cancellationToken);
-    }
-
     public async Task CleanupOldNotificationsAsync(
         int retentionDays,
         CancellationToken cancellationToken = default)

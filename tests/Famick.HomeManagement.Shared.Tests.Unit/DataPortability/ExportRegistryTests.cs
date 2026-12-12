@@ -47,6 +47,7 @@ public class ExportRegistryTests
         ["RecipeImportJob"] = ExportDisposition.ExcludeSystem,
         ["Notification"] = ExportDisposition.ExcludeSystem,
         ["NotificationPreference"] = ExportDisposition.ExcludeSystem,
+        ["NotificationDispatch"] = ExportDisposition.ExcludeSystem,
         ["UserCloudLoginOptIn"] = ExportDisposition.ExcludeSystem,
         ["UserMealPlannerPreference"] = ExportDisposition.ExcludeSystem,
         ["UserMealPlannerTip"] = ExportDisposition.ExcludeSystem,

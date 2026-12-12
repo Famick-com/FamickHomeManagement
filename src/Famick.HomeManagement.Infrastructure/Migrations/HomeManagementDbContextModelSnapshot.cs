@@ -17,7 +17,7 @@ namespace Famick.HomeManagement.Infrastructure.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.13")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -3602,6 +3602,57 @@ namespace Famick.HomeManagement.Infrastructure.Migrations
                         .HasDatabaseName("ix_notifications_tenant_user_type");
 
                     b.ToTable("notifications", (string)null);
+                });
+
+            modelBuilder.Entity("Famick.HomeManagement.Domain.Entities.NotificationDispatch", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ContentHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<string>("DedupeKey")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<DateTime>("SentAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SentAtUtc")
+                        .HasDatabaseName("ix_notification_dispatches_sent_at");
+
+                    b.HasIndex("TenantId");
+
+                    b.HasIndex("UserId", "Type", "DedupeKey")
+                        .IsUnique()
+                        .HasDatabaseName("ux_notification_dispatches_user_type_key");
+
+                    b.ToTable("notification_dispatches", (string)null);
                 });
 
             modelBuilder.Entity("Famick.HomeManagement.Domain.Entities.NotificationPreference", b =>
@@ -7314,6 +7365,15 @@ namespace Famick.HomeManagement.Infrastructure.Migrations
                         .IsRequired();
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Famick.HomeManagement.Domain.Entities.NotificationDispatch", b =>
+                {
+                    b.HasOne("Famick.HomeManagement.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Famick.HomeManagement.Domain.Entities.NotificationPreference", b =>
