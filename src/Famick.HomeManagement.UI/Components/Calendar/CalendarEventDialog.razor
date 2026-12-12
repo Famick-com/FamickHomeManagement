@@ -51,7 +51,7 @@
                                              Dense="true" />
                             </MudItem>
                             <MudItem xs="6" sm="8">
-                                <MudSelect T="int?" @bind-Value="_model.ReminderMinutesBefore"
+                                <MudSelect T="int?" Value="_model.ReminderMinutesBefore" ValueChanged="OnReminderChanged"
                                            Label="@L["calendar.event.reminder"]"
                                            Variant="Variant.Outlined"
                                            Dense="true">
@@ -220,6 +220,7 @@
 
     private void InitializeModel()
     {
+        _reminderChosen = false;
         if (Event != null)
         {
             _model = new CreateCalendarEventRequest
@@ -267,18 +268,23 @@
     /// </summary>
     private const int DefaultReminderMinutes = 15;
 
+    private bool _reminderChosen;
+
+    private void OnReminderChanged(int? minutes)
+    {
+        _model.ReminderMinutesBefore = minutes;
+        _reminderChosen = true;
+    }
+
     private void OnAllDayChanged(bool isAllDay)
     {
         _model.IsAllDay = isAllDay;
 
         // Only a new event's untouched default follows the all-day switch; a reminder someone chose
         // is left alone.
-        if (IsEdit)
+        if (IsEdit || _reminderChosen)
             return;
-        if (isAllDay && _model.ReminderMinutesBefore == DefaultReminderMinutes)
-            _model.ReminderMinutesBefore = null;
-        else if (!isAllDay && _model.ReminderMinutesBefore is null)
-            _model.ReminderMinutesBefore = DefaultReminderMinutes;
+        _model.ReminderMinutesBefore = isAllDay ? null : DefaultReminderMinutes;
     }
 
     private async Task Save()
