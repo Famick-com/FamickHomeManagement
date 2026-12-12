@@ -10,4 +10,10 @@ public class NotificationPreferenceDto
     public bool PushEnabled { get; set; }
     public bool InAppEnabled { get; set; }
     public bool SmsEnabled { get; set; }
+
+    // Which channels the type can be delivered on. Push is always offered. A client hides the
+    // switches for the others when these are false; older servers don't send them.
+    public bool SupportsEmail { get; set; } = true;
+    public bool SupportsInApp { get; set; } = true;
+    public bool SupportsSms { get; set; } = true;
 }

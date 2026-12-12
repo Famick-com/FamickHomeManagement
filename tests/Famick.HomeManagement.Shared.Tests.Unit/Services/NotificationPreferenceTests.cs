@@ -1,4 +1,5 @@
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Configuration;
 using Famick.HomeManagement.Infrastructure.Data;
@@ -34,6 +35,63 @@ public class NotificationPreferenceTests : IDisposable
 
         preferences.Select(p => p.MessageType).Should().NotContain(HouseholdLinkTypes);
         preferences.Select(p => p.MessageType).Should().Contain(MessageType.Expiry);
+    }
+
+    [Fact]
+    public async Task CalendarRemindersAreNotEmailedUntilSomeoneTurnsThatOn()
+    {
+        var service = new NotificationService(_context, NullLogger<NotificationService>.Instance);
+        var userId = Guid.NewGuid();
+
+        var preferences = await service.GetPreferencesAsync(userId);
+
+        var calendar = preferences.Single(p => p.MessageType == MessageType.CalendarReminder);
+        calendar.EmailEnabled.Should().BeFalse();
+        calendar.PushEnabled.Should().BeTrue();
+        calendar.SupportsEmail.Should().BeTrue();
+        preferences.Single(p => p.MessageType == MessageType.Expiry).EmailEnabled.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task ASavedCalendarReminderEmailPreferenceIsKept()
+    {
+        var userId = Guid.NewGuid();
+        _context.NotificationPreferences.Add(new NotificationPreference
+        {
+            UserId = userId,
+            MessageType = MessageType.CalendarReminder,
+            EmailEnabled = true,
+            PushEnabled = true,
+            InAppEnabled = true
+        });
+        await _context.SaveChangesAsync();
+        var service = new NotificationService(_context, NullLogger<NotificationService>.Instance);
+
+        var preferences = await service.GetPreferencesAsync(userId);
+
+        preferences.Single(p => p.MessageType == MessageType.CalendarReminder).EmailEnabled.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task ChoreDueOffersOnlyThePhoneAlert()
+    {
+        var service = new NotificationService(_context, NullLogger<NotificationService>.Instance);
+
+        var preferences = await service.GetPreferencesAsync(Guid.NewGuid());
+
+        var chores = preferences.Single(p => p.MessageType == MessageType.ChoreDue);
+        chores.DisplayName.Should().Be("Chores Due");
+        chores.PushEnabled.Should().BeTrue();
+        chores.SupportsEmail.Should().BeFalse();
+        chores.SupportsInApp.Should().BeFalse();
+        chores.SupportsSms.Should().BeFalse();
+        chores.EmailEnabled.Should().BeFalse();
+        chores.InAppEnabled.Should().BeFalse();
+
+        var expiry = preferences.Single(p => p.MessageType == MessageType.Expiry);
+        expiry.SupportsEmail.Should().BeTrue();
+        expiry.SupportsInApp.Should().BeTrue();
+        expiry.SupportsSms.Should().BeTrue();
     }
 
     [Fact]

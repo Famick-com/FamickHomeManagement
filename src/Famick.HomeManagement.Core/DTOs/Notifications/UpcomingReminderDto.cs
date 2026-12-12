@@ -23,4 +23,15 @@ public record UpcomingReminderDto(
     string Title,
     string Body,
     string? DeepLinkUrl,
-    string ContentHash);
+    string ContentHash)
+{
+    /// <summary>
+    /// The reminder is for something happening at a specific time, so the phone may break through
+    /// Focus or Do Not Disturb to deliver it. Morning digests and all-day items are not.
+    /// </summary>
+    /// <remarks>
+    /// Part of <see cref="ContentHash"/>, so a change to it makes the phone reschedule the reminder.
+    /// Older apps ignore it.
+    /// </remarks>
+    public bool TimeSensitive { get; init; }
+}

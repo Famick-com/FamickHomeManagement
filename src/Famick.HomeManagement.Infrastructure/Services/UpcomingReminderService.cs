@@ -78,8 +78,18 @@ public class UpcomingReminderService : IUpcomingReminderService
         if (!disabled.Contains(MessageType.LowStock))
             reminders.AddRange(BuildLowStockDigest(await CountLowStockAsync(tenantId, cancellationToken), now, timeZone));
 
-        if (!disabled.Contains(MessageType.TaskSummary))
-            reminders.AddRange(await BuildTaskRemindersAsync(tenantId, now, windowEnd, timeZone, cancellationToken));
+        // Chore due dates feed both the task digest (its overdue count) and the chore reminders.
+        var wantsTasks = !disabled.Contains(MessageType.TaskSummary);
+        var wantsChores = !disabled.Contains(MessageType.ChoreDue);
+        var choreDues = wantsTasks || wantsChores
+            ? await LoadChoreDuesAsync(tenantId, now, timeZone, cancellationToken)
+            : [];
+
+        if (wantsTasks)
+            reminders.AddRange(await BuildTaskRemindersAsync(tenantId, choreDues, now, windowEnd, timeZone, cancellationToken));
+
+        if (wantsChores)
+            reminders.AddRange(BuildChoreReminders(choreDues, userId, now, windowEnd, timeZone));
 
         // Only future reminders, ordered by fire time. (Individual builders already window-filter,
         // but this is the single authoritative guard.)
@@ -127,7 +137,7 @@ public class UpcomingReminderService : IUpcomingReminderService
                 {
                     var deepLink = $"/calendar/events/{evt.Id}";
                     var key = $"cal:{evt.Id}:{evt.StartTimeUtc:o}";
-                    result.Add(BuildCalendarReminder(key, evt.Title, evt.StartTimeUtc, fireAt, deepLink, timeZone));
+                    result.Add(BuildCalendarReminder(key, evt.Title, evt.StartTimeUtc, fireAt, deepLink, evt.IsAllDay, timeZone));
                 }
                 continue;
             }
@@ -151,7 +161,7 @@ public class UpcomingReminderService : IUpcomingReminderService
                 var title = exception?.OverrideTitle ?? evt.Title;
                 var deepLink = $"/calendar/events/{evt.Id}?date={occStart:yyyy-MM-ddTHH:mm:ssZ}";
                 var key = $"cal:{evt.Id}:{occStart:o}";
-                result.Add(BuildCalendarReminder(key, title, actualStart, fireAt, deepLink, timeZone));
+                result.Add(BuildCalendarReminder(key, title, actualStart, fireAt, deepLink, evt.IsAllDay, timeZone));
             }
         }
 
@@ -159,14 +169,20 @@ public class UpcomingReminderService : IUpcomingReminderService
     }
 
     private UpcomingReminderDto BuildCalendarReminder(
-        string key, string title, DateTime startTimeUtc, DateTime fireAtUtc, string deepLink, TimeZoneInfo tz)
+        string key, string title, DateTime startTimeUtc, DateTime fireAtUtc, string deepLink, bool isAllDay,
+        TimeZoneInfo tz)
     {
         var localStart = TimeZoneInfo.ConvertTimeFromUtc(startTimeUtc, tz);
         var body = $"Starts at {localStart:h:mm tt} on {localStart:yyyy-MM-dd}";
         var displayTitle = $"Upcoming: {title}";
+        // An all-day event has no start time to be late for.
+        var timeSensitive = !isAllDay;
         return new UpcomingReminderDto(
             key, MessageType.CalendarReminder, fireAtUtc, displayTitle, body, deepLink,
-            ComputeHash(MessageType.CalendarReminder, fireAtUtc, displayTitle, body, deepLink));
+            ComputeHash(MessageType.CalendarReminder, fireAtUtc, displayTitle, body, deepLink, timeSensitive))
+        {
+            TimeSensitive = timeSensitive
+        };
     }
 
     // ---- Expiry (single daily digest) -------------------------------------------------------
@@ -259,23 +275,15 @@ public class UpcomingReminderService : IUpcomingReminderService
 
     // ---- Tasks & maintenance (digest + date-anchored due items) -----------------------------
 
-    private async Task<List<UpcomingReminderDto>> BuildTaskRemindersAsync(
-        Guid tenantId, DateTime now, DateTime windowEnd, TimeZoneInfo timeZone, CancellationToken ct)
+    private async Task<List<(Chore Chore, ChoreDue Due)>> LoadChoreDuesAsync(
+        Guid tenantId, DateTime now, TimeZoneInfo timeZone, CancellationToken ct)
     {
-        var result = new List<UpcomingReminderDto>();
-        var today = now.Date;
-
-        // --- Current-state digest (mirrors TaskSummaryEvaluator counts) ---
-        var incompleteTodos = await _db.TodoItems
-            .Where(t => t.TenantId == tenantId && !t.IsCompleted)
-            .CountAsync(ct);
-
         var chores = await _db.Chores
             .Include(c => c.LogEntries)
             .Where(c => c.TenantId == tenantId && c.PeriodType != "manually")
             .ToListAsync(ct);
 
-        var choreDues = chores
+        return chores
             .Select(c => (Chore: c, Due: ChoreSchedule.Next(
                 ChoreScheduleInput.From(c),
                 ChoreSchedule.LastCompletionUtc(c.LogEntries),
@@ -284,6 +292,19 @@ public class UpcomingReminderService : IUpcomingReminderService
             .Where(x => x.Due is not null)
             .Select(x => (x.Chore, Due: x.Due!))
             .ToList();
+    }
+
+    private async Task<List<UpcomingReminderDto>> BuildTaskRemindersAsync(
+        Guid tenantId, List<(Chore Chore, ChoreDue Due)> choreDues, DateTime now, DateTime windowEnd,
+        TimeZoneInfo timeZone, CancellationToken ct)
+    {
+        var result = new List<UpcomingReminderDto>();
+        var today = now.Date;
+
+        // --- Current-state digest (mirrors TaskSummaryEvaluator counts) ---
+        var incompleteTodos = await _db.TodoItems
+            .Where(t => t.TenantId == tenantId && !t.IsCompleted)
+            .CountAsync(ct);
 
         var overdueChoreCount = choreDues.Count(x => x.Due.IsOverdue(now));
 
@@ -304,23 +325,6 @@ public class UpcomingReminderService : IUpcomingReminderService
             var body = string.Join(", ", parts);
             var deepLink = "/todos";
             var key = $"task:{TimeZoneInfo.ConvertTimeFromUtc(fireAt, timeZone):yyyy-MM-dd}";
-            result.Add(new UpcomingReminderDto(
-                key, MessageType.TaskSummary, fireAt, title, body, deepLink,
-                ComputeHash(MessageType.TaskSummary, fireAt, title, body, deepLink)));
-        }
-
-        // --- Date-anchored future chore due dates ---
-        foreach (var (c, due) in choreDues)
-        {
-            if (due.IsOverdue(now)) continue; // counted in the digest above
-            var dueDate = due.DueDate;
-            var fireAt = LocalDateAtHourUtc(dueDate.ToDateTime(TimeOnly.MinValue), timeZone);
-            if (fireAt <= now || fireAt > windowEnd) continue;
-
-            var title = $"Chore due: {c.Name}";
-            var body = $"Due {dueDate:yyyy-MM-dd}";
-            var deepLink = "/chores";
-            var key = $"chore:{c.Id}:{dueDate:yyyy-MM-dd}";
             result.Add(new UpcomingReminderDto(
                 key, MessageType.TaskSummary, fireAt, title, body, deepLink,
                 ComputeHash(MessageType.TaskSummary, fireAt, title, body, deepLink)));
@@ -395,6 +399,49 @@ public class UpcomingReminderService : IUpcomingReminderService
         return result;
     }
 
+    // ---- Chores due (one reminder per chore and due date) -----------------------------------
+
+    /// <summary>
+    /// A reminder for each chore coming due, for the member it is assigned to, or for everyone when
+    /// it is unassigned. One with a due time fires then and is time-sensitive; one without fires
+    /// in the morning of its due date.
+    /// </summary>
+    private static List<UpcomingReminderDto> BuildChoreReminders(
+        List<(Chore Chore, ChoreDue Due)> choreDues, Guid userId, DateTime now, DateTime windowEnd,
+        TimeZoneInfo timeZone)
+    {
+        var result = new List<UpcomingReminderDto>();
+
+        foreach (var (c, due) in choreDues)
+        {
+            if (c.NextExecutionAssignedToUserId is { } assignee && assignee != userId) continue;
+            if (due.IsOverdue(now)) continue; // counted in the task digest
+
+            var dueDate = due.DueDate;
+            var fireAt = due.DueTime.HasValue
+                ? due.DueAtUtc
+                : LocalDateAtHourUtc(dueDate.ToDateTime(TimeOnly.MinValue), timeZone);
+            if (fireAt <= now || fireAt > windowEnd) continue;
+
+            var title = $"Chore due: {c.Name}";
+            var body = due.DueTime is { } time
+                ? $"Due at {time:h:mm tt} on {dueDate:yyyy-MM-dd}"
+                : $"Due {dueDate:yyyy-MM-dd}";
+            var deepLink = "/chores";
+            // Same key as when these were task reminders, so phones replace what they have.
+            var key = $"chore:{c.Id}:{dueDate:yyyy-MM-dd}";
+            var timeSensitive = due.DueTime.HasValue;
+            result.Add(new UpcomingReminderDto(
+                key, MessageType.ChoreDue, fireAt, title, body, deepLink,
+                ComputeHash(MessageType.ChoreDue, fireAt, title, body, deepLink, timeSensitive))
+            {
+                TimeSensitive = timeSensitive
+            });
+        }
+
+        return result;
+    }
+
     // ---- Helpers ----------------------------------------------------------------------------
 
     /// <summary>UTC instant for <paramref name="localDate"/> at <see cref="DigestLocalHour"/> in <paramref name="tz"/>.</summary>
@@ -414,9 +461,14 @@ public class UpcomingReminderService : IUpcomingReminderService
         return candidate;
     }
 
-    private static string ComputeHash(MessageType type, DateTime fireAtUtc, string title, string body, string? deepLink)
+    private static string ComputeHash(
+        MessageType type, DateTime fireAtUtc, string title, string body, string? deepLink, bool timeSensitive = false)
     {
+        // The flag is appended only when set, so reminders that aren't time-sensitive keep the hash
+        // they had before it existed and phones don't reschedule them for nothing.
         var canonical = $"{(int)type}|{fireAtUtc:o}|{title}|{body}|{deepLink}";
+        if (timeSensitive)
+            canonical += "|time-sensitive";
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
         return Convert.ToHexStringLower(hash);
     }

@@ -124,6 +124,10 @@ public class StubbleTemplateRenderer : ITemplateRenderer
 
         foreach (var type in Enum.GetValues<MessageType>())
         {
+            // Built by the upcoming-reminders feed, never rendered from templates
+            if (type.IsFeedOnly())
+                continue;
+
             var isTransactional = type.IsTransactional();
 
             // All types need email-html, email-text, and subject

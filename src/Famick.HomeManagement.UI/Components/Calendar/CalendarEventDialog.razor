@@ -46,12 +46,13 @@
 
                         <MudGrid Spacing="2">
                             <MudItem xs="6" sm="4">
-                                <MudCheckBox T="bool" @bind-Value="_model.IsAllDay"
+                                <MudCheckBox T="bool" Value="_model.IsAllDay" ValueChanged="OnAllDayChanged"
                                              Label="@L["calendar.event.allDay"]"
                                              Dense="true" />
                             </MudItem>
                             <MudItem xs="6" sm="8">
-                                <MudSelect T="int?" @bind-Value="_model.ReminderMinutesBefore"
+                                <MudSelect T="int?" Value="_model.ReminderMinutesBefore" ValueChanged="OnReminderChanged"
+                                           Open="_reminderListOpen" OpenChanged="OnReminderListOpenChanged"
                                            Label="@L["calendar.event.reminder"]"
                                            Variant="Variant.Outlined"
                                            Dense="true">
@@ -220,6 +221,7 @@
 
     private void InitializeModel()
     {
+        _reminderChosen = false;
         if (Event != null)
         {
             _model = new CreateCalendarEventRequest
@@ -250,7 +252,8 @@
             var nextHour = now.AddHours(1).Date.AddHours(now.Hour + 1);
             _model = new CreateCalendarEventRequest
             {
-                Color = _defaultEventColor
+                Color = _defaultEventColor,
+                ReminderMinutesBefore = DefaultReminderMinutes
             };
             _startDate = nextHour.Date;
             _startTime = nextHour.TimeOfDay;
@@ -258,6 +261,41 @@
             _endTime = nextHour.AddHours(1).TimeOfDay;
             _recurrenceEndDate = null;
         }
+    }
+
+    /// <summary>
+    /// A new timed event reminds this many minutes before it starts. An all-day event has no start
+    /// time, so it starts with no reminder.
+    /// </summary>
+    private const int DefaultReminderMinutes = 15;
+
+    private bool _reminderChosen;
+    private bool _reminderListOpen;
+
+    private void OnReminderChanged(int? minutes)
+    {
+        _model.ReminderMinutesBefore = minutes;
+        _reminderChosen = true;
+    }
+
+    // Picking the value already shown raises no ValueChanged, so opening the list is what marks the
+    // reminder as chosen.
+    private void OnReminderListOpenChanged(bool open)
+    {
+        _reminderListOpen = open;
+        if (open)
+            _reminderChosen = true;
+    }
+
+    private void OnAllDayChanged(bool isAllDay)
+    {
+        _model.IsAllDay = isAllDay;
+
+        // Only a new event's untouched default follows the all-day switch; a reminder someone chose
+        // is left alone.
+        if (IsEdit || _reminderChosen)
+            return;
+        _model.ReminderMinutesBefore = isAllDay ? null : DefaultReminderMinutes;
     }
 
     private async Task Save()

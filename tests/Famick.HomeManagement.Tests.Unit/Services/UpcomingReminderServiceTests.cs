@@ -256,7 +256,90 @@ public class UpcomingReminderServiceTests : IDisposable
         reminder.FireAtUtc.Should().Be(startUtc.AddMinutes(-60));
         reminder.DeepLinkUrl.Should().Be($"/calendar/events/{eventId}");
         reminder.Key.Should().StartWith($"cal:{eventId}:");
+        reminder.TimeSensitive.Should().BeTrue();
     }
+
+    [Fact]
+    public async Task GetUpcoming_AllDayEventReminder_IsNotTimeSensitive()
+    {
+        // It has no start time to be late for, so it shouldn't break through Focus.
+        var eventId = Guid.NewGuid();
+        var startUtc = DateTime.UtcNow.AddDays(3).Date;
+        using (var scope = _serviceProvider.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<HomeManagementDbContext>();
+            db.CalendarEvents.Add(new CalendarEvent
+            {
+                Id = eventId,
+                TenantId = TenantId,
+                Title = "Birthday",
+                IsAllDay = true,
+                StartTimeUtc = startUtc,
+                EndTimeUtc = startUtc.AddDays(1),
+                ReminderMinutesBefore = 1440,
+                CreatedByUserId = UserId,
+                Members = new List<CalendarEventMember>
+                {
+                    new() { Id = Guid.NewGuid(), CalendarEventId = eventId, UserId = UserId, ParticipationType = ParticipationType.Involved }
+                }
+            });
+            db.SaveChanges();
+        }
+
+        using var scope2 = _serviceProvider.CreateScope();
+        var result = await CreateService(scope2).GetUpcomingAsync(TenantId, UserId, days: 14);
+
+        result.Should().ContainSingle(r => r.Type == MessageType.CalendarReminder)
+            .Which.TimeSensitive.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task GetUpcoming_TheTimeSensitiveFlagChangesTheHash_AndOnlyWhereItIsSet()
+    {
+        // Phones reschedule a reminder when its hash changes, which is how ones scheduled before
+        // the flag existed pick it up. Reminders without it keep their old hash and stay put.
+        var eventId = Guid.NewGuid();
+        var startUtc = DateTime.UtcNow.AddDays(2).Date.AddHours(15);
+        using (var scope = _serviceProvider.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<HomeManagementDbContext>();
+            db.CalendarEvents.Add(new CalendarEvent
+            {
+                Id = eventId,
+                TenantId = TenantId,
+                Title = "Dentist",
+                StartTimeUtc = startUtc,
+                EndTimeUtc = startUtc.AddHours(1),
+                ReminderMinutesBefore = 60,
+                CreatedByUserId = UserId,
+                Members = new List<CalendarEventMember>
+                {
+                    new() { Id = Guid.NewGuid(), CalendarEventId = eventId, UserId = UserId, ParticipationType = ParticipationType.Involved }
+                }
+            });
+            db.TodoItems.Add(new TodoItem
+            {
+                Id = Guid.NewGuid(),
+                TenantId = TenantId,
+                Reason = "Take out trash",
+                DateEntered = DateTime.UtcNow
+            });
+            db.SaveChanges();
+        }
+
+        using var scope2 = _serviceProvider.CreateScope();
+        var result = await CreateService(scope2).GetUpcomingAsync(TenantId, UserId, days: 14);
+
+        var calendar = result.Single(r => r.Type == MessageType.CalendarReminder);
+        calendar.ContentHash.Should().NotBe(HashWithoutTheFlag(calendar));
+        var digest = result.Single(r => r.Type == MessageType.TaskSummary);
+        digest.ContentHash.Should().Be(HashWithoutTheFlag(digest));
+    }
+
+    /// <summary>The content hash as it was computed before reminders had a time-sensitive flag.</summary>
+    private static string HashWithoutTheFlag(Core.DTOs.Notifications.UpcomingReminderDto r) =>
+        Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            $"{(int)r.Type}|{r.FireAtUtc:o}|{r.Title}|{r.Body}|{r.DeepLinkUrl}")));
 
     [Fact]
     public async Task GetUpcoming_CalendarEvent_SkippedWhenUserNotInvolved()
@@ -385,7 +468,11 @@ public class UpcomingReminderServiceTests : IDisposable
         result.Should().Contain(r => r.Type == MessageType.TaskSummary && r.Key.StartsWith("task:"));
     }
 
-    private Guid SeedChore(string periodType, int? periodDays = null, params DateTime[] completions)
+    private Guid SeedChore(string periodType, int? periodDays = null, params DateTime[] completions) =>
+        SeedChore(periodType, periodDays, dueTime: null, assignedTo: null, completions);
+
+    private Guid SeedChore(
+        string periodType, int? periodDays, TimeOnly? dueTime, Guid? assignedTo, params DateTime[] completions)
     {
         using var scope = _serviceProvider.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<HomeManagementDbContext>();
@@ -395,7 +482,9 @@ public class UpcomingReminderServiceTests : IDisposable
             TenantId = TenantId,
             Name = "Water plants",
             PeriodType = periodType,
-            PeriodDays = periodDays
+            PeriodDays = periodDays,
+            DueTime = dueTime,
+            NextExecutionAssignedToUserId = assignedTo
         };
         db.Chores.Add(chore);
         foreach (var done in completions)
@@ -426,6 +515,96 @@ public class UpcomingReminderServiceTests : IDisposable
         var reminder = result.Should().ContainSingle(r => r.Key.StartsWith("chore:")).Subject;
         reminder.Key.Should().Be($"chore:{choreId}:{dueDate:yyyy-MM-dd}");
         reminder.FireAtUtc.Should().Be(dueDate.AddHours(8));
+        reminder.Type.Should().Be(MessageType.ChoreDue);
+        reminder.TimeSensitive.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task GetUpcoming_ChoreWithADueTime_FiresThenAndIsTimeSensitive()
+    {
+        var dueDate = DateTime.UtcNow.Date.AddDays(2);
+        var choreId = SeedChore("weekly", (int)dueDate.DayOfWeek, new TimeOnly(18, 30), assignedTo: null);
+
+        using var scope = _serviceProvider.CreateScope();
+        var result = await CreateService(scope).GetUpcomingAsync(TenantId, UserId, days: 14);
+
+        var reminder = result.Should().ContainSingle(r => r.Key.StartsWith("chore:")).Subject;
+        reminder.Key.Should().Be($"chore:{choreId}:{dueDate:yyyy-MM-dd}");
+        reminder.Type.Should().Be(MessageType.ChoreDue);
+        reminder.FireAtUtc.Should().Be(dueDate.AddHours(18).AddMinutes(30));
+        reminder.TimeSensitive.Should().BeTrue();
+        reminder.Body.Should().StartWith("Due at ");
+    }
+
+    [Fact]
+    public async Task GetUpcoming_ChoreAssignedToSomeoneElse_IsNotRemindedToThisMember()
+    {
+        var dueDate = DateTime.UtcNow.Date.AddDays(2);
+        SeedChore("weekly", (int)dueDate.DayOfWeek, dueTime: null, assignedTo: Guid.NewGuid());
+
+        using var scope = _serviceProvider.CreateScope();
+        var result = await CreateService(scope).GetUpcomingAsync(TenantId, UserId, days: 14);
+
+        result.Should().NotContain(r => r.Key.StartsWith("chore:"));
+    }
+
+    [Fact]
+    public async Task GetUpcoming_ChoreAssignedToThisMember_IsReminded()
+    {
+        var dueDate = DateTime.UtcNow.Date.AddDays(2);
+        SeedChore("weekly", (int)dueDate.DayOfWeek, dueTime: null, assignedTo: UserId);
+
+        using var scope = _serviceProvider.CreateScope();
+        var result = await CreateService(scope).GetUpcomingAsync(TenantId, UserId, days: 14);
+
+        result.Should().ContainSingle(r => r.Key.StartsWith("chore:"));
+    }
+
+    [Fact]
+    public async Task GetUpcoming_ChoreRemindersFollowTheChoreDuePreference_NotTheTaskOne()
+    {
+        var dueDate = DateTime.UtcNow.Date.AddDays(2);
+        SeedChore("weekly", (int)dueDate.DayOfWeek);
+        SeedChore("daily", null, DateTime.UtcNow.AddDays(-3)); // overdue, for the digest
+        SetPushDisabled(MessageType.ChoreDue);
+
+        using (var scope = _serviceProvider.CreateScope())
+        {
+            var result = await CreateService(scope).GetUpcomingAsync(TenantId, UserId, days: 14);
+
+            result.Should().NotContain(r => r.Type == MessageType.ChoreDue);
+            result.Should().ContainSingle(r => r.Key.StartsWith("task:"))
+                .Which.Body.Should().Contain("1 overdue chore(s)");
+        }
+
+        SetPushDisabled(MessageType.TaskSummary);
+        SetPushEnabled(MessageType.ChoreDue);
+
+        using (var scope = _serviceProvider.CreateScope())
+        {
+            var result = await CreateService(scope).GetUpcomingAsync(TenantId, UserId, days: 14);
+
+            result.Should().NotContain(r => r.Type == MessageType.TaskSummary);
+            result.Should().ContainSingle(r => r.Type == MessageType.ChoreDue);
+        }
+    }
+
+    private void SetPushDisabled(MessageType type) => SetPush(type, enabled: false);
+
+    private void SetPushEnabled(MessageType type) => SetPush(type, enabled: true);
+
+    private void SetPush(MessageType type, bool enabled)
+    {
+        using var scope = _serviceProvider.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<HomeManagementDbContext>();
+        var pref = db.NotificationPreferences.SingleOrDefault(p => p.UserId == UserId && p.MessageType == type);
+        if (pref is null)
+        {
+            pref = new NotificationPreference { Id = Guid.NewGuid(), TenantId = TenantId, UserId = UserId, MessageType = type };
+            db.NotificationPreferences.Add(pref);
+        }
+        pref.PushEnabled = enabled;
+        db.SaveChanges();
     }
 
     [Fact]

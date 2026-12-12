@@ -140,6 +140,54 @@ public class MessageServiceTests
     }
 
     [Fact]
+    public async Task SendAsync_CalendarReminderWithoutASavedPreference_IsNotEmailed()
+    {
+        // The phone's alert is the reminder; an email minutes before the event only repeats it.
+        SetupActiveRecipient();
+        _mockNotificationService
+            .Setup(s => s.GetPreferencesAsync(_userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<NotificationPreferenceDto>());
+
+        var data = new CalendarReminderData { EventTitle = "Dentist", StartTime = "3:00 PM", StartDate = "2026-12-12" };
+
+        await _service.SendAsync(_userId, MessageType.CalendarReminder, data);
+
+        _mockEmailTransport.Verify(t => t.SendAsync(It.IsAny<RenderedMessage>(), It.IsAny<CancellationToken>()), Times.Never);
+        _mockInAppTransport.Verify(t => t.SendAsync(It.IsAny<RenderedMessage>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task SendAsync_CalendarReminderWithEmailSavedOn_IsEmailed()
+    {
+        SetupActiveRecipient();
+        _mockNotificationService
+            .Setup(s => s.GetPreferencesAsync(_userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<NotificationPreferenceDto>
+            {
+                new() { MessageType = MessageType.CalendarReminder, EmailEnabled = true, InAppEnabled = true, PushEnabled = true }
+            });
+
+        var data = new CalendarReminderData { EventTitle = "Dentist", StartTime = "3:00 PM", StartDate = "2026-12-12" };
+
+        await _service.SendAsync(_userId, MessageType.CalendarReminder, data);
+
+        _mockEmailTransport.Verify(t => t.SendAsync(It.IsAny<RenderedMessage>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task SendAsync_FeedOnlyType_SendsNothing()
+    {
+        // Chore due reminders come only from the upcoming feed and have no templates to render.
+        SetupActiveRecipient();
+        SetupPreferences();
+
+        await _service.SendAsync(_userId, MessageType.ChoreDue, new ExpiryData { Title = "Test" });
+
+        _mockEmailTransport.Verify(t => t.SendAsync(It.IsAny<RenderedMessage>(), It.IsAny<CancellationToken>()), Times.Never);
+        _mockInAppTransport.Verify(t => t.SendAsync(It.IsAny<RenderedMessage>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
     public async Task SendAsync_SmsEnabledWithPhoneNumber_SendsSms()
     {
         SetupActiveRecipient();
