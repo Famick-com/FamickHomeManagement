@@ -23,6 +23,7 @@ public class NotificationService : INotificationService
         { MessageType.TaskSummary, "Pending Tasks" },
         { MessageType.NewFeatures, "New Features" },
         { MessageType.CalendarReminder, "Calendar Reminders" },
+        { MessageType.ChoreDue, "Chores Due" },
         { MessageType.HouseholdLinked, "Household Linked" },
         { MessageType.HouseholdLinkBroken, "Household Unlinked" },
         { MessageType.LinkedHouseholdJoined, "Invited Household Joined" }
@@ -227,14 +228,19 @@ public class NotificationService : INotificationService
                      .Where(t => t.IsNotification() && (_householdLinksEnabled || !HouseholdLinkTypes.Contains(t))))
         {
             var pref = existing.FirstOrDefault(p => p.MessageType == type);
+            var channels = type.SupportedChannels();
             result.Add(new NotificationPreferenceDto
             {
                 MessageType = type,
                 DisplayName = DisplayNames.GetValueOrDefault(type, type.ToString()),
-                EmailEnabled = pref?.EmailEnabled ?? true,
+                EmailEnabled = channels.HasFlag(NotificationChannels.Email)
+                    && (pref?.EmailEnabled ?? type.DefaultEmailEnabled()),
                 PushEnabled = pref?.PushEnabled ?? true,
-                InAppEnabled = pref?.InAppEnabled ?? true,
-                SmsEnabled = pref?.SmsEnabled ?? false
+                InAppEnabled = channels.HasFlag(NotificationChannels.InApp) && (pref?.InAppEnabled ?? true),
+                SmsEnabled = channels.HasFlag(NotificationChannels.Sms) && (pref?.SmsEnabled ?? false),
+                SupportsEmail = channels.HasFlag(NotificationChannels.Email),
+                SupportsInApp = channels.HasFlag(NotificationChannels.InApp),
+                SupportsSms = channels.HasFlag(NotificationChannels.Sms)
             });
         }
 

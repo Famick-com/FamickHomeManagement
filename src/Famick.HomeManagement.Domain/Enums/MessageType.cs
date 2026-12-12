@@ -51,6 +51,17 @@ public enum MessageType
     LinkedHouseholdJoined = 8,
 
     /// <summary>
+    /// A chore is due: at its due time, or in the morning of its due date when it has none. Goes to
+    /// the member it is assigned to, or to every member when it is unassigned.
+    /// </summary>
+    /// <remarks>
+    /// Delivered only by the upcoming-reminders feed, which the phone schedules as local
+    /// notifications. It is never sent through the message pipeline, so it has no templates and no
+    /// email.
+    /// </remarks>
+    ChoreDue = 9,
+
+    /// <summary>
     /// Email verification for new user registration
     /// </summary>
     EmailVerification = 100,
@@ -219,6 +230,46 @@ public static class MessageTypeExtensions
         MessageType.Expiry => true,
         MessageType.LowStock => true,
         MessageType.TaskSummary => true,
+        MessageType.ChoreDue => true,
         _ => false
     };
+
+    /// <summary>
+    /// Returns true for types delivered only by the upcoming-reminders feed, never through the
+    /// message pipeline. They have no templates.
+    /// </summary>
+    public static bool IsFeedOnly(this MessageType type) => type == MessageType.ChoreDue;
+
+    /// <summary>
+    /// The channels a type can be delivered on, which are the ones its preferences offer.
+    /// </summary>
+    public static NotificationChannels SupportedChannels(this MessageType type) => type switch
+    {
+        _ when type.IsTransactional() => NotificationChannels.Email,
+        _ when type.IsFeedOnly() => NotificationChannels.Push,
+        _ => NotificationChannels.Email | NotificationChannels.Push | NotificationChannels.InApp | NotificationChannels.Sms
+    };
+
+    /// <summary>
+    /// Whether <paramref name="type"/> is emailed to a user who has not saved a preference for it.
+    /// </summary>
+    /// <remarks>
+    /// Calendar reminders are off: the phone's alert is the reminder, and an email arriving minutes
+    /// before an event only repeats it.
+    /// </remarks>
+    public static bool DefaultEmailEnabled(this MessageType type) =>
+        type != MessageType.CalendarReminder && type.SupportedChannels().HasFlag(NotificationChannels.Email);
+}
+
+/// <summary>
+/// The channels a message can be delivered on.
+/// </summary>
+[Flags]
+public enum NotificationChannels
+{
+    None = 0,
+    Email = 1,
+    Push = 2,
+    InApp = 4,
+    Sms = 8
 }

@@ -46,7 +46,7 @@
 
                         <MudGrid Spacing="2">
                             <MudItem xs="6" sm="4">
-                                <MudCheckBox T="bool" @bind-Value="_model.IsAllDay"
+                                <MudCheckBox T="bool" Value="_model.IsAllDay" ValueChanged="OnAllDayChanged"
                                              Label="@L["calendar.event.allDay"]"
                                              Dense="true" />
                             </MudItem>
@@ -250,7 +250,8 @@
             var nextHour = now.AddHours(1).Date.AddHours(now.Hour + 1);
             _model = new CreateCalendarEventRequest
             {
-                Color = _defaultEventColor
+                Color = _defaultEventColor,
+                ReminderMinutesBefore = DefaultReminderMinutes
             };
             _startDate = nextHour.Date;
             _startTime = nextHour.TimeOfDay;
@@ -258,6 +259,26 @@
             _endTime = nextHour.AddHours(1).TimeOfDay;
             _recurrenceEndDate = null;
         }
+    }
+
+    /// <summary>
+    /// A new timed event reminds this many minutes before it starts. An all-day event has no start
+    /// time, so it starts with no reminder.
+    /// </summary>
+    private const int DefaultReminderMinutes = 15;
+
+    private void OnAllDayChanged(bool isAllDay)
+    {
+        _model.IsAllDay = isAllDay;
+
+        // Only a new event's untouched default follows the all-day switch; a reminder someone chose
+        // is left alone.
+        if (IsEdit)
+            return;
+        if (isAllDay && _model.ReminderMinutesBefore == DefaultReminderMinutes)
+            _model.ReminderMinutesBefore = null;
+        else if (!isAllDay && _model.ReminderMinutesBefore is null)
+            _model.ReminderMinutesBefore = DefaultReminderMinutes;
     }
 
     private async Task Save()

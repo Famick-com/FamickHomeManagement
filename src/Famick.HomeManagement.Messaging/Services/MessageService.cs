@@ -46,6 +46,12 @@ public class MessageService : IMessageService
         IMessageData data,
         CancellationToken cancellationToken = default)
     {
+        if (type.IsFeedOnly())
+        {
+            _logger.LogWarning("{Type} is delivered by the upcoming-reminders feed and has no templates; not sending", type);
+            return;
+        }
+
         var recipient = await _recipientResolver.ResolveAsync(userId, cancellationToken);
 
         if (recipient is null)
@@ -110,15 +116,17 @@ public class MessageService : IMessageService
             UnsubscribeToken: unsubscribeToken,
             ContentHash: contentHash);
 
-        // Dispatch through each enabled transport
+        // Dispatch through each enabled transport the type supports
+        var channels = type.SupportedChannels();
         foreach (var transport in _transports)
         {
             var isEnabled = transport.Channel switch
             {
-                TransportChannel.EmailHtml => pref?.EmailEnabled ?? true,
-                TransportChannel.Sms => pref?.SmsEnabled ?? false,
-                TransportChannel.Push => pref?.PushEnabled ?? true,
-                TransportChannel.InApp => pref?.InAppEnabled ?? true,
+                TransportChannel.EmailHtml => channels.HasFlag(NotificationChannels.Email)
+                    && (pref?.EmailEnabled ?? type.DefaultEmailEnabled()),
+                TransportChannel.Sms => channels.HasFlag(NotificationChannels.Sms) && (pref?.SmsEnabled ?? false),
+                TransportChannel.Push => channels.HasFlag(NotificationChannels.Push) && (pref?.PushEnabled ?? true),
+                TransportChannel.InApp => channels.HasFlag(NotificationChannels.InApp) && (pref?.InAppEnabled ?? true),
                 _ => false
             };
 
