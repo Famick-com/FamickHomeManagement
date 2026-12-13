@@ -30,15 +30,26 @@ public class UpcomingReminderService : IUpcomingReminderService
     private readonly HomeManagementDbContext _db;
     private readonly NotificationSettings _settings;
     private readonly ILogger<UpcomingReminderService> _logger;
+    private readonly TimeProvider _time;
 
     public UpcomingReminderService(
         HomeManagementDbContext db,
         IOptions<NotificationSettings> settings,
         ILogger<UpcomingReminderService> logger)
+        : this(db, settings, logger, TimeProvider.System)
+    {
+    }
+
+    public UpcomingReminderService(
+        HomeManagementDbContext db,
+        IOptions<NotificationSettings> settings,
+        ILogger<UpcomingReminderService> logger,
+        TimeProvider time)
     {
         _db = db;
         _settings = settings.Value;
         _logger = logger;
+        _time = time;
     }
 
     public async Task<IReadOnlyList<UpcomingReminderDto>> GetUpcomingAsync(
@@ -47,7 +58,7 @@ public class UpcomingReminderService : IUpcomingReminderService
         int days,
         CancellationToken cancellationToken = default)
     {
-        var now = DateTime.UtcNow;
+        var now = _time.GetUtcNow().UtcDateTime;
         var windowEnd = now.AddDays(days);
 
         var tenant = await _db.Tenants
@@ -186,7 +197,12 @@ public class UpcomingReminderService : IUpcomingReminderService
     private async Task<List<UpcomingReminderDto>> BuildExpiryRemindersAsync(
         Guid tenantId, DateTime now, DateTime windowEnd, TimeZoneInfo timeZone, CancellationToken ct)
     {
-        var today = now.Date;
+        // The digest fires at the next morning hour, so it describes the household's date then:
+        // the same date ExpiryEvaluator uses when the summary email goes out at that hour.
+        var fireAt = NextLocalHourUtc(now, _settings.DailyLocalHour, timeZone);
+        if (fireAt > windowEnd)
+            return new List<UpcomingReminderDto>();
+        var today = HouseholdTimeZone.LocalDate(fireAt, timeZone).ToDateTime(TimeOnly.MinValue);
         var defaultWarningDays = _settings.DefaultExpiryWarningDays;
 
         // Same base query as ExpiryEvaluator.
@@ -207,10 +223,6 @@ public class UpcomingReminderService : IUpcomingReminderService
         }).ToList();
 
         if (expiring.Count == 0)
-            return new List<UpcomingReminderDto>();
-
-        var fireAt = NextLocalHourUtc(now, _settings.DailyLocalHour, timeZone);
-        if (fireAt > windowEnd)
             return new List<UpcomingReminderDto>();
 
         var expiredCount = expiring.Count(s => s.BestBeforeDate!.Value.Date < today);

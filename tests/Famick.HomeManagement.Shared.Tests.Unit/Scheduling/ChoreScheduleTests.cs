@@ -244,6 +244,17 @@ public class ChoreScheduleTests
     }
 
     [Fact]
+    public void A_time_in_a_gap_that_ends_off_the_half_hour_moves_to_the_first_valid_minute()
+    {
+        // Chatham's clocks jump from 02:45 to 03:45 on 27 September 2026, so 03:00 becomes 03:45
+        // (UTC+13:45), not 04:00.
+        var chatham = TimeZoneInfo.FindSystemTimeZoneById("Pacific/Chatham");
+
+        HouseholdTimeZone.ToUtc(new DateOnly(2026, 9, 27), new TimeOnly(3, 0), chatham)
+            .Should().Be(new DateTime(2026, 9, 26, 14, 0, 0, DateTimeKind.Utc));
+    }
+
+    [Fact]
     public void A_start_date_on_the_last_representable_day_still_has_a_schedule()
     {
         var lastDay = new DateTime(9999, 12, 31, 0, 0, 0, DateTimeKind.Utc);
