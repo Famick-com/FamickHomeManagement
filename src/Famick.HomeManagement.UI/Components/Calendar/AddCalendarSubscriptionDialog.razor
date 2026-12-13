@@ -199,6 +199,7 @@
                                 }
                             </div>
                         </div>
+                        <SubscriptionReminderSelect @bind-Value="_reminderMinutes" />
                     }
                 </MudStack>
                 break;
@@ -275,6 +276,7 @@
     // The name the dialog filled in, so a later link's name can replace it but a typed one is kept.
     private string? _autoName;
     private string? _color = ExternalCalendarManager.SubscriptionColors[0].Hex;
+    private int? _reminderMinutes;
     // Bumped on every opening. A check or save that finishes after the dialog was closed or reopened
     // belongs to an earlier session and must not touch this one.
     private int _session;
@@ -305,6 +307,7 @@
         _name = string.Empty;
         _autoName = null;
         _color = ExternalCalendarManager.SubscriptionColors[0].Hex;
+        _reminderMinutes = null;
         _checking = false;
         _saving = false;
     }
@@ -399,7 +402,8 @@
                 {
                     Name = _name.Trim(),
                     IcsUrl = icsUrl,
-                    Color = _color
+                    Color = _color,
+                    ReminderMinutesBefore = _reminderMinutes
                 });
             if (!result.IsSuccess || result.Data == null)
             {

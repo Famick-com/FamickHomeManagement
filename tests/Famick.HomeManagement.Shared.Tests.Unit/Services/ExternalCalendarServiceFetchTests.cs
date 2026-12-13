@@ -86,7 +86,7 @@ public class ExternalCalendarServiceFetchTests
         var subscription = await SeedAsync();
         _fetcher.Respond = _ => throw new OutboundFetchException(OutboundFetchFailure.AddressNotAllowed);
 
-        await Service().SyncSubscriptionAsync(subscription.Id);
+        await Service().SyncSubscriptionAsync(subscription.Id, subscription.UserId);
 
         subscription.LastSyncStatus.Should().Be("Error: this address cannot be fetched");
         _fetcher.LastMaxBytes.Should().Be(new CalendarSettings().MaxIcsFeedBytes);
@@ -98,7 +98,7 @@ public class ExternalCalendarServiceFetchTests
         var subscription = await SeedAsync();
         _fetcher.Respond = _ => throw new InvalidOperationException("connect to 10.0.3.7:5432 failed");
 
-        await Service().SyncSubscriptionAsync(subscription.Id);
+        await Service().SyncSubscriptionAsync(subscription.Id, subscription.UserId);
 
         subscription.LastSyncStatus.Should().Be("Error: the calendar feed could not be read");
         subscription.LastSyncStatus.Should().NotContain("10.0.3.7");
@@ -113,7 +113,7 @@ public class ExternalCalendarServiceFetchTests
             "DTSTAMP:20261013T120000Z\r\nDTSTART:20261014T120000Z\r\nDTEND:20261014T130000Z\r\n" +
             "SUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"), "text/calendar", url);
 
-        await Service().SyncSubscriptionAsync(subscription.Id);
+        await Service().SyncSubscriptionAsync(subscription.Id, subscription.UserId);
 
         subscription.LastSyncStatus.Should().Be("Success (1 events)");
     }

@@ -63,6 +63,9 @@ public class ExternalCalendarSubscriptionConfiguration : IEntityTypeConfiguratio
             .IsRequired()
             .HasDefaultValue(true);
 
+        builder.Property(s => s.ReminderMinutesBefore)
+            .HasColumnName("reminder_minutes_before");
+
         builder.Property(s => s.CreatedAt)
             .HasColumnName("created_at")
             .HasColumnType("timestamp with time zone")

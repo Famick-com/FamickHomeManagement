@@ -346,7 +346,13 @@ public class CalendarController : ApiControllerBase
         Guid id,
         CancellationToken cancellationToken = default)
     {
-        var subscription = await _externalCalendarService.GetSubscriptionAsync(id, cancellationToken);
+        var userId = GetCurrentUserId();
+        if (!userId.HasValue)
+        {
+            return UnauthorizedResponse("User context not available");
+        }
+
+        var subscription = await _externalCalendarService.GetSubscriptionAsync(id, userId.Value, cancellationToken);
 
         if (subscription == null)
         {
@@ -397,6 +403,8 @@ public class CalendarController : ApiControllerBase
         var subscription = await _externalCalendarService.CreateSubscriptionAsync(
             request, userId.Value, cancellationToken);
 
+        // Its events arrive with the first sync, which nudges the phone if reminders are on.
+
         return CreatedAtAction(nameof(GetSubscription), new { id = subscription.Id }, subscription);
     }
 
@@ -414,9 +422,19 @@ public class CalendarController : ApiControllerBase
         [FromBody] UpdateExternalCalendarSubscriptionRequest request,
         CancellationToken cancellationToken = default)
     {
+        var userId = GetCurrentUserId();
+        if (!userId.HasValue)
+        {
+            return UnauthorizedResponse("User context not available");
+        }
+
         _logger.LogInformation("Updating external calendar subscription {SubscriptionId}", id);
 
-        var subscription = await _externalCalendarService.UpdateSubscriptionAsync(id, request, cancellationToken);
+        var subscription = await _externalCalendarService.UpdateSubscriptionAsync(
+            id, userId.Value, request, cancellationToken);
+
+        // Turning reminders on or off, or pausing the calendar, changes what the phone should have scheduled.
+        _ = _reminderSyncPush.NotifyRemindersChangedAsync(TenantId);
 
         return ApiResponse(subscription);
     }
@@ -433,9 +451,16 @@ public class CalendarController : ApiControllerBase
         Guid id,
         CancellationToken cancellationToken = default)
     {
+        var userId = GetCurrentUserId();
+        if (!userId.HasValue)
+        {
+            return UnauthorizedResponse("User context not available");
+        }
+
         _logger.LogInformation("Deleting external calendar subscription {SubscriptionId}", id);
 
-        await _externalCalendarService.DeleteSubscriptionAsync(id, cancellationToken);
+        await _externalCalendarService.DeleteSubscriptionAsync(id, userId.Value, cancellationToken);
+        _ = _reminderSyncPush.NotifyRemindersChangedAsync(TenantId);
 
         return NoContent();
     }
@@ -452,9 +477,16 @@ public class CalendarController : ApiControllerBase
         Guid id,
         CancellationToken cancellationToken = default)
     {
+        var userId = GetCurrentUserId();
+        if (!userId.HasValue)
+        {
+            return UnauthorizedResponse("User context not available");
+        }
+
         _logger.LogInformation("Triggering sync for external calendar subscription {SubscriptionId}", id);
 
-        await _externalCalendarService.SyncSubscriptionAsync(id, cancellationToken);
+        if (await _externalCalendarService.SyncSubscriptionAsync(id, userId.Value, cancellationToken))
+            _ = _reminderSyncPush.NotifyRemindersChangedAsync(TenantId);
 
         return NoContent();
     }

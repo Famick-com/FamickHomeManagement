@@ -2527,6 +2527,9 @@
       "updated": "External calendar updated",
       "deleted": "External calendar removed",
       "synced": "Calendar synced",
+      "reminder": "Remind me",
+      "reminderOff": "No reminders",
+      "reminderHelp": "Reminds only you, before each event that has a start time. A work calendar's own app may already do this.",
       "confirmDelete": "Remove this external calendar and all imported events?",
       "addWork": "Add a work calendar",
       "setup": {

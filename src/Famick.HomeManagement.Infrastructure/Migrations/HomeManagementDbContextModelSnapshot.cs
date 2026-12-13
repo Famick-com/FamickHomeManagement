@@ -2035,6 +2035,10 @@ namespace Famick.HomeManagement.Infrastructure.Migrations
                         .HasColumnType("character varying(255)")
                         .HasColumnName("name");
 
+                    b.Property<int?>("ReminderMinutesBefore")
+                        .HasColumnType("integer")
+                        .HasColumnName("reminder_minutes_before");
+
                     b.Property<int>("SyncIntervalMinutes")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")

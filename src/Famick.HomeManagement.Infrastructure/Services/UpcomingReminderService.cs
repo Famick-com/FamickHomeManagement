@@ -4,6 +4,7 @@ using Famick.HomeManagement.Core.Configuration;
 using Famick.HomeManagement.Core.DTOs.Notifications;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Core.Scheduling;
+using Famick.HomeManagement.Core.Validators.Calendar;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Data;
@@ -77,7 +78,10 @@ public class UpcomingReminderService : IUpcomingReminderService
         var reminders = new List<UpcomingReminderDto>();
 
         if (!disabled.Contains(MessageType.CalendarReminder))
+        {
             reminders.AddRange(await BuildCalendarRemindersAsync(tenantId, userId, now, windowEnd, timeZone, cancellationToken));
+            reminders.AddRange(await BuildSubscribedCalendarRemindersAsync(tenantId, userId, now, windowEnd, timeZone, cancellationToken));
+        }
 
         if (!disabled.Contains(MessageType.Expiry))
             reminders.AddRange(await BuildExpiryRemindersAsync(tenantId, now, windowEnd, timeZone, cancellationToken));
@@ -173,6 +177,41 @@ public class UpcomingReminderService : IUpcomingReminderService
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// The user's own subscribed calendars that have reminders on. Same keys as
+    /// <see cref="CalendarEventEvaluator"/>; all-day events are skipped.
+    /// </summary>
+    private async Task<List<UpcomingReminderDto>> BuildSubscribedCalendarRemindersAsync(
+        Guid tenantId, Guid userId, DateTime now, DateTime windowEnd, TimeZoneInfo timeZone,
+        CancellationToken ct)
+    {
+        var latestStart = windowEnd.AddMinutes(CreateExternalCalendarSubscriptionRequestValidator.MaxReminderMinutes);
+        var events = await _db.ExternalCalendarEvents
+            .AsNoTracking()
+            .Where(e => e.Subscription!.TenantId == tenantId
+                && e.Subscription.UserId == userId
+                && e.Subscription.IsActive
+                && e.Subscription.ReminderMinutesBefore > 0)
+            .Where(e => !e.IsAllDay && e.StartTimeUtc > now && e.StartTimeUtc <= latestStart)
+            .Select(e => new
+            {
+                e.Id,
+                e.SubscriptionId,
+                e.Title,
+                e.StartTimeUtc,
+                ReminderMinutes = e.Subscription!.ReminderMinutesBefore!.Value
+            })
+            .ToListAsync(ct);
+
+        return events
+            .Select(e => (Event: e, FireAt: e.StartTimeUtc.AddMinutes(-e.ReminderMinutes)))
+            .Where(x => x.FireAt > now && x.FireAt <= windowEnd)
+            .Select(x => BuildCalendarReminder(
+                CalendarReminderKeys.External(x.Event.SubscriptionId, x.Event.Id, x.Event.StartTimeUtc),
+                x.Event.Title, x.Event.StartTimeUtc, x.FireAt, "/calendar", isAllDay: false, timeZone))
+            .ToList();
     }
 
     private UpcomingReminderDto BuildCalendarReminder(

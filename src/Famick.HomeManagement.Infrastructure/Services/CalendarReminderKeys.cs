@@ -19,4 +19,12 @@ internal static class CalendarReminderKeys
         actualStartUtc == occurrenceStartUtc
             ? $"cal:{eventId}:{occurrenceStartUtc:o}"
             : $"cal:{eventId}:{occurrenceStartUtc:o}:{actualStartUtc:o}";
+
+    /// <summary>
+    /// An event from a subscribed calendar. Keyed by the imported event's row, not the feed's UID:
+    /// UIDs run to hundreds of characters (Outlook's do), and the row is kept for as long as the
+    /// UID is. A moved event changes the key, so it is reminded again.
+    /// </summary>
+    public static string External(Guid subscriptionId, Guid externalEventId, DateTime startUtc) =>
+        $"ext:{subscriptionId}:{externalEventId}:{startUtc:o}";
 }
