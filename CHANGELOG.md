@@ -16,6 +16,9 @@ Release notes for the self-hosted Famick Home Management server, published as th
 - **Calendar reminder emails are sent once.** With in-app notifications turned off for calendar
   reminders, the reminder email used to repeat every five minutes until the event started. The
   server now records each reminder it sends and doesn't send it again.
+- **Expect one repeat on the day you upgrade.** The record of what was sent starts empty, so the
+  first summary after the upgrade goes out even if nothing changed since the last one, and a
+  calendar reminder already sent shortly before the upgrade can be sent once more.
 
 ## 1.0.0 — 2026-11-06
 

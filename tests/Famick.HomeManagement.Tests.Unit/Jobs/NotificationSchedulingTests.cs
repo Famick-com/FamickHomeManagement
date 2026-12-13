@@ -9,6 +9,7 @@ using Famick.HomeManagement.Messaging.DTOs;
 using Famick.HomeManagement.Messaging.Interfaces;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -27,6 +28,7 @@ public class NotificationSchedulingTests : IDisposable
     private readonly string _databaseName = $"scheduling-{Guid.NewGuid()}";
     private readonly ServiceProvider _sp;
     private readonly Mock<IMessageService> _messages = new();
+    private readonly Mock<INotificationService> _notifications = new();
     private readonly Mock<INotificationEvaluator> _daily = new();
     private readonly Mock<INotificationEvaluator> _polling = new();
     private readonly List<(Guid TenantId, Guid UserId)> _households = new();
@@ -38,7 +40,7 @@ public class NotificationSchedulingTests : IDisposable
         services.AddLogging();
         services.AddScoped<ITenantProvider, TestTenantProvider>();
         services.AddScoped<INotificationDispatchLedger, NotificationDispatchLedger>();
-        services.AddScoped(_ => new Mock<INotificationService>().Object);
+        services.AddScoped(_ => _notifications.Object);
         services.AddScoped(_ => _messages.Object);
 
         _daily.Setup(e => e.Type).Returns(MessageType.TaskSummary);
@@ -97,12 +99,24 @@ public class NotificationSchedulingTests : IDisposable
     [Fact]
     public async Task DailyJob_RunTwiceInTheSameHour_SendsOnce()
     {
+        // A Saturday, so the unchanged-summary hold doesn't apply and only the day's ledger key
+        // stops the second send.
         SeedHousehold("UTC");
 
-        await DailyJob(At("2026-12-14T08:00:00Z")).RunJob(NullLogger.Instance, CancellationToken.None);
-        await DailyJob(At("2026-12-14T08:00:00Z")).RunJob(NullLogger.Instance, CancellationToken.None);
+        await DailyJob(At("2026-12-19T08:00:00Z")).RunJob(NullLogger.Instance, CancellationToken.None);
+        await DailyJob(At("2026-12-19T08:00:00Z")).RunJob(NullLogger.Instance, CancellationToken.None);
 
         VerifySent(Times.Once());
+    }
+
+    [Fact]
+    public async Task DailyJob_CleansUpWhateverHourItRuns()
+    {
+        SeedHousehold("UTC");
+
+        await DailyJob(At("2026-12-14T13:00:00Z")).RunJob(NullLogger.Instance, CancellationToken.None);
+
+        _notifications.Verify(n => n.CleanupOldNotificationsAsync(30, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -154,8 +168,8 @@ public class NotificationSchedulingTests : IDisposable
         // The reminder used to be skipped only when an in-app notification row existed, so with
         // in-app turned off every run sent it again. The ledger doesn't depend on any channel.
         var (tenantId, userId) = (SeedHousehold("UTC"), _households[^1].UserId);
-        SeedEvent(tenantId, userId, DateTime.UtcNow.AddMinutes(10), reminderMinutes: 15);
-        using var sp = WithRealCalendarEvaluator();
+        SeedEvent(tenantId, userId, CalendarNow.UtcDateTime.AddMinutes(10), reminderMinutes: 15);
+        using var sp = WithRealCalendarEvaluator(CalendarNow);
 
         await CalendarJob(sp).RunJob(NullLogger.Instance, CancellationToken.None);
         await CalendarJob(sp).RunJob(NullLogger.Instance, CancellationToken.None);
@@ -168,8 +182,8 @@ public class NotificationSchedulingTests : IDisposable
     public async Task CalendarJob_AMovedEvent_IsRemindedAgainForItsNewTime()
     {
         var (tenantId, userId) = (SeedHousehold("UTC"), _households[^1].UserId);
-        var eventId = SeedEvent(tenantId, userId, DateTime.UtcNow.AddMinutes(10), reminderMinutes: 15);
-        using var sp = WithRealCalendarEvaluator();
+        var eventId = SeedEvent(tenantId, userId, CalendarNow.UtcDateTime.AddMinutes(10), reminderMinutes: 15);
+        using var sp = WithRealCalendarEvaluator(CalendarNow);
 
         await CalendarJob(sp).RunJob(NullLogger.Instance, CancellationToken.None);
         using (var scope = _sp.CreateScope())
@@ -186,7 +200,60 @@ public class NotificationSchedulingTests : IDisposable
             It.IsAny<IMessageData>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
+    [Fact]
+    public async Task CalendarJob_AMovedOccurrence_IsRemindedAgainForItsNewTime()
+    {
+        // The occurrence keeps its original start as its identity; without the new start in the
+        // key, moving it after the first reminder left the user with no reminder for the new time.
+        var (tenantId, userId) = (SeedHousehold("UTC"), _households[^1].UserId);
+        var occurrenceStart = CalendarNow.UtcDateTime.AddMinutes(10);
+        var eventId = SeedEvent(tenantId, userId, occurrenceStart.AddDays(-7), reminderMinutes: 15,
+            recurrenceRule: "FREQ=WEEKLY");
+        using var sp = WithRealCalendarEvaluator(CalendarNow);
+
+        await CalendarJob(sp).RunJob(NullLogger.Instance, CancellationToken.None);
+        await CalendarJob(sp).RunJob(NullLogger.Instance, CancellationToken.None);
+        using (var scope = _sp.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<HomeManagementDbContext>();
+            db.Set<CalendarEventException>().Add(new CalendarEventException
+            {
+                Id = Guid.NewGuid(),
+                CalendarEventId = eventId,
+                OriginalStartTimeUtc = occurrenceStart,
+                OverrideStartTimeUtc = occurrenceStart.AddMinutes(2),
+                OverrideEndTimeUtc = occurrenceStart.AddMinutes(62)
+            });
+            db.SaveChanges();
+        }
+        await CalendarJob(sp).RunJob(NullLogger.Instance, CancellationToken.None);
+
+        _messages.Verify(m => m.SendAsync(userId, MessageType.CalendarReminder,
+            It.IsAny<IMessageData>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
     // ---- Ledger ----------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Ledger_StillClaimsAfterAFailedInAppSaveInTheSameScope()
+    {
+        // The in-app notification and the ledger share a context; a failed in-app row left in it
+        // made every later claim save it again and fail.
+        var tenantId = SeedHousehold("UTC");
+        var userId = _households[^1].UserId;
+        using var db = new HomeManagementDbContext(
+            new DbContextOptionsBuilder<HomeManagementDbContext>()
+                .UseInMemoryDatabase(_databaseName)
+                .AddInterceptors(new FailNotificationSaves())
+                .Options);
+        var notifications = new NotificationService(db, NullLogger<NotificationService>.Instance);
+
+        var save = () => notifications.CreateNotificationAsync(userId, tenantId, MessageType.Expiry, "Expiring", "1 item");
+        await save.Should().ThrowAsync<DbUpdateException>();
+
+        (await new NotificationDispatchLedger(db, NullLogger<NotificationDispatchLedger>.Instance)
+            .TryClaimAsync(tenantId, userId, MessageType.Expiry, "daily:2026-12-14")).Should().BeTrue();
+    }
 
     [Fact]
     public async Task Ledger_ClaimsAKeyOncePerUserAndType()
@@ -217,7 +284,7 @@ public class NotificationSchedulingTests : IDisposable
         return tenantId;
     }
 
-    private Guid SeedEvent(Guid tenantId, Guid userId, DateTime startUtc, int reminderMinutes)
+    private Guid SeedEvent(Guid tenantId, Guid userId, DateTime startUtc, int reminderMinutes, string? recurrenceRule = null)
     {
         var eventId = Guid.NewGuid();
         using var scope = _sp.CreateScope();
@@ -230,6 +297,7 @@ public class NotificationSchedulingTests : IDisposable
             StartTimeUtc = startUtc,
             EndTimeUtc = startUtc.AddHours(1),
             ReminderMinutesBefore = reminderMinutes,
+            RecurrenceRule = recurrenceRule,
             CreatedByUserId = userId,
             Members = new List<CalendarEventMember>
             {
@@ -251,14 +319,17 @@ public class NotificationSchedulingTests : IDisposable
             It.IsAny<IMessageData>(), It.IsAny<CancellationToken>()), times);
 
     /// <summary>The same database and ledger, with the real calendar evaluator in place of the mocks.</summary>
-    private ServiceProvider WithRealCalendarEvaluator()
+    private ServiceProvider WithRealCalendarEvaluator(DateTimeOffset nowUtc)
     {
         var services = new ServiceCollection();
         services.AddDbContext<HomeManagementDbContext>(opt => opt.UseInMemoryDatabase(_databaseName));
         services.AddLogging();
         services.AddScoped<ITenantProvider, TestTenantProvider>();
         services.AddScoped<INotificationDispatchLedger, NotificationDispatchLedger>();
-        services.AddScoped<INotificationEvaluator, CalendarEventEvaluator>();
+        services.AddScoped<INotificationEvaluator>(sp => new CalendarEventEvaluator(
+            sp.GetRequiredService<HomeManagementDbContext>(),
+            NullLogger<CalendarEventEvaluator>.Instance,
+            new ManualClock(nowUtc)));
         services.AddScoped(_ => _messages.Object);
         return services.BuildServiceProvider();
     }
@@ -272,6 +343,8 @@ public class NotificationSchedulingTests : IDisposable
 
     private static DateTimeOffset At(string utc) => DateTimeOffset.Parse(utc);
 
+    private static readonly DateTimeOffset CalendarNow = At("2026-12-14T15:00:00Z");
+
     private static IDistributedLockService LockAcquired()
     {
         var handle = new Mock<IAsyncDisposable>();
@@ -281,6 +354,18 @@ public class NotificationSchedulingTests : IDisposable
             .Setup(l => l.TryAcquireLockAsync(It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(handle.Object);
         return lockService.Object;
+    }
+
+    /// <summary>Fails any save that includes a new in-app notification.</summary>
+    private sealed class FailNotificationSaves : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context!.ChangeTracker.Entries<Notification>().Any(e => e.State == EntityState.Added))
+                throw new DbUpdateException("in-app insert failed");
+            return ValueTask.FromResult(result);
+        }
     }
 
     private sealed class ManualClock(DateTimeOffset now) : TimeProvider

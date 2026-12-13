@@ -20,6 +20,7 @@ public class CalendarEventEvaluator : INotificationEvaluator
 {
     private readonly HomeManagementDbContext _db;
     private readonly ILogger<CalendarEventEvaluator> _logger;
+    private readonly TimeProvider _time;
 
     public MessageType Type => MessageType.CalendarReminder;
 
@@ -28,16 +29,25 @@ public class CalendarEventEvaluator : INotificationEvaluator
     public CalendarEventEvaluator(
         HomeManagementDbContext db,
         ILogger<CalendarEventEvaluator> logger)
+        : this(db, logger, TimeProvider.System)
+    {
+    }
+
+    public CalendarEventEvaluator(
+        HomeManagementDbContext db,
+        ILogger<CalendarEventEvaluator> logger,
+        TimeProvider time)
     {
         _db = db;
         _logger = logger;
+        _time = time;
     }
 
     public async Task<IReadOnlyList<NotificationItem>> EvaluateAsync(
         Guid tenantId,
         CancellationToken cancellationToken = default)
     {
-        var now = DateTime.UtcNow;
+        var now = _time.GetUtcNow().UtcDateTime;
         var notifications = new List<NotificationItem>();
 
         // Resolve tenant time zone for display
@@ -76,7 +86,7 @@ public class CalendarEventEvaluator : INotificationEvaluator
                 if (now >= reminderTime && now < evt.StartTimeUtc)
                 {
                     var deepLink = $"/calendar/events/{evt.Id}";
-                    var dedupeKey = $"cal:{evt.Id}:{evt.StartTimeUtc:o}";
+                    var dedupeKey = CalendarReminderKeys.Event(evt.Id, evt.StartTimeUtc);
 
                     foreach (var member in involvedMembers)
                     {
@@ -107,7 +117,7 @@ public class CalendarEventEvaluator : INotificationEvaluator
                     {
                         var title = exception?.OverrideTitle ?? evt.Title;
                         var deepLink = $"/calendar/events/{evt.Id}?date={occStart:yyyy-MM-ddTHH:mm:ssZ}";
-                        var dedupeKey = $"cal:{evt.Id}:{occStart:o}";
+                        var dedupeKey = CalendarReminderKeys.Occurrence(evt.Id, occStart, actualStart);
 
                         foreach (var member in involvedMembers)
                         {
@@ -146,9 +156,11 @@ public class CalendarEventEvaluator : INotificationEvaluator
                 StartDate = dateStr,
                 TimeZoneLabel = zoneStr,
                 DeepLinkUrl = deepLink
-            },
-            dedupeKey
-        );
+            }
+        )
+        {
+            DedupeKey = dedupeKey
+        };
     }
 
     /// <summary>

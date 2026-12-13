@@ -37,15 +37,18 @@ public enum NotificationCadence
 /// A notification item produced by an evaluator, targeting a specific user.
 /// Contains a data model for template rendering instead of pre-rendered HTML.
 /// </summary>
-/// <param name="DedupeKey">
-/// Identifies this item for the send ledger, so a polling job sends it once however many runs
-/// produce it. Daily items leave it null; the daily job keys them by the household's date.
-/// </param>
 public record NotificationItem(
     Guid UserId,
     MessageType Type,
     string Title,
     string Summary,
     string? DeepLinkUrl,
-    IMessageData Data,
-    string? DedupeKey = null);
+    IMessageData Data)
+{
+    /// <summary>
+    /// Identifies this item for the send ledger, so a polling job sends it once however many runs
+    /// produce it. Daily items leave it null; the daily job keys them by the household's date.
+    /// </summary>
+    /// <remarks>Not positional, so existing six-value deconstruction keeps compiling.</remarks>
+    public string? DedupeKey { get; init; }
+}

@@ -164,7 +164,17 @@ public class NotificationService : INotificationService
         };
 
         _db.Notifications.Add(notification);
-        await _db.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch
+        {
+            // The context is shared with the send ledger, and a failed row left in it would be
+            // saved again, and fail again, with every later claim in the same scope.
+            _db.Entry(notification).State = EntityState.Detached;
+            throw;
+        }
 
         return notification.Id;
     }

@@ -132,7 +132,7 @@ public class UpcomingReminderService : IUpcomingReminderService
                 if (fireAt > now && fireAt <= windowEnd && evt.StartTimeUtc > now)
                 {
                     var deepLink = $"/calendar/events/{evt.Id}";
-                    var key = $"cal:{evt.Id}:{evt.StartTimeUtc:o}";
+                    var key = CalendarReminderKeys.Event(evt.Id, evt.StartTimeUtc);
                     result.Add(BuildCalendarReminder(key, evt.Title, evt.StartTimeUtc, fireAt, deepLink, evt.IsAllDay, timeZone));
                 }
                 continue;
@@ -156,7 +156,7 @@ public class UpcomingReminderService : IUpcomingReminderService
 
                 var title = exception?.OverrideTitle ?? evt.Title;
                 var deepLink = $"/calendar/events/{evt.Id}?date={occStart:yyyy-MM-ddTHH:mm:ssZ}";
-                var key = $"cal:{evt.Id}:{occStart:o}";
+                var key = CalendarReminderKeys.Occurrence(evt.Id, occStart, actualStart);
                 result.Add(BuildCalendarReminder(key, title, actualStart, fireAt, deepLink, evt.IsAllDay, timeZone));
             }
         }
@@ -441,11 +441,9 @@ public class UpcomingReminderService : IUpcomingReminderService
     // ---- Helpers ----------------------------------------------------------------------------
 
     /// <summary>UTC instant for <paramref name="localDate"/> at <paramref name="hour"/> in <paramref name="tz"/>.</summary>
-    private static DateTime LocalDateAtHourUtc(DateTime localDate, int hour, TimeZoneInfo tz)
-    {
-        var local = new DateTime(localDate.Year, localDate.Month, localDate.Day, hour, 0, 0, DateTimeKind.Unspecified);
-        return TimeZoneInfo.ConvertTimeToUtc(local, tz);
-    }
+    /// <remarks>An hour skipped by a daylight-saving change moves forward past the gap.</remarks>
+    private static DateTime LocalDateAtHourUtc(DateTime localDate, int hour, TimeZoneInfo tz) =>
+        HouseholdTimeZone.ToUtc(DateOnly.FromDateTime(localDate), new TimeOnly(hour, 0), tz);
 
     /// <summary>The next <paramref name="hour"/> local time strictly after <paramref name="nowUtc"/>, as UTC.</summary>
     private static DateTime NextLocalHourUtc(DateTime nowUtc, int hour, TimeZoneInfo tz)

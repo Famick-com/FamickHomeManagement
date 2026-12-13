@@ -78,9 +78,8 @@ public class NotificationsDailyJob : IJob
             }
         }
 
-        // Once a day is enough for cleanup.
-        if (nowUtc.Hour == 0)
-            await CleanupAsync(nowUtc, logger, ct);
+        // Every run rather than at a set hour, so cleanup doesn't depend on how the job is scheduled.
+        await CleanupAsync(nowUtc, logger, ct);
         logger.LogInformation("Daily notification evaluation completed");
     }
 
@@ -186,7 +185,7 @@ public class NotificationsDailyJob : IJob
             var ledger = scope.ServiceProvider.GetRequiredService<INotificationDispatchLedger>();
             await ledger.CleanupAsync(nowUtc.AddDays(-_settings.RetentionDays), ct);
 
-            logger.LogInformation("Cleaned up notifications older than {Days} days", _settings.RetentionDays);
+            logger.LogDebug("Cleaned up notifications older than {Days} days", _settings.RetentionDays);
         }
         catch (Exception ex)
         {
