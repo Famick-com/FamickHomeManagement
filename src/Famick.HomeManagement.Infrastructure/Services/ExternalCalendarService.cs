@@ -463,8 +463,9 @@ public class ExternalCalendarService : IExternalCalendarService
             // Judged by when the reminder fires, as the feed does: with a long lead, an event starting
             // beyond the horizon can have its reminder inside it.
             var lead = TimeSpan.FromMinutes(subscription.ReminderMinutesBefore ?? 0);
+            // Compared without subtracting from the start, which a feed can date as early as year 1.
             bool AffectsReminders(DateTime startUtc, bool isAllDay) =>
-                !isAllDay && startUtc - lead > now && startUtc - lead <= now + ReminderHorizon;
+                !isAllDay && startUtc > now + lead && startUtc <= now + ReminderHorizon + lead;
             foreach (var instance in instances)
             {
                 if (processedUids.Contains(instance.Key))
@@ -548,10 +549,33 @@ public class ExternalCalendarService : IExternalCalendarService
             // The exception text stays in the log. It can carry internal detail, and the
             // status goes back to the caller (issue #107).
             _logger.LogError(ex, "Error syncing subscription {Id}: {Message}", subscription.Id, ex.Message);
+            // A failed save leaves the event changes tracked. Saving the status would commit them
+            // after all, with no reminder nudge; dropped, the next sync makes them again and nudges.
+            DiscardEventChanges(subscription);
             subscription.LastSyncStatus = "Error: the calendar feed could not be read";
             subscription.LastSyncedAt = DateTime.UtcNow;
             await _context.SaveChangesAsync(cancellationToken);
             return false;
+        }
+    }
+
+    private void DiscardEventChanges(ExternalCalendarSubscription subscription)
+    {
+        foreach (var entry in _context.ChangeTracker.Entries<ExternalCalendarEvent>().ToList())
+        {
+            switch (entry.State)
+            {
+                case EntityState.Added:
+                    entry.State = EntityState.Detached;
+                    // Still in the navigation, it would be found and added again on the next save.
+                    subscription.Events.Remove(entry.Entity);
+                    break;
+                case EntityState.Modified:
+                case EntityState.Deleted:
+                    entry.CurrentValues.SetValues(entry.OriginalValues);
+                    entry.State = EntityState.Unchanged;
+                    break;
+            }
         }
     }
 

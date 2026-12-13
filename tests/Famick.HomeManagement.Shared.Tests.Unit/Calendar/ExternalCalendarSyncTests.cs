@@ -6,6 +6,7 @@ using Famick.HomeManagement.Infrastructure.Data;
 using Famick.HomeManagement.Infrastructure.Services;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -202,6 +203,31 @@ public class ExternalCalendarSyncTests
     }
 
     [Fact]
+    public async Task A_failed_save_keeps_no_event_changes_so_the_next_sync_still_nudges()
+    {
+        await SetReminderAsync(15);
+        Serve(Feed(Event("once", "Review", DateTime.UtcNow.Date.AddDays(2).AddHours(15), TimeSpan.FromHours(1))));
+
+        (await SyncAsync(new FailFirstSave())).Should().BeFalse();
+        (await AllEvents()).Should().BeEmpty("the failed sync's events weren't committed with its status");
+        await using (var db = Context())
+            (await db.ExternalCalendarSubscriptions.SingleAsync()).LastSyncStatus.Should().StartWith("Error");
+
+        (await SyncAsync()).Should().BeTrue("the change is made, and reported, by the next sync");
+    }
+
+    [Fact]
+    public async Task An_event_dated_in_year_one_does_not_break_the_sync()
+    {
+        await SetReminderAsync(10080);
+        Serve(Feed(Event("ancient", "Ancient", new DateTime(1, 1, 2, 0, 0, 0, DateTimeKind.Utc), TimeSpan.FromHours(1)),
+            Event("once", "Review", DateTime.UtcNow.Date.AddDays(10).AddHours(15), TimeSpan.FromHours(1))));
+
+        (await SyncAsync()).Should().BeTrue("the review's reminder, a week ahead of it, is still to come");
+        (await AllEvents()).Should().HaveCount(2);
+    }
+
+    [Fact]
     public async Task A_removed_upcoming_event_reports_a_change()
     {
         await SetReminderAsync(15);
@@ -222,9 +248,9 @@ public class ExternalCalendarSyncTests
         key.Should().EndWith("#20261207T150000Z");
     }
 
-    private async Task<bool> SyncAsync()
+    private async Task<bool> SyncAsync(params IInterceptor[] interceptors)
     {
-        await using var db = Context();
+        await using var db = Context(interceptors);
         return await new ExternalCalendarService(db, _fetcher.Object, Options.Create(_settings),
             NullLogger<ExternalCalendarService>.Instance).SyncSubscriptionAsync(_subscriptionId, _userId);
     }
@@ -256,13 +282,31 @@ public class ExternalCalendarSyncTests
         return await db.ExternalCalendarEvents.OrderBy(e => e.StartTimeUtc).ToListAsync();
     }
 
-    private HomeManagementDbContext Context()
+    private HomeManagementDbContext Context(params IInterceptor[] interceptors)
     {
         var tenantProvider = new Mock<ITenantProvider>();
         tenantProvider.Setup(t => t.TenantId).Returns(_tenantId);
         return new HomeManagementDbContext(
-            new DbContextOptionsBuilder<HomeManagementDbContext>().UseInMemoryDatabase(_databaseName).Options,
+            new DbContextOptionsBuilder<HomeManagementDbContext>()
+                .UseInMemoryDatabase(_databaseName)
+                .AddInterceptors(interceptors)
+                .Options,
             tenantProvider.Object);
+    }
+
+    /// <summary>Fails the first save, as a database that drops and recovers would.</summary>
+    private sealed class FailFirstSave : SaveChangesInterceptor
+    {
+        private bool _failed;
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (_failed)
+                return ValueTask.FromResult(result);
+            _failed = true;
+            throw new DbUpdateException("connection lost");
+        }
     }
 
     private static string Feed(params string[] events) =>
