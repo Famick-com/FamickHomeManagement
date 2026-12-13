@@ -20,6 +20,9 @@ namespace Famick.HomeManagement.Tests.Unit.Jobs;
 /// </summary>
 public class JobHappyPathTests
 {
+    // Seeded tenants keep the default time zone, America/New_York; this is 08:00 there.
+    private static readonly DateTimeOffset NewYorkMorning = DateTimeOffset.Parse("2026-12-14T13:00:00Z");
+
     [Fact]
     public async Task NotificationsDailyJob_AcquiresAndReleasesLock_WhenNoTenants()
     {
@@ -28,7 +31,8 @@ public class JobHappyPathTests
         var job = new NotificationsDailyJob(
             sp.GetRequiredService<IServiceScopeFactory>(),
             lockMock.Object,
-            Options.Create(new NotificationSettings()));
+            Options.Create(new NotificationSettings()),
+            new ManualClock(NewYorkMorning));
 
         await job.RunJob(NullLogger.Instance, CancellationToken.None);
 
@@ -76,7 +80,8 @@ public class JobHappyPathTests
         var job = new NotificationsDailyJob(
             sp.GetRequiredService<IServiceScopeFactory>(),
             lockMock.Object,
-            Options.Create(new NotificationSettings()));
+            Options.Create(new NotificationSettings()),
+            new ManualClock(NewYorkMorning));
 
         await job.RunJob(NullLogger.Instance, CancellationToken.None);
 
@@ -108,7 +113,8 @@ public class JobHappyPathTests
         var job = new NotificationsDailyJob(
             sp.GetRequiredService<IServiceScopeFactory>(),
             lockMock.Object,
-            Options.Create(new NotificationSettings()));
+            Options.Create(new NotificationSettings()),
+            new ManualClock(NewYorkMorning));
 
         var act = async () => await job.RunJob(NullLogger.Instance, CancellationToken.None);
 
@@ -153,6 +159,7 @@ public class JobHappyPathTests
             services.AddScoped<INotificationEvaluator>(_ => evalMock.Object);
 
             services.AddScoped(_ => new Mock<INotificationService>().Object);
+            services.AddScoped(_ => new Mock<INotificationDispatchLedger>().Object);
             services.AddScoped(_ => new Mock<Famick.HomeManagement.Messaging.Interfaces.IMessageService>().Object);
         }
 
@@ -175,6 +182,11 @@ public class JobHappyPathTests
             });
         }
         await db.SaveChangesAsync();
+    }
+
+    private sealed class ManualClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
     }
 
     private sealed class TestTenantProvider : ITenantProvider

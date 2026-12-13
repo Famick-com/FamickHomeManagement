@@ -27,7 +27,11 @@ public static class CoreStartup
         services.Configure<EmailSettings>(configuration.GetSection(EmailSettings.SectionName));
 
         // Configure notification settings
-        services.Configure<NotificationSettings>(configuration.GetSection(NotificationSettings.SectionName));
+        services.AddOptions<NotificationSettings>()
+            .Bind(configuration.GetSection(NotificationSettings.SectionName))
+            .Validate(s => s.DailyLocalHour is >= 0 and <= 23,
+                $"{NotificationSettings.SectionName}:{nameof(NotificationSettings.DailyLocalHour)} must be an hour from 0 to 23.")
+            .ValidateOnStart();
 
         // Configure calendar settings
         services.Configure<CalendarSettings>(configuration.GetSection(CalendarSettings.SectionName));

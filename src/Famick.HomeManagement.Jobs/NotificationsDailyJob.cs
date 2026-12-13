@@ -1,5 +1,6 @@
 using Famick.HomeManagement.Core.Configuration;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Core.Scheduling;
 using Famick.HomeManagement.Infrastructure.Data;
 using Famick.HomeManagement.Messaging.Interfaces;
 using Famick.HomeManagement.Messaging.Services;
@@ -10,6 +11,11 @@ using Microsoft.Extensions.Options;
 
 namespace Famick.HomeManagement.Jobs;
 
+/// <summary>
+/// Sends the daily summaries. Runs hourly and acts for a household only when it is
+/// <see cref="NotificationSettings.DailyLocalHour"/> there, so each household gets its summary in
+/// its own morning.
+/// </summary>
 public class NotificationsDailyJob : IJob
 {
     private const string LockKey = "notification-daily-run";
@@ -18,15 +24,26 @@ public class NotificationsDailyJob : IJob
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IDistributedLockService _lockService;
     private readonly NotificationSettings _settings;
+    private readonly TimeProvider _time;
 
     public NotificationsDailyJob(
         IServiceScopeFactory scopeFactory,
         IDistributedLockService lockService,
         IOptions<NotificationSettings> settings)
+        : this(scopeFactory, lockService, settings, TimeProvider.System)
+    {
+    }
+
+    public NotificationsDailyJob(
+        IServiceScopeFactory scopeFactory,
+        IDistributedLockService lockService,
+        IOptions<NotificationSettings> settings,
+        TimeProvider time)
     {
         _scopeFactory = scopeFactory;
         _lockService = lockService;
         _settings = settings.Value;
+        _time = time;
     }
 
     public async Task RunJob(ILogger logger, CancellationToken ct)
@@ -38,16 +55,22 @@ public class NotificationsDailyJob : IJob
             return;
         }
 
-        var tenantIds = await GetAllTenantIdsAsync(ct);
-        logger.LogInformation("Running notification evaluation for {TenantCount} tenant(s)", tenantIds.Count);
+        var nowUtc = _time.GetUtcNow().UtcDateTime;
+        var tenants = await GetAllTenantsAsync(ct);
+        var due = tenants
+            .Select(t => (t.Id, LocalNow: TimeZoneInfo.ConvertTimeFromUtc(nowUtc, HouseholdTimeZone.Resolve(t.TimeZoneId))))
+            .Where(t => t.LocalNow.Hour == _settings.DailyLocalHour)
+            .ToList();
+        logger.LogInformation("Running notification evaluation for {DueCount} of {TenantCount} tenant(s)",
+            due.Count, tenants.Count);
 
-        foreach (var tenantId in tenantIds)
+        foreach (var (tenantId, localNow) in due)
         {
             if (ct.IsCancellationRequested) break;
 
             try
             {
-                await ProcessTenantAsync(tenantId, logger, ct);
+                await ProcessTenantAsync(tenantId, localNow, logger, ct);
             }
             catch (Exception ex)
             {
@@ -55,18 +78,22 @@ public class NotificationsDailyJob : IJob
             }
         }
 
-        await CleanupOldNotificationsAsync(logger, ct);
+        // Every run rather than at a set hour, so cleanup doesn't depend on how the job is scheduled.
+        await CleanupAsync(nowUtc, logger, ct);
         logger.LogInformation("Daily notification evaluation completed");
     }
 
-    private async Task<List<Guid>> GetAllTenantIdsAsync(CancellationToken ct)
+    private async Task<List<(Guid Id, string? TimeZoneId)>> GetAllTenantsAsync(CancellationToken ct)
     {
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<HomeManagementDbContext>();
-        return await dbContext.Tenants.Select(t => t.Id).ToListAsync(ct);
+        var tenants = await dbContext.Tenants
+            .Select(t => new { t.Id, t.TimeZoneId })
+            .ToListAsync(ct);
+        return tenants.Select(t => (t.Id, t.TimeZoneId)).ToList();
     }
 
-    private async Task ProcessTenantAsync(Guid tenantId, ILogger logger, CancellationToken ct)
+    private async Task ProcessTenantAsync(Guid tenantId, DateTime localNow, ILogger logger, CancellationToken ct)
     {
         logger.LogDebug("Processing notifications for tenant {TenantId}", tenantId);
 
@@ -76,10 +103,14 @@ public class NotificationsDailyJob : IJob
         tenantProvider.SetTenantId(tenantId);
 
         var evaluators = scope.ServiceProvider.GetRequiredService<IEnumerable<INotificationEvaluator>>();
-        var notificationService = scope.ServiceProvider.GetRequiredService<INotificationService>();
+        var ledger = scope.ServiceProvider.GetRequiredService<INotificationDispatchLedger>();
         var messageService = scope.ServiceProvider.GetRequiredService<IMessageService>();
 
-        foreach (var evaluator in evaluators)
+        var dedupeKey = $"daily:{localNow:yyyy-MM-dd}";
+        var isSaturday = localNow.DayOfWeek == DayOfWeek.Saturday;
+
+        // Polling evaluators (calendar reminders) have their own job.
+        foreach (var evaluator in evaluators.Where(e => e.Cadence == NotificationCadence.Daily))
         {
             if (ct.IsCancellationRequested) break;
 
@@ -97,26 +128,16 @@ public class NotificationsDailyJob : IJob
                 logger.LogInformation("Evaluator {EvaluatorType} produced {Count} item(s) for tenant {TenantId}",
                     evaluator.Type, items.Count, tenantId);
 
-                var isSaturday = DateTime.UtcNow.DayOfWeek == DayOfWeek.Saturday;
-
                 foreach (var item in items)
                 {
                     if (ct.IsCancellationRequested) break;
 
-                    var alreadyNotified = await notificationService.WasNotifiedTodayAsync(
-                        item.UserId, item.Type, ct);
-                    if (alreadyNotified)
-                    {
-                        logger.LogDebug("User {UserId} already notified for {Type} today. Skipping.",
-                            item.UserId, item.Type);
-                        continue;
-                    }
+                    var contentHash = ContentHasher.ComputeHash(item.Data);
 
                     if (!isSaturday)
                     {
-                        var contentHash = ContentHasher.ComputeHash(item.Data);
-                        var lastHash = await notificationService.GetLastContentHashAsync(
-                            item.UserId, item.Type, ct);
+                        var lastHash = await ledger.GetLastContentHashAsync(
+                            item.UserId, item.Type, "daily:", ct);
 
                         if (lastHash != null && lastHash == contentHash)
                         {
@@ -125,6 +146,13 @@ public class NotificationsDailyJob : IJob
                                 item.UserId, item.Type);
                             continue;
                         }
+                    }
+
+                    if (!await ledger.TryClaimAsync(tenantId, item.UserId, item.Type, dedupeKey, contentHash, ct))
+                    {
+                        logger.LogDebug("User {UserId} already notified for {Type} today. Skipping.",
+                            item.UserId, item.Type);
+                        continue;
                     }
 
                     try
@@ -146,14 +174,18 @@ public class NotificationsDailyJob : IJob
         }
     }
 
-    private async Task CleanupOldNotificationsAsync(ILogger logger, CancellationToken ct)
+    private async Task CleanupAsync(DateTime nowUtc, ILogger logger, CancellationToken ct)
     {
         try
         {
             using var scope = _scopeFactory.CreateScope();
             var notificationService = scope.ServiceProvider.GetRequiredService<INotificationService>();
             await notificationService.CleanupOldNotificationsAsync(_settings.RetentionDays, ct);
-            logger.LogInformation("Cleaned up notifications older than {Days} days", _settings.RetentionDays);
+
+            var ledger = scope.ServiceProvider.GetRequiredService<INotificationDispatchLedger>();
+            await ledger.CleanupAsync(nowUtc.AddDays(-_settings.RetentionDays), ct);
+
+            logger.LogDebug("Cleaned up notifications older than {Days} days", _settings.RetentionDays);
         }
         catch (Exception ex)
         {

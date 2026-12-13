@@ -118,6 +118,30 @@ public class ExpiryEvaluatorTests : IDisposable
         (await EvaluateAsync()).ExpiringItems.Should().HaveCount(2);
     }
 
+    /// <summary>
+    /// The summary goes out at 8 AM household time. In Sydney that is still the previous day in
+    /// UTC, so dating by UTC called yesterday's best-before "expires today".
+    /// </summary>
+    [Fact]
+    public async Task ExpiryIsJudgedByTheHouseholdsDate()
+    {
+        _context.Tenants.Add(new Tenant { Id = _tenantId, Name = "Household", TimeZoneId = "Australia/Sydney" });
+        var productId = Guid.NewGuid();
+        _context.Products.Add(new Product { Id = productId, TenantId = _tenantId, Name = "Milk", IsActive = true });
+        _context.Stock.Add(new StockEntry
+        {
+            Id = Guid.NewGuid(), TenantId = _tenantId, ProductId = productId, LocationId = _locationId,
+            Amount = 1, BestBeforeDate = new DateTime(2026, 12, 14)
+        });
+        await _context.SaveChangesAsync();
+
+        // 21:00 UTC on the 14th is 08:00 on the 15th in Sydney (AEDT, UTC+11).
+        var data = await EvaluateAsync(new ManualClock(DateTimeOffset.Parse("2026-12-14T21:00:00Z")));
+
+        data.ExpiringItems.Should().ContainSingle().Which.IsExpired.Should().BeTrue();
+        data.ExpiringItems[0].DaysUntilExpiry.Should().Be(-1);
+    }
+
     private void AddStock(string productName, int daysFromToday, Guid? locationId = null)
     {
         var productId = Guid.NewGuid();
@@ -137,15 +161,21 @@ public class ExpiryEvaluatorTests : IDisposable
         _context.SaveChanges();
     }
 
-    private async Task<ExpiryData> EvaluateAsync()
+    private async Task<ExpiryData> EvaluateAsync(TimeProvider? time = null)
     {
         var evaluator = new ExpiryEvaluator(
             _context,
             Options.Create(new NotificationSettings { DefaultExpiryWarningDays = 7 }),
-            Mock.Of<ILogger<ExpiryEvaluator>>());
+            Mock.Of<ILogger<ExpiryEvaluator>>(),
+            time ?? TimeProvider.System);
 
         var items = await evaluator.EvaluateAsync(_tenantId, CancellationToken.None);
 
         return items.Select(i => i.Data).OfType<ExpiryData>().First();
+    }
+
+    private sealed class ManualClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
     }
 }

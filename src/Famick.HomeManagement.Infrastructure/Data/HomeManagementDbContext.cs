@@ -158,6 +158,7 @@ public class HomeManagementDbContext : DbContext
     // Notifications
     public DbSet<Notification> Notifications => Set<Notification>();
     public DbSet<NotificationPreference> NotificationPreferences => Set<NotificationPreference>();
+    public DbSet<NotificationDispatch> NotificationDispatches => Set<NotificationDispatch>();
     public DbSet<UserDeviceToken> UserDeviceTokens => Set<UserDeviceToken>();
 
     // Calendar

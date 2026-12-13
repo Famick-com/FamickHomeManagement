@@ -17,9 +17,11 @@ public class NotificationSettings
     public int DefaultExpiryWarningDays { get; set; } = 3;
 
     /// <summary>
-    /// Time of day (UTC) when the daily notification evaluation runs. Format: "HH:mm".
+    /// Household-local hour (0-23) at which the daily summary is sent and the phone schedules
+    /// its morning reminders. The daily job runs hourly and acts for each household only when
+    /// it is this hour there.
     /// </summary>
-    public string DailyRunTimeUtc { get; set; } = "07:00";
+    public int DailyLocalHour { get; set; } = 8;
 
     /// <summary>
     /// Number of days to retain notifications before automatic cleanup.

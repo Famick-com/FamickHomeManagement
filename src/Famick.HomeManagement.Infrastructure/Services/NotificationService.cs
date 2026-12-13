@@ -164,34 +164,19 @@ public class NotificationService : INotificationService
         };
 
         _db.Notifications.Add(notification);
-        await _db.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch
+        {
+            // The context is shared with the send ledger, and a failed row left in it would be
+            // saved again, and fail again, with every later claim in the same scope.
+            _db.Entry(notification).State = EntityState.Detached;
+            throw;
+        }
 
         return notification.Id;
-    }
-
-    public async Task<string?> GetLastContentHashAsync(
-        Guid userId,
-        MessageType type,
-        CancellationToken cancellationToken = default)
-    {
-        return await _db.Notifications
-            .Where(n => n.UserId == userId && n.Type == type && n.ContentHash != null)
-            .OrderByDescending(n => n.CreatedAt)
-            .Select(n => n.ContentHash)
-            .FirstOrDefaultAsync(cancellationToken);
-    }
-
-    public async Task<bool> WasNotifiedTodayAsync(
-        Guid userId,
-        MessageType type,
-        CancellationToken cancellationToken = default)
-    {
-        var todayUtc = DateTime.UtcNow.Date;
-        return await _db.Notifications
-            .AnyAsync(n => n.UserId == userId
-                && n.Type == type
-                && n.CreatedAt >= todayUtc,
-                cancellationToken);
     }
 
     public async Task CleanupOldNotificationsAsync(

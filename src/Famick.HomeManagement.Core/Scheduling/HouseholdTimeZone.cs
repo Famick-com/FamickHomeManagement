@@ -30,13 +30,17 @@ public static class HouseholdTimeZone
 
     /// <summary>
     /// The UTC instant for a wall-clock time in <paramref name="timeZone"/>. A time that falls
-    /// in a daylight-saving gap doesn't exist, so it is moved forward past the gap.
+    /// in a daylight-saving gap doesn't exist, so it moves forward to the first minute after the gap.
     /// </summary>
+    /// <remarks>
+    /// Minute steps rather than half hours: some gaps don't end on the half hour (Chatham's
+    /// runs from 02:45 to 03:45), and a coarser step would land past the first valid time.
+    /// </remarks>
     public static DateTime ToUtc(DateOnly date, TimeOnly time, TimeZoneInfo timeZone)
     {
         var local = date.ToDateTime(time, DateTimeKind.Unspecified);
         while (timeZone.IsInvalidTime(local))
-            local = local.AddMinutes(30);
+            local = local.AddMinutes(1);
         return TimeZoneInfo.ConvertTimeToUtc(local, timeZone);
     }
 

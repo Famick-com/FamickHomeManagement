@@ -27,22 +27,29 @@ namespace Famick.HomeManagement.Infrastructure.Services;
 /// </summary>
 public class UpcomingReminderService : IUpcomingReminderService
 {
-    // Local hour of day at which non-time-specific reminders (expiry, low-stock, task digests,
-    // due-date items) fire. Mirrors the spirit of the daily digest without a per-tenant setting.
-    private const int DigestLocalHour = 8;
-
     private readonly HomeManagementDbContext _db;
     private readonly NotificationSettings _settings;
     private readonly ILogger<UpcomingReminderService> _logger;
+    private readonly TimeProvider _time;
 
     public UpcomingReminderService(
         HomeManagementDbContext db,
         IOptions<NotificationSettings> settings,
         ILogger<UpcomingReminderService> logger)
+        : this(db, settings, logger, TimeProvider.System)
+    {
+    }
+
+    public UpcomingReminderService(
+        HomeManagementDbContext db,
+        IOptions<NotificationSettings> settings,
+        ILogger<UpcomingReminderService> logger,
+        TimeProvider time)
     {
         _db = db;
         _settings = settings.Value;
         _logger = logger;
+        _time = time;
     }
 
     public async Task<IReadOnlyList<UpcomingReminderDto>> GetUpcomingAsync(
@@ -51,7 +58,7 @@ public class UpcomingReminderService : IUpcomingReminderService
         int days,
         CancellationToken cancellationToken = default)
     {
-        var now = DateTime.UtcNow;
+        var now = _time.GetUtcNow().UtcDateTime;
         var windowEnd = now.AddDays(days);
 
         var tenant = await _db.Tenants
@@ -89,7 +96,7 @@ public class UpcomingReminderService : IUpcomingReminderService
             reminders.AddRange(await BuildTaskRemindersAsync(tenantId, choreDues, now, windowEnd, timeZone, cancellationToken));
 
         if (wantsChores)
-            reminders.AddRange(BuildChoreReminders(choreDues, userId, now, windowEnd, timeZone));
+            reminders.AddRange(BuildChoreReminders(choreDues, userId, now, windowEnd, _settings.DailyLocalHour, timeZone));
 
         // Only future reminders, ordered by fire time. (Individual builders already window-filter,
         // but this is the single authoritative guard.)
@@ -136,7 +143,7 @@ public class UpcomingReminderService : IUpcomingReminderService
                 if (fireAt > now && fireAt <= windowEnd && evt.StartTimeUtc > now)
                 {
                     var deepLink = $"/calendar/events/{evt.Id}";
-                    var key = $"cal:{evt.Id}:{evt.StartTimeUtc:o}";
+                    var key = CalendarReminderKeys.Event(evt.Id, evt.StartTimeUtc);
                     result.Add(BuildCalendarReminder(key, evt.Title, evt.StartTimeUtc, fireAt, deepLink, evt.IsAllDay, timeZone));
                 }
                 continue;
@@ -160,7 +167,7 @@ public class UpcomingReminderService : IUpcomingReminderService
 
                 var title = exception?.OverrideTitle ?? evt.Title;
                 var deepLink = $"/calendar/events/{evt.Id}?date={occStart:yyyy-MM-ddTHH:mm:ssZ}";
-                var key = $"cal:{evt.Id}:{occStart:o}";
+                var key = CalendarReminderKeys.Occurrence(evt.Id, occStart, actualStart);
                 result.Add(BuildCalendarReminder(key, title, actualStart, fireAt, deepLink, evt.IsAllDay, timeZone));
             }
         }
@@ -190,7 +197,12 @@ public class UpcomingReminderService : IUpcomingReminderService
     private async Task<List<UpcomingReminderDto>> BuildExpiryRemindersAsync(
         Guid tenantId, DateTime now, DateTime windowEnd, TimeZoneInfo timeZone, CancellationToken ct)
     {
-        var today = now.Date;
+        // The digest fires at the next morning hour, so it describes the household's date then:
+        // the same date ExpiryEvaluator uses when the summary email goes out at that hour.
+        var fireAt = NextLocalHourUtc(now, _settings.DailyLocalHour, timeZone);
+        if (fireAt > windowEnd)
+            return new List<UpcomingReminderDto>();
+        var today = HouseholdTimeZone.LocalDate(fireAt, timeZone).ToDateTime(TimeOnly.MinValue);
         var defaultWarningDays = _settings.DefaultExpiryWarningDays;
 
         // Same base query as ExpiryEvaluator.
@@ -211,10 +223,6 @@ public class UpcomingReminderService : IUpcomingReminderService
         }).ToList();
 
         if (expiring.Count == 0)
-            return new List<UpcomingReminderDto>();
-
-        var fireAt = NextLocalHourUtc(now, timeZone);
-        if (fireAt > windowEnd)
             return new List<UpcomingReminderDto>();
 
         var expiredCount = expiring.Count(s => s.BestBeforeDate!.Value.Date < today);
@@ -260,7 +268,7 @@ public class UpcomingReminderService : IUpcomingReminderService
         if (lowStockCount == 0)
             return new List<UpcomingReminderDto>();
 
-        var fireAt = NextLocalHourUtc(now, timeZone);
+        var fireAt = NextLocalHourUtc(now, _settings.DailyLocalHour, timeZone);
         var title = $"{lowStockCount} item(s) low on stock";
         var body = $"{lowStockCount} below minimum stock";
         var deepLink = "/stock";
@@ -320,7 +328,7 @@ public class UpcomingReminderService : IUpcomingReminderService
             if (overdueChoreCount > 0) parts.Add($"{overdueChoreCount} overdue chore(s)");
             if (overdueMaintenanceCount > 0) parts.Add($"{overdueMaintenanceCount} maintenance item(s) due");
 
-            var fireAt = NextLocalHourUtc(now, timeZone);
+            var fireAt = NextLocalHourUtc(now, _settings.DailyLocalHour, timeZone);
             var title = $"You have {totalTasks} pending task(s)";
             var body = string.Join(", ", parts);
             var deepLink = "/todos";
@@ -339,7 +347,7 @@ public class UpcomingReminderService : IUpcomingReminderService
         foreach (var m in upcomingMaintenance)
         {
             var dueDate = m.NextDueDate!.Value.Date;
-            var fireAt = LocalDateAtHourUtc(dueDate, timeZone);
+            var fireAt = LocalDateAtHourUtc(dueDate, _settings.DailyLocalHour, timeZone);
             if (fireAt <= now || fireAt > windowEnd) continue;
 
             var title = $"Maintenance due: {m.Equipment.Name} \u2014 {m.Name}";
@@ -382,7 +390,7 @@ public class UpcomingReminderService : IUpcomingReminderService
                 if (!latestReadings.TryGetValue(m.EquipmentId, out var reading)) continue;
                 if (reading < m.NextDueUsage!.Value) continue;
 
-                var fireAt = NextLocalHourUtc(now, timeZone);
+                var fireAt = NextLocalHourUtc(now, _settings.DailyLocalHour, timeZone);
                 if (fireAt <= now || fireAt > windowEnd) continue;
 
                 var unit = string.IsNullOrWhiteSpace(m.Equipment.UsageUnit) ? "" : $" {m.Equipment.UsageUnit}";
@@ -408,7 +416,7 @@ public class UpcomingReminderService : IUpcomingReminderService
     /// </summary>
     private static List<UpcomingReminderDto> BuildChoreReminders(
         List<(Chore Chore, ChoreDue Due)> choreDues, Guid userId, DateTime now, DateTime windowEnd,
-        TimeZoneInfo timeZone)
+        int digestHour, TimeZoneInfo timeZone)
     {
         var result = new List<UpcomingReminderDto>();
 
@@ -420,7 +428,7 @@ public class UpcomingReminderService : IUpcomingReminderService
             var dueDate = due.DueDate;
             var fireAt = due.DueTime.HasValue
                 ? due.DueAtUtc
-                : LocalDateAtHourUtc(dueDate.ToDateTime(TimeOnly.MinValue), timeZone);
+                : LocalDateAtHourUtc(dueDate.ToDateTime(TimeOnly.MinValue), digestHour, timeZone);
             if (fireAt <= now || fireAt > windowEnd) continue;
 
             var title = $"Chore due: {c.Name}";
@@ -444,20 +452,18 @@ public class UpcomingReminderService : IUpcomingReminderService
 
     // ---- Helpers ----------------------------------------------------------------------------
 
-    /// <summary>UTC instant for <paramref name="localDate"/> at <see cref="DigestLocalHour"/> in <paramref name="tz"/>.</summary>
-    private static DateTime LocalDateAtHourUtc(DateTime localDate, TimeZoneInfo tz)
-    {
-        var local = new DateTime(localDate.Year, localDate.Month, localDate.Day, DigestLocalHour, 0, 0, DateTimeKind.Unspecified);
-        return TimeZoneInfo.ConvertTimeToUtc(local, tz);
-    }
+    /// <summary>UTC instant for <paramref name="localDate"/> at <paramref name="hour"/> in <paramref name="tz"/>.</summary>
+    /// <remarks>An hour skipped by a daylight-saving change moves forward past the gap.</remarks>
+    private static DateTime LocalDateAtHourUtc(DateTime localDate, int hour, TimeZoneInfo tz) =>
+        HouseholdTimeZone.ToUtc(DateOnly.FromDateTime(localDate), new TimeOnly(hour, 0), tz);
 
-    /// <summary>The next <see cref="DigestLocalHour"/> local time strictly after <paramref name="nowUtc"/>, as UTC.</summary>
-    private static DateTime NextLocalHourUtc(DateTime nowUtc, TimeZoneInfo tz)
+    /// <summary>The next <paramref name="hour"/> local time strictly after <paramref name="nowUtc"/>, as UTC.</summary>
+    private static DateTime NextLocalHourUtc(DateTime nowUtc, int hour, TimeZoneInfo tz)
     {
         var localNow = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, tz);
-        var candidate = LocalDateAtHourUtc(localNow.Date, tz);
+        var candidate = LocalDateAtHourUtc(localNow.Date, hour, tz);
         if (candidate <= nowUtc)
-            candidate = LocalDateAtHourUtc(localNow.Date.AddDays(1), tz);
+            candidate = LocalDateAtHourUtc(localNow.Date.AddDays(1), hour, tz);
         return candidate;
     }
 

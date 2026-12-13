@@ -47,13 +47,15 @@ public class UpcomingReminderServiceTests : IDisposable
 
     public void Dispose() => _serviceProvider.Dispose();
 
-    private UpcomingReminderService CreateService(IServiceScope scope, NotificationSettings? settings = null)
+    private UpcomingReminderService CreateService(
+        IServiceScope scope, NotificationSettings? settings = null, TimeProvider? time = null)
     {
         var db = scope.ServiceProvider.GetRequiredService<HomeManagementDbContext>();
         return new UpcomingReminderService(
             db,
             Options.Create(settings ?? new NotificationSettings()),
-            scope.ServiceProvider.GetRequiredService<ILogger<UpcomingReminderService>>());
+            scope.ServiceProvider.GetRequiredService<ILogger<UpcomingReminderService>>(),
+            time ?? TimeProvider.System);
     }
 
     private Equipment SeedEquipment(IServiceScope scope, string? usageUnit = "miles")
@@ -410,6 +412,36 @@ public class UpcomingReminderServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task GetUpcoming_ExpiryDigest_UsesTheHouseholdsDateWhenItFires()
+    {
+        // 20:59 UTC on the 14th is 07:59 on the 15th in Sydney, so the digest fires at 08:00 on
+        // the 15th. A best-before of the 22nd is inside a 7-day window from the 15th, as the
+        // summary email sees it a minute later, but not from the UTC date of the 14th.
+        using (var scope = _serviceProvider.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<HomeManagementDbContext>();
+            db.Tenants.Single(t => t.Id == TenantId).TimeZoneId = "Australia/Sydney";
+            var productId = Guid.NewGuid();
+            var product = new Product { Id = productId, TenantId = TenantId, Name = "Cheese", IsActive = true, ExpiryWarningDays = 7 };
+            db.Products.Add(product);
+            db.Stock.Add(new StockEntry
+            {
+                Id = Guid.NewGuid(), TenantId = TenantId, ProductId = productId, Product = product,
+                Amount = 1m, StockId = "s-cheese", BestBeforeDate = new DateTime(2026, 12, 22)
+            });
+            db.SaveChanges();
+        }
+
+        using var scope2 = _serviceProvider.CreateScope();
+        var result = await CreateService(scope2, time: new ManualClock(DateTimeOffset.Parse("2026-12-14T20:59:00Z")))
+            .GetUpcomingAsync(TenantId, UserId, days: 14);
+
+        var expiry = result.Should().ContainSingle(r => r.Type == MessageType.Expiry).Subject;
+        expiry.FireAtUtc.Should().Be(new DateTime(2026, 12, 14, 21, 0, 0, DateTimeKind.Utc));
+        expiry.Key.Should().Be("exp:2026-12-15");
+    }
+
+    [Fact]
     public async Task GetUpcoming_RespectsPushDisabledPreference()
     {
         var productId = Guid.NewGuid();
@@ -640,5 +672,10 @@ public class UpcomingReminderServiceTests : IDisposable
         var result = await CreateService(scope).GetUpcomingAsync(TenantId, UserId, days: 14);
 
         result.Should().BeInAscendingOrder(r => r.FireAtUtc);
+    }
+
+    private sealed class ManualClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
     }
 }

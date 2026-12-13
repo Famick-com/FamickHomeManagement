@@ -223,6 +223,7 @@ public static class InfrastructureStartup
 
         // Register notification services
         services.AddScoped<INotificationService, NotificationService>();
+        services.AddScoped<INotificationDispatchLedger, NotificationDispatchLedger>();
         services.AddScoped<INotificationEvaluator, ExpiryEvaluator>();
         services.AddScoped<INotificationEvaluator, LowStockEvaluator>();
         services.AddScoped<INotificationEvaluator, TaskSummaryEvaluator>();

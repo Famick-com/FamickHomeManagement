@@ -13,27 +13,41 @@ namespace Famick.HomeManagement.Infrastructure.Services;
 /// Evaluates upcoming calendar events and produces reminder notifications
 /// for "Involved" members within the event's reminder window.
 /// Runs on a 5-minute polling interval (separate from the daily notification service).
+/// It returns every reminder whose window is open; the job sends each one once by claiming its
+/// <see cref="NotificationItem.DedupeKey"/> in the send ledger.
 /// </summary>
 public class CalendarEventEvaluator : INotificationEvaluator
 {
     private readonly HomeManagementDbContext _db;
     private readonly ILogger<CalendarEventEvaluator> _logger;
+    private readonly TimeProvider _time;
 
     public MessageType Type => MessageType.CalendarReminder;
+
+    public NotificationCadence Cadence => NotificationCadence.Polling;
 
     public CalendarEventEvaluator(
         HomeManagementDbContext db,
         ILogger<CalendarEventEvaluator> logger)
+        : this(db, logger, TimeProvider.System)
+    {
+    }
+
+    public CalendarEventEvaluator(
+        HomeManagementDbContext db,
+        ILogger<CalendarEventEvaluator> logger,
+        TimeProvider time)
     {
         _db = db;
         _logger = logger;
+        _time = time;
     }
 
     public async Task<IReadOnlyList<NotificationItem>> EvaluateAsync(
         Guid tenantId,
         CancellationToken cancellationToken = default)
     {
-        var now = DateTime.UtcNow;
+        var now = _time.GetUtcNow().UtcDateTime;
         var notifications = new List<NotificationItem>();
 
         // Resolve tenant time zone for display
@@ -57,18 +71,6 @@ public class CalendarEventEvaluator : INotificationEvaluator
                  (!e.RecurrenceEndDate.HasValue || e.RecurrenceEndDate.Value > now)))
             .ToListAsync(cancellationToken);
 
-        // Get existing calendar reminder notifications to avoid re-notifying
-        var existingNotifications = await _db.Notifications
-            .Where(n => n.TenantId == tenantId && n.Type == MessageType.CalendarReminder)
-            .Where(n => n.CreatedAt >= now.AddDays(-1)) // Only check recent ones
-            .Select(n => new { n.UserId, n.DeepLinkUrl })
-            .ToListAsync(cancellationToken);
-
-        var existingDeepLinks = existingNotifications
-            .Where(n => n.DeepLinkUrl != null)
-            .Select(n => $"{n.UserId}:{n.DeepLinkUrl}")
-            .ToHashSet();
-
         foreach (var evt in events)
         {
             var reminderMinutes = evt.ReminderMinutesBefore!.Value;
@@ -84,14 +86,12 @@ public class CalendarEventEvaluator : INotificationEvaluator
                 if (now >= reminderTime && now < evt.StartTimeUtc)
                 {
                     var deepLink = $"/calendar/events/{evt.Id}";
+                    var dedupeKey = CalendarReminderKeys.Event(evt.Id, evt.StartTimeUtc);
 
                     foreach (var member in involvedMembers)
                     {
-                        var dedupeKey = $"{member.UserId}:{deepLink}";
-                        if (existingDeepLinks.Contains(dedupeKey)) continue;
-
                         notifications.Add(BuildReminderNotification(
-                            member.UserId, evt.Title, evt.StartTimeUtc, deepLink, timeZone));
+                            member.UserId, evt.Title, evt.StartTimeUtc, deepLink, dedupeKey, timeZone));
                     }
                 }
             }
@@ -117,28 +117,26 @@ public class CalendarEventEvaluator : INotificationEvaluator
                     {
                         var title = exception?.OverrideTitle ?? evt.Title;
                         var deepLink = $"/calendar/events/{evt.Id}?date={occStart:yyyy-MM-ddTHH:mm:ssZ}";
+                        var dedupeKey = CalendarReminderKeys.Occurrence(evt.Id, occStart, actualStart);
 
                         foreach (var member in involvedMembers)
                         {
-                            var dedupeKey = $"{member.UserId}:{deepLink}";
-                            if (existingDeepLinks.Contains(dedupeKey)) continue;
-
                             notifications.Add(BuildReminderNotification(
-                                member.UserId, title, actualStart, deepLink, timeZone));
+                                member.UserId, title, actualStart, deepLink, dedupeKey, timeZone));
                         }
                     }
                 }
             }
         }
 
-        _logger.LogInformation("Calendar reminder evaluator produced {Count} notification(s) for tenant {TenantId}",
+        _logger.LogDebug("Calendar reminder evaluator produced {Count} notification(s) for tenant {TenantId}",
             notifications.Count, tenantId);
 
         return notifications;
     }
 
     private static NotificationItem BuildReminderNotification(
-        Guid userId, string title, DateTime startTimeUtc, string deepLink, TimeZoneInfo timeZone)
+        Guid userId, string title, DateTime startTimeUtc, string deepLink, string dedupeKey, TimeZoneInfo timeZone)
     {
         var localStart = TimeZoneInfo.ConvertTimeFromUtc(startTimeUtc, timeZone);
         var timeStr = localStart.ToString("h:mm tt", System.Globalization.CultureInfo.InvariantCulture);
@@ -159,7 +157,10 @@ public class CalendarEventEvaluator : INotificationEvaluator
                 TimeZoneLabel = zoneStr,
                 DeepLinkUrl = deepLink
             }
-        );
+        )
+        {
+            DedupeKey = dedupeKey
+        };
     }
 
     /// <summary>

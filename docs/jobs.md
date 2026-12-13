@@ -236,7 +236,7 @@ scheduler:
 The crontab is baked into the image at `/app/scheduler-crontab`:
 
 ```cron
-0 7 * * *     dotnet /app/Famick.HomeManagement.Web.dll run-job notifications-daily
+0 * * * *     dotnet /app/Famick.HomeManagement.Web.dll run-job notifications-daily
 */5 * * * *   dotnet /app/Famick.HomeManagement.Web.dll run-job calendar-reminders
 */15 * * * *  dotnet /app/Famick.HomeManagement.Web.dll run-job external-calendar-sync
 ```
@@ -296,12 +296,16 @@ log stream prefix per job-key.
 
 | Job key                  | Project       | Schedule (default)         | Lock TTL |
 | ------------------------ | ------------- | -------------------------- | -------- |
-| `notifications-daily`    | Jobs          | `0 7 * * *` (07:00 UTC)    | 1h       |
+| `notifications-daily`    | Jobs          | `0 * * * *` (hourly) ‡     | 1h       |
 | `calendar-reminders`     | Jobs          | `*/5 * * * *`              | 10m      |
 | `external-calendar-sync` | Jobs          | `*/15 * * * *`             | 30m      |
 | `verify-addresses`       | Cloud.Jobs    | `0 9 * * *` (09:00 UTC) †  | TBD      |
 
 † Cloud-only; not scheduled on self-hosted (the crontab omits it).
+
+‡ Each run sends the daily summaries only to households where it is
+`NotificationSettings:DailyLocalHour` (default 8) in their own time zone, so the job must run every
+hour for every household to get one.
 
 ---
 

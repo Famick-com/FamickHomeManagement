@@ -1,6 +1,7 @@
 using Famick.HomeManagement.Messaging.DTOs;
 using Famick.HomeManagement.Core.Configuration;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Core.Scheduling;
 using Famick.HomeManagement.Messaging.Interfaces;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Data;
@@ -19,6 +20,7 @@ public class ExpiryEvaluator : INotificationEvaluator
     private readonly HomeManagementDbContext _db;
     private readonly NotificationSettings _settings;
     private readonly ILogger<ExpiryEvaluator> _logger;
+    private readonly TimeProvider _time;
 
     public MessageType Type => MessageType.Expiry;
 
@@ -26,17 +28,34 @@ public class ExpiryEvaluator : INotificationEvaluator
         HomeManagementDbContext db,
         IOptions<NotificationSettings> settings,
         ILogger<ExpiryEvaluator> logger)
+        : this(db, settings, logger, TimeProvider.System)
+    {
+    }
+
+    public ExpiryEvaluator(
+        HomeManagementDbContext db,
+        IOptions<NotificationSettings> settings,
+        ILogger<ExpiryEvaluator> logger,
+        TimeProvider time)
     {
         _db = db;
         _settings = settings.Value;
         _logger = logger;
+        _time = time;
     }
 
     public async Task<IReadOnlyList<NotificationItem>> EvaluateAsync(
         Guid tenantId,
         CancellationToken cancellationToken = default)
     {
-        var today = DateTime.UtcNow.Date;
+        // The household's date, not UTC's: the summary goes out in the household's morning, which
+        // east of UTC+8 is still the previous day in UTC.
+        var timeZoneId = await _db.Tenants
+            .Where(t => t.Id == tenantId)
+            .Select(t => t.TimeZoneId)
+            .FirstOrDefaultAsync(cancellationToken);
+        var today = HouseholdTimeZone.LocalDate(_time.GetUtcNow().UtcDateTime, HouseholdTimeZone.Resolve(timeZoneId))
+            .ToDateTime(TimeOnly.MinValue);
         var defaultWarningDays = _settings.DefaultExpiryWarningDays;
 
         var expiringEntries = await _db.Stock

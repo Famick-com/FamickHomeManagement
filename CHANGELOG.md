@@ -3,6 +3,23 @@
 Release notes for the self-hosted Famick Home Management server, published as the Docker image
 [`mtherienfamick/homemanagement`](https://hub.docker.com/r/mtherienfamick/homemanagement).
 
+## Unreleased
+
+### Before you upgrade
+
+- **The daily summary moves to each household's morning.** The `notifications-daily` job now runs
+  every hour and sends the expiry, low-stock and task summaries only to households where it is
+  8 AM in their own time zone (set by `NotificationSettings:DailyLocalHour`). The crontab baked
+  into the image already runs it hourly. If you mount your own crontab, change its
+  `notifications-daily` line from `0 7 * * *` to `0 * * * *`; left daily, only households where
+  07:00 UTC is 8 AM get a summary.
+- **Calendar reminder emails are sent once.** With in-app notifications turned off for calendar
+  reminders, the reminder email used to repeat every five minutes until the event started. The
+  server now records each reminder it sends and doesn't send it again.
+- **Expect one repeat on the day you upgrade.** The record of what was sent starts empty, so the
+  first summary after the upgrade goes out even if nothing changed since the last one, and a
+  calendar reminder already sent shortly before the upgrade can be sent once more.
+
 ## 1.0.0 — 2026-11-06
 
 The first stable release. It follows `1.0.0-beta.13` (June 2026), so everything below is new to

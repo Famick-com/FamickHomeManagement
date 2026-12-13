@@ -77,10 +77,9 @@ public class CalendarRemindersJob : IJob
         var items = await calendarEvaluator.EvaluateAsync(tenantId, ct);
         if (items.Count == 0) return;
 
-        logger.LogInformation("Calendar reminder evaluator produced {Count} reminder(s) for tenant {TenantId}",
-            items.Count, tenantId);
-
+        var ledger = scope.ServiceProvider.GetRequiredService<INotificationDispatchLedger>();
         var messageService = scope.ServiceProvider.GetRequiredService<IMessageService>();
+        var sent = 0;
 
         foreach (var item in items)
         {
@@ -88,12 +87,21 @@ public class CalendarRemindersJob : IJob
 
             try
             {
+                // An open reminder window spans several runs; the ledger lets only the first one send.
+                if (item.DedupeKey is not null
+                    && !await ledger.TryClaimAsync(tenantId, item.UserId, item.Type, item.DedupeKey, cancellationToken: ct))
+                    continue;
+
                 await messageService.SendAsync(item.UserId, item.Type, item.Data, ct);
+                sent++;
             }
             catch (Exception ex)
             {
                 logger.LogError(ex, "Failed to send calendar reminder to user {UserId}", item.UserId);
             }
         }
+
+        if (sent > 0)
+            logger.LogInformation("Sent {Count} calendar reminder(s) for tenant {TenantId}", sent, tenantId);
     }
 }
