@@ -52,11 +52,12 @@ public class ExternalCalendarService : IExternalCalendarService
 
     public async Task<ExternalCalendarSubscriptionDto?> GetSubscriptionAsync(
         Guid subscriptionId,
+        Guid userId,
         CancellationToken cancellationToken = default)
     {
         var subscription = await _context.ExternalCalendarSubscriptions
             .Include(s => s.Events)
-            .FirstOrDefaultAsync(s => s.Id == subscriptionId, cancellationToken);
+            .FirstOrDefaultAsync(s => s.Id == subscriptionId && s.UserId == userId, cancellationToken);
 
         return subscription == null ? null : MapToDto(subscription);
     }
@@ -86,7 +87,8 @@ public class ExternalCalendarService : IExternalCalendarService
             Name = request.Name,
             IcsUrl = icsUrl,
             Color = request.Color,
-            SyncIntervalMinutes = request.SyncIntervalMinutes
+            SyncIntervalMinutes = request.SyncIntervalMinutes,
+            ReminderMinutesBefore = request.ReminderMinutesBefore
         }, cancellationToken);
         if (_fetcher.CheckUrl(new Uri(icsUrl)) is not null)
         {
@@ -115,6 +117,7 @@ public class ExternalCalendarService : IExternalCalendarService
             IcsUrl = icsUrl,
             Color = NormalizeColor(request.Color),
             SyncIntervalMinutes = request.SyncIntervalMinutes,
+            ReminderMinutesBefore = request.ReminderMinutesBefore > 0 ? request.ReminderMinutesBefore : null,
             IsActive = true
         };
 
@@ -129,20 +132,27 @@ public class ExternalCalendarService : IExternalCalendarService
 
     public async Task<ExternalCalendarSubscriptionDto> UpdateSubscriptionAsync(
         Guid subscriptionId,
+        Guid userId,
         UpdateExternalCalendarSubscriptionRequest request,
         CancellationToken cancellationToken = default)
     {
-        var subscription = await _context.ExternalCalendarSubscriptions
-            .Include(s => s.Events)
-            .FirstOrDefaultAsync(s => s.Id == subscriptionId, cancellationToken);
+        var subscription = await FindOwnedAsync(subscriptionId, userId, cancellationToken);
 
-        if (subscription == null)
-            throw new EntityNotFoundException(nameof(ExternalCalendarSubscription), subscriptionId);
+        if (request.ReminderMinutesBefore is < 0 or > CreateExternalCalendarSubscriptionRequestValidator.MaxReminderMinutes)
+        {
+            throw new ValidationException(new[]
+            {
+                new ValidationFailure(nameof(request.ReminderMinutesBefore),
+                    "Reminder cannot be more than 7 days (10080 minutes) before the event")
+            });
+        }
 
         subscription.Name = request.Name;
         subscription.Color = NormalizeColor(request.Color);
         subscription.IsActive = request.IsActive;
         subscription.SyncIntervalMinutes = request.SyncIntervalMinutes;
+        if (request.ReminderMinutesBefore.HasValue)
+            subscription.ReminderMinutesBefore = request.ReminderMinutesBefore > 0 ? request.ReminderMinutesBefore : null;
 
         await _context.SaveChangesAsync(cancellationToken);
 
@@ -153,14 +163,10 @@ public class ExternalCalendarService : IExternalCalendarService
 
     public async Task DeleteSubscriptionAsync(
         Guid subscriptionId,
+        Guid userId,
         CancellationToken cancellationToken = default)
     {
-        var subscription = await _context.ExternalCalendarSubscriptions
-            .Include(s => s.Events)
-            .FirstOrDefaultAsync(s => s.Id == subscriptionId, cancellationToken);
-
-        if (subscription == null)
-            throw new EntityNotFoundException(nameof(ExternalCalendarSubscription), subscriptionId);
+        var subscription = await FindOwnedAsync(subscriptionId, userId, cancellationToken);
 
         // EF Cascade delete will handle the events
         _context.ExternalCalendarSubscriptions.Remove(subscription);
@@ -170,21 +176,31 @@ public class ExternalCalendarService : IExternalCalendarService
             subscriptionId, subscription.Events.Count);
     }
 
-    public async Task SyncSubscriptionAsync(
+    public async Task<bool> SyncSubscriptionAsync(
         Guid subscriptionId,
+        Guid userId,
         CancellationToken cancellationToken = default)
     {
-        var subscription = await _context.ExternalCalendarSubscriptions
-            .Include(s => s.Events)
-            .FirstOrDefaultAsync(s => s.Id == subscriptionId, cancellationToken);
+        var subscription = await FindOwnedAsync(subscriptionId, userId, cancellationToken);
 
-        if (subscription == null)
-            throw new EntityNotFoundException(nameof(ExternalCalendarSubscription), subscriptionId);
-
-        await SyncSingleSubscriptionAsync(subscription, cancellationToken);
+        return await SyncSingleSubscriptionAsync(subscription, cancellationToken);
     }
 
-    public async Task SyncDueSubscriptionsAsync(
+    /// <summary>
+    /// A subscription is its owner's alone: the link can carry a private token, and the reminder
+    /// setting is personal. Someone else's is reported as not found rather than forbidden, so it
+    /// says nothing about what exists.
+    /// </summary>
+    private async Task<ExternalCalendarSubscription> FindOwnedAsync(
+        Guid subscriptionId, Guid userId, CancellationToken cancellationToken)
+    {
+        return await _context.ExternalCalendarSubscriptions
+            .Include(s => s.Events)
+            .FirstOrDefaultAsync(s => s.Id == subscriptionId && s.UserId == userId, cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(ExternalCalendarSubscription), subscriptionId);
+    }
+
+    public async Task<bool> SyncDueSubscriptionsAsync(
         CancellationToken cancellationToken = default)
     {
         var now = DateTime.UtcNow;
@@ -199,13 +215,14 @@ public class ExternalCalendarService : IExternalCalendarService
 
         _logger.LogInformation("Found {Count} external calendar subscription(s) due for sync", dueSubscriptions.Count);
 
+        var remindersChanged = false;
         foreach (var subscription in dueSubscriptions)
         {
             if (cancellationToken.IsCancellationRequested) break;
 
             try
             {
-                await SyncSingleSubscriptionAsync(subscription, cancellationToken);
+                remindersChanged |= await SyncSingleSubscriptionAsync(subscription, cancellationToken);
             }
             catch (Exception ex)
             {
@@ -213,6 +230,8 @@ public class ExternalCalendarService : IExternalCalendarService
                     subscription.Id, subscription.Name);
             }
         }
+
+        return remindersChanged;
     }
 
     /// <summary>How many upcoming occurrences a preview shows, and how far ahead it looks for them.</summary>
@@ -330,6 +349,13 @@ public class ExternalCalendarService : IExternalCalendarService
     private static readonly TimeSpan SyncWindowAhead = TimeSpan.FromDays(365);
 
     /// <summary>
+    /// How far ahead a reminder's fire time matters to the phone: the longest window the upcoming
+    /// reminder feed serves. Past occurrences leaving the sync window, or ones arriving at its far
+    /// end, change nothing the phone has scheduled.
+    /// </summary>
+    private static readonly TimeSpan ReminderHorizon = TimeSpan.FromDays(31);
+
+    /// <summary>
     /// The next occurrences across the feed, soonest first. Each series contributes its next
     /// occurrence; see <see cref="FeedRecurrence"/> for how series, moved and cancelled instances,
     /// and costly rules are handled.
@@ -348,7 +374,11 @@ public class ExternalCalendarService : IExternalCalendarService
             })
             .ToList();
 
-    private async Task SyncSingleSubscriptionAsync(
+    /// <summary>
+    /// Fetches the feed and upserts its events. Returns true when the subscription has reminders
+    /// on and its events changed, so the owner's phone needs to reschedule them.
+    /// </summary>
+    private async Task<bool> SyncSingleSubscriptionAsync(
         ExternalCalendarSubscription subscription,
         CancellationToken cancellationToken)
     {
@@ -429,6 +459,13 @@ public class ExternalCalendarService : IExternalCalendarService
                 CalendarLimits.MaxOccurrencesPerEvent, keepSinglesOutsideWindow: true, _logger);
 
             var capped = false;
+            var eventsChanged = false;
+            // Judged by when the reminder fires, as the feed does: with a long lead, an event starting
+            // beyond the horizon can have its reminder inside it.
+            var lead = TimeSpan.FromMinutes(subscription.ReminderMinutesBefore ?? 0);
+            // Compared without subtracting from the start, which a feed can date as early as year 1.
+            bool AffectsReminders(DateTime startUtc, bool isAllDay) =>
+                !isAllDay && startUtc > now + lead && startUtc <= now + ReminderHorizon + lead;
             foreach (var instance in instances)
             {
                 if (processedUids.Contains(instance.Key))
@@ -444,6 +481,11 @@ public class ExternalCalendarService : IExternalCalendarService
                 if (existingEvents.TryGetValue(instance.Key, out var existing))
                 {
                     // Update existing event
+                    eventsChanged |= (existing.Title != instance.Title
+                            || existing.StartTimeUtc != instance.StartTimeUtc
+                            || existing.IsAllDay != instance.IsAllDay)
+                        && (AffectsReminders(existing.StartTimeUtc, existing.IsAllDay)
+                            || AffectsReminders(instance.StartTimeUtc, instance.IsAllDay));
                     existing.Title = instance.Title;
                     existing.StartTimeUtc = instance.StartTimeUtc;
                     existing.EndTimeUtc = instance.EndTimeUtc;
@@ -452,6 +494,7 @@ public class ExternalCalendarService : IExternalCalendarService
                 else
                 {
                     // Create new event
+                    eventsChanged |= AffectsReminders(instance.StartTimeUtc, instance.IsAllDay);
                     _context.ExternalCalendarEvents.Add(new ExternalCalendarEvent
                     {
                         Id = Guid.NewGuid(),
@@ -489,6 +532,9 @@ public class ExternalCalendarService : IExternalCalendarService
 
             _logger.LogInformation("Synced subscription {Id}: {EventCount} events kept, {RemovedCount} removed",
                 subscription.Id, processedUids.Count, toRemove.Count);
+
+            eventsChanged |= toRemove.Any(e => AffectsReminders(e.StartTimeUtc, e.IsAllDay));
+            return eventsChanged && subscription.ReminderMinutesBefore > 0;
         }
         catch (OutboundFetchException ex)
         {
@@ -496,15 +542,40 @@ public class ExternalCalendarService : IExternalCalendarService
             subscription.LastSyncStatus = DescribeFetchFailure(ex);
             subscription.LastSyncedAt = DateTime.UtcNow;
             await _context.SaveChangesAsync(cancellationToken);
+            return false;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             // The exception text stays in the log. It can carry internal detail, and the
             // status goes back to the caller (issue #107).
             _logger.LogError(ex, "Error syncing subscription {Id}: {Message}", subscription.Id, ex.Message);
+            // A failed save leaves the event changes tracked. Saving the status would commit them
+            // after all, with no reminder nudge; dropped, the next sync makes them again and nudges.
+            DiscardEventChanges(subscription);
             subscription.LastSyncStatus = "Error: the calendar feed could not be read";
             subscription.LastSyncedAt = DateTime.UtcNow;
             await _context.SaveChangesAsync(cancellationToken);
+            return false;
+        }
+    }
+
+    private void DiscardEventChanges(ExternalCalendarSubscription subscription)
+    {
+        foreach (var entry in _context.ChangeTracker.Entries<ExternalCalendarEvent>().ToList())
+        {
+            switch (entry.State)
+            {
+                case EntityState.Added:
+                    entry.State = EntityState.Detached;
+                    // Still in the navigation, it would be found and added again on the next save.
+                    subscription.Events.Remove(entry.Entity);
+                    break;
+                case EntityState.Modified:
+                case EntityState.Deleted:
+                    entry.CurrentValues.SetValues(entry.OriginalValues);
+                    entry.State = EntityState.Unchanged;
+                    break;
+            }
         }
     }
 
@@ -575,6 +646,7 @@ public class ExternalCalendarService : IExternalCalendarService
             LastSyncedAt = subscription.LastSyncedAt,
             LastSyncStatus = subscription.LastSyncStatus,
             IsActive = subscription.IsActive,
+            ReminderMinutesBefore = subscription.ReminderMinutesBefore,
             EventCount = subscription.Events.Count
         };
     }

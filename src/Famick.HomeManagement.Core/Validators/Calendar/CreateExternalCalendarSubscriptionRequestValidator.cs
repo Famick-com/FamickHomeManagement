@@ -23,7 +23,15 @@ public class CreateExternalCalendarSubscriptionRequestValidator : AbstractValida
         RuleFor(x => x.SyncIntervalMinutes)
             .GreaterThanOrEqualTo(15).WithMessage("Sync interval must be at least 15 minutes")
             .LessThanOrEqualTo(1440).WithMessage("Sync interval cannot exceed 24 hours (1440 minutes)");
+
+        RuleFor(x => x.ReminderMinutesBefore)
+            .InclusiveBetween(0, MaxReminderMinutes)
+            .WithMessage("Reminder cannot be more than 7 days (10080 minutes) before the event")
+            .When(x => x.ReminderMinutesBefore.HasValue);
     }
+
+    /// <summary>The same limit a household event's reminder has.</summary>
+    public const int MaxReminderMinutes = 10080;
 
     private static bool BeAValidUrl(string url)
     {

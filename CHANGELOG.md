@@ -20,6 +20,14 @@ Release notes for the self-hosted Famick Home Management server, published as th
   first summary after the upgrade goes out even if nothing changed since the last one, and a
   calendar reminder already sent shortly before the upgrade can be sent once more.
 
+### New
+
+- **Reminders for subscribed calendars.** A calendar you subscribe to (a work Google or
+  Microsoft 365 calendar, for example) can now remind you before its events. It is off by default,
+  since those calendars usually remind you in their own app; turn it on per calendar under
+  External Calendars. Only the calendar's owner is reminded, and all-day events are skipped.
+- **A subscribed calendar can only be viewed, changed, synced or removed by the member who added it.**
+
 ## 1.0.0 — 2026-11-06
 
 The first stable release. It follows `1.0.0-beta.13` (June 2026), so everything below is new to

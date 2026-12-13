@@ -6,6 +6,7 @@ using Famick.HomeManagement.Infrastructure.Data;
 using Famick.HomeManagement.Infrastructure.Services;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -155,6 +156,89 @@ public class ExternalCalendarSyncTests
         (await AllEvents()).Select(e => e.Title).Should().Equal("Offsite");
     }
 
+    // ---- What a sync tells the phone -----------------------------------------------------------
+
+    [Fact]
+    public async Task A_sync_reports_a_reminder_change_only_with_reminders_on()
+    {
+        Serve(Feed(Event("once", "Review", DateTime.UtcNow.AddDays(2), TimeSpan.FromHours(1))));
+
+        (await SyncAsync()).Should().BeFalse("reminders are off, so the phone has nothing to reschedule");
+
+        await SetReminderAsync(15);
+        Serve(Feed(Event("once", "Review", DateTime.UtcNow.Date.AddDays(3).AddHours(15), TimeSpan.FromHours(1))));
+        (await SyncAsync()).Should().BeTrue("the event moved and reminders are on");
+    }
+
+    [Fact]
+    public async Task An_unchanged_feed_or_a_change_outside_the_reminder_window_reports_nothing()
+    {
+        await SetReminderAsync(15);
+        var upcoming = Event("once", "Review", DateTime.UtcNow.Date.AddDays(2).AddHours(15), TimeSpan.FromHours(1));
+        Serve(Feed(upcoming));
+        (await SyncAsync()).Should().BeTrue("a new upcoming event is a new reminder");
+
+        (await SyncAsync()).Should().BeFalse("nothing changed");
+
+        Serve(Feed(upcoming,
+            Event("past", "Retro", DateTime.UtcNow.AddDays(-5), TimeSpan.FromHours(1)),
+            Event("far", "Offsite", DateTime.UtcNow.AddDays(200), TimeSpan.FromHours(8)),
+            "BEGIN:VEVENT\r\nUID:allday\r\nSUMMARY:Holiday\r\n" +
+            $"DTSTART;VALUE=DATE:{DateTime.UtcNow.AddDays(3):yyyyMMdd}\r\nDTEND;VALUE=DATE:{DateTime.UtcNow.AddDays(4):yyyyMMdd}\r\n" +
+            "END:VEVENT\r\n"));
+        (await SyncAsync()).Should().BeFalse("past, far-off and all-day events have no reminder on the phone");
+    }
+
+    [Fact]
+    public async Task A_long_lead_counts_an_event_by_when_its_reminder_fires()
+    {
+        // A week's lead puts the reminder for an event 35 days out inside the feed's 31 days.
+        await SetReminderAsync(10080);
+        Serve(Feed(Event("once", "Conference", DateTime.UtcNow.Date.AddDays(35).AddHours(15), TimeSpan.FromHours(8))));
+        await SyncAsync();
+
+        Serve(Feed(Event("once", "Conference", DateTime.UtcNow.Date.AddDays(35).AddHours(17), TimeSpan.FromHours(8))));
+
+        (await SyncAsync()).Should().BeTrue("the phone has that reminder scheduled already");
+    }
+
+    [Fact]
+    public async Task A_failed_save_keeps_no_event_changes_so_the_next_sync_still_nudges()
+    {
+        await SetReminderAsync(15);
+        Serve(Feed(Event("once", "Review", DateTime.UtcNow.Date.AddDays(2).AddHours(15), TimeSpan.FromHours(1))));
+
+        (await SyncAsync(new FailFirstSave())).Should().BeFalse();
+        (await AllEvents()).Should().BeEmpty("the failed sync's events weren't committed with its status");
+        await using (var db = Context())
+            (await db.ExternalCalendarSubscriptions.SingleAsync()).LastSyncStatus.Should().StartWith("Error");
+
+        (await SyncAsync()).Should().BeTrue("the change is made, and reported, by the next sync");
+    }
+
+    [Fact]
+    public async Task An_event_dated_in_year_one_does_not_break_the_sync()
+    {
+        await SetReminderAsync(10080);
+        Serve(Feed(Event("ancient", "Ancient", new DateTime(1, 1, 2, 0, 0, 0, DateTimeKind.Utc), TimeSpan.FromHours(1)),
+            Event("once", "Review", DateTime.UtcNow.Date.AddDays(10).AddHours(15), TimeSpan.FromHours(1))));
+
+        (await SyncAsync()).Should().BeTrue("the review's reminder, a week ahead of it, is still to come");
+        (await AllEvents()).Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task A_removed_upcoming_event_reports_a_change()
+    {
+        await SetReminderAsync(15);
+        Serve(Feed(Event("once", "Review", DateTime.UtcNow.Date.AddDays(2).AddHours(15), TimeSpan.FromHours(1))));
+        await SyncAsync();
+
+        Serve(Feed());
+
+        (await SyncAsync()).Should().BeTrue("the phone still has the reminder scheduled");
+    }
+
     [Fact]
     public void A_very_long_UID_still_gets_a_key_that_fits()
     {
@@ -164,11 +248,18 @@ public class ExternalCalendarSyncTests
         key.Should().EndWith("#20261207T150000Z");
     }
 
-    private async Task SyncAsync()
+    private async Task<bool> SyncAsync(params IInterceptor[] interceptors)
+    {
+        await using var db = Context(interceptors);
+        return await new ExternalCalendarService(db, _fetcher.Object, Options.Create(_settings),
+            NullLogger<ExternalCalendarService>.Instance).SyncSubscriptionAsync(_subscriptionId, _userId);
+    }
+
+    private async Task SetReminderAsync(int? minutes)
     {
         await using var db = Context();
-        await new ExternalCalendarService(db, _fetcher.Object, Options.Create(_settings),
-            NullLogger<ExternalCalendarService>.Instance).SyncSubscriptionAsync(_subscriptionId);
+        (await db.ExternalCalendarSubscriptions.SingleAsync()).ReminderMinutesBefore = minutes;
+        await db.SaveChangesAsync();
     }
 
     private void Serve(string feed) =>
@@ -191,13 +282,31 @@ public class ExternalCalendarSyncTests
         return await db.ExternalCalendarEvents.OrderBy(e => e.StartTimeUtc).ToListAsync();
     }
 
-    private HomeManagementDbContext Context()
+    private HomeManagementDbContext Context(params IInterceptor[] interceptors)
     {
         var tenantProvider = new Mock<ITenantProvider>();
         tenantProvider.Setup(t => t.TenantId).Returns(_tenantId);
         return new HomeManagementDbContext(
-            new DbContextOptionsBuilder<HomeManagementDbContext>().UseInMemoryDatabase(_databaseName).Options,
+            new DbContextOptionsBuilder<HomeManagementDbContext>()
+                .UseInMemoryDatabase(_databaseName)
+                .AddInterceptors(interceptors)
+                .Options,
             tenantProvider.Object);
+    }
+
+    /// <summary>Fails the first save, as a database that drops and recovers would.</summary>
+    private sealed class FailFirstSave : SaveChangesInterceptor
+    {
+        private bool _failed;
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (_failed)
+                return ValueTask.FromResult(result);
+            _failed = true;
+            throw new DbUpdateException("connection lost");
+        }
     }
 
     private static string Feed(params string[] events) =>

@@ -14,5 +14,8 @@ public class ExternalCalendarSubscriptionDto
     public DateTime? LastSyncedAt { get; set; }
     public string? LastSyncStatus { get; set; }
     public bool IsActive { get; set; }
+
+    /// <summary>Minutes before each timed event the owner is reminded, or null for no reminders.</summary>
+    public int? ReminderMinutesBefore { get; set; }
     public int EventCount { get; set; }
 }

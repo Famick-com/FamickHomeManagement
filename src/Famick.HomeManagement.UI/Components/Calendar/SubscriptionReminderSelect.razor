@@ -1,0 +1,34 @@
+@inject ILocalizer L
+
+@* A subscribed calendar's reminder: off unless its owner turns it on, since a work calendar usually
+   reminds through its own app already. *@
+<MudSelect T="int?" Value="Value" ValueChanged="ValueChanged"
+           Label="@L["calendar.subscriptions.reminder"]"
+           HelperText="@L["calendar.subscriptions.reminderHelp"]"
+           Variant="Variant.Outlined"
+           Dense="true">
+    <MudSelectItem T="int?" Value="@((int?)null)">@L["calendar.subscriptions.reminderOff"]</MudSelectItem>
+    @foreach (var minutes in Choices)
+    {
+        <MudSelectItem T="int?" Value="@((int?)minutes)">@Describe(minutes)</MudSelectItem>
+    }
+</MudSelect>
+
+@code {
+    [Parameter] public int? Value { get; set; }
+    [Parameter] public EventCallback<int?> ValueChanged { get; set; }
+
+    private static readonly int[] StandardChoices = [5, 10, 15, 30, 60, 1440];
+
+    // A value set elsewhere (the API allows any minute count) still shows as itself.
+    private IEnumerable<int> Choices => Value is int current && !StandardChoices.Contains(current)
+        ? StandardChoices.Append(current).Order()
+        : StandardChoices;
+
+    private string Describe(int minutes) => minutes switch
+    {
+        _ when minutes % 1440 == 0 => L["calendar.event.reminderDays", minutes / 1440],
+        _ when minutes % 60 == 0 => L["calendar.event.reminderHours", minutes / 60],
+        _ => L["calendar.event.reminderMinutes", minutes]
+    };
+}

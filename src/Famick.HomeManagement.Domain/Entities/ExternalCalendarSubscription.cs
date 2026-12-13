@@ -50,6 +50,12 @@ public class ExternalCalendarSubscription : BaseEntity, ITenantEntity
     /// </summary>
     public bool IsActive { get; set; } = true;
 
+    /// <summary>
+    /// Minutes before each timed event to remind the subscription's owner, or null for no reminders.
+    /// Off by default: a subscribed calendar usually alerts through its own app already.
+    /// </summary>
+    public int? ReminderMinutesBefore { get; set; }
+
     #region Navigation Properties
 
     public virtual User? User { get; set; }

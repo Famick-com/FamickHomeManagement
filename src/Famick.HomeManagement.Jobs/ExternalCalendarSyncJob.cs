@@ -66,6 +66,11 @@ public class ExternalCalendarSyncJob : IJob
         tenantProvider.SetTenantId(tenantId);
 
         var externalCalendarService = scope.ServiceProvider.GetRequiredService<IExternalCalendarService>();
-        await externalCalendarService.SyncDueSubscriptionsAsync(ct);
+        if (await externalCalendarService.SyncDueSubscriptionsAsync(ct))
+        {
+            // Only when a calendar with reminders on changed, so an ordinary sync sends nothing.
+            var reminderSyncPush = scope.ServiceProvider.GetRequiredService<IReminderSyncPushService>();
+            await reminderSyncPush.NotifyRemindersChangedAsync(tenantId, ct);
+        }
     }
 }

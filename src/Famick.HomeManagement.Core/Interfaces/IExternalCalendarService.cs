@@ -15,10 +15,12 @@ public interface IExternalCalendarService
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Gets a single subscription by ID.
+    /// Gets one of <paramref name="userId"/>'s subscriptions, or null when it doesn't exist or
+    /// belongs to someone else.
     /// </summary>
     Task<ExternalCalendarSubscriptionDto?> GetSubscriptionAsync(
         Guid subscriptionId,
+        Guid userId,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -30,23 +32,24 @@ public interface IExternalCalendarService
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Updates an external calendar subscription.
+    /// Updates one of <paramref name="userId"/>'s subscriptions. A subscription belonging to
+    /// someone else is reported as not found.
     /// </summary>
     Task<ExternalCalendarSubscriptionDto> UpdateSubscriptionAsync(
         Guid subscriptionId,
+        Guid userId,
         UpdateExternalCalendarSubscriptionRequest request,
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Deletes an external calendar subscription and all its imported events.
+    /// Deletes one of <paramref name="userId"/>'s subscriptions and all its imported events. A
+    /// subscription belonging to someone else is reported as not found.
     /// </summary>
     Task DeleteSubscriptionAsync(
         Guid subscriptionId,
+        Guid userId,
         CancellationToken cancellationToken = default);
 
-    /// <summary>
-    /// Syncs a single subscription by fetching its ICS feed and upserting events.
-    /// </summary>
     /// <summary>
     /// Cleans up a pasted calendar link and fetches it without saving anything, returning the feed's
     /// name and next events, or why it can't be subscribed to.
@@ -55,13 +58,20 @@ public interface IExternalCalendarService
         PreviewExternalCalendarRequest request,
         CancellationToken cancellationToken = default);
 
-    Task SyncSubscriptionAsync(
+    /// <summary>
+    /// Syncs one of <paramref name="userId"/>'s subscriptions by fetching its ICS feed and
+    /// upserting events. Returns whether its reminders changed: it has reminders on and the sync
+    /// changed its events.
+    /// </summary>
+    Task<bool> SyncSubscriptionAsync(
         Guid subscriptionId,
+        Guid userId,
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Syncs all subscriptions that are due for sync (based on their sync interval).
+    /// Syncs all subscriptions that are due for sync (based on their sync interval). Returns
+    /// whether any subscription with reminders on had its events changed.
     /// </summary>
-    Task SyncDueSubscriptionsAsync(
+    Task<bool> SyncDueSubscriptionsAsync(
         CancellationToken cancellationToken = default);
 }

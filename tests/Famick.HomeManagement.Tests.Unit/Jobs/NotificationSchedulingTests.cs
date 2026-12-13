@@ -232,6 +232,27 @@ public class NotificationSchedulingTests : IDisposable
             It.IsAny<IMessageData>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
+    [Fact]
+    public async Task CalendarJob_SubscribedCalendar_RemindsOnlyItsOwner_Once()
+    {
+        var (tenantId, ownerId) = (SeedHousehold("UTC"), _households[^1].UserId);
+        var otherMemberId = SeedMember(tenantId);
+        var start = CalendarNow.UtcDateTime.AddMinutes(10);
+        SeedSubscription(tenantId, ownerId, reminderMinutes: 15,
+            ("Design review", start, false), ("Company holiday", start.AddMinutes(1), true));
+        SeedSubscription(tenantId, otherMemberId, reminderMinutes: null, ("Reminders off", start, false));
+        using var sp = WithRealCalendarEvaluator(CalendarNow);
+
+        await CalendarJob(sp).RunJob(NullLogger.Instance, CancellationToken.None);
+        await CalendarJob(sp).RunJob(NullLogger.Instance, CancellationToken.None);
+
+        _messages.Verify(m => m.SendAsync(ownerId, MessageType.CalendarReminder,
+            It.Is<IMessageData>(d => ((CalendarReminderData)d).EventTitle == "Design review"),
+            It.IsAny<CancellationToken>()), Times.Once);
+        _messages.Verify(m => m.SendAsync(It.IsAny<Guid>(), MessageType.CalendarReminder,
+            It.IsAny<IMessageData>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     // ---- Ledger ----------------------------------------------------------------------------------
 
     [Fact]
@@ -282,6 +303,38 @@ public class NotificationSchedulingTests : IDisposable
         db.SaveChanges();
         _households.Add((tenantId, userId));
         return tenantId;
+    }
+
+    private Guid SeedMember(Guid tenantId)
+    {
+        var userId = Guid.NewGuid();
+        using var scope = _sp.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<HomeManagementDbContext>();
+        db.Users.Add(new User { Id = userId, TenantId = tenantId, IsActive = true });
+        db.SaveChanges();
+        return userId;
+    }
+
+    private void SeedSubscription(Guid tenantId, Guid ownerId, int? reminderMinutes,
+        params (string Title, DateTime StartUtc, bool IsAllDay)[] events)
+    {
+        using var scope = _sp.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<HomeManagementDbContext>();
+        var subscriptionId = Guid.NewGuid();
+        db.ExternalCalendarSubscriptions.Add(new ExternalCalendarSubscription
+        {
+            Id = subscriptionId, TenantId = tenantId, UserId = ownerId, Name = "Work",
+            IcsUrl = "https://calendar.example.org/work.ics", ReminderMinutesBefore = reminderMinutes
+        });
+        foreach (var (title, startUtc, isAllDay) in events)
+        {
+            db.ExternalCalendarEvents.Add(new ExternalCalendarEvent
+            {
+                Id = Guid.NewGuid(), SubscriptionId = subscriptionId, ExternalUid = $"{title}@example.org",
+                Title = title, StartTimeUtc = startUtc, EndTimeUtc = startUtc.AddHours(1), IsAllDay = isAllDay
+            });
+        }
+        db.SaveChanges();
     }
 
     private Guid SeedEvent(Guid tenantId, Guid userId, DateTime startUtc, int reminderMinutes, string? recurrenceRule = null)

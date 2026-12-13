@@ -67,6 +67,26 @@ public class JobHappyPathTests
         lockHandleMock.Verify(x => x.DisposeAsync(), Times.Once);
     }
 
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 0)]
+    public async Task ExternalCalendarSyncJob_NudgesPhonesOnlyWhenRemindersChanged(bool remindersChanged, int pushes)
+    {
+        var (lockMock, _) = BuildLockAcquired();
+        var dbName = $"jobs-{Guid.NewGuid()}";
+        var sp = BuildServiceProvider(dbName, registerTenantWork: true);
+        await SeedTenantsAsync(sp, 1, dbName);
+        sp.GetRequiredService<Mock<IExternalCalendarService>>()
+            .Setup(x => x.SyncDueSubscriptionsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(remindersChanged);
+
+        await new ExternalCalendarSyncJob(sp.GetRequiredService<IServiceScopeFactory>(), lockMock.Object)
+            .RunJob(NullLogger.Instance, CancellationToken.None);
+
+        sp.GetRequiredService<Mock<IReminderSyncPushService>>().Verify(
+            x => x.NotifyRemindersChangedAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Exactly(pushes));
+    }
+
     [Fact]
     public async Task NotificationsDailyJob_IteratesEachTenantInItsOwnScope()
     {
@@ -161,6 +181,13 @@ public class JobHappyPathTests
             services.AddScoped(_ => new Mock<INotificationService>().Object);
             services.AddScoped(_ => new Mock<INotificationDispatchLedger>().Object);
             services.AddScoped(_ => new Mock<Famick.HomeManagement.Messaging.Interfaces.IMessageService>().Object);
+
+            var calendarMock = new Mock<IExternalCalendarService>();
+            services.AddSingleton(calendarMock);
+            services.AddScoped(_ => calendarMock.Object);
+            var pushMock = new Mock<IReminderSyncPushService>();
+            services.AddSingleton(pushMock);
+            services.AddScoped(_ => pushMock.Object);
         }
 
         return services.BuildServiceProvider();

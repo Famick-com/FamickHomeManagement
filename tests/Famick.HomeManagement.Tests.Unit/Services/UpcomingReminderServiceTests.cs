@@ -441,6 +441,70 @@ public class UpcomingReminderServiceTests : IDisposable
         expiry.Key.Should().Be("exp:2026-12-15");
     }
 
+    // ---- Subscribed calendars ---------------------------------------------------------------
+
+    private static readonly DateTimeOffset SubscriptionNow = DateTimeOffset.Parse("2026-12-14T15:00:00Z");
+
+    private Guid SeedSubscription(IServiceScope scope, Guid ownerId, int? reminderMinutes,
+        params (string Title, DateTime StartUtc, bool IsAllDay)[] events)
+    {
+        var db = scope.ServiceProvider.GetRequiredService<HomeManagementDbContext>();
+        var subscriptionId = Guid.NewGuid();
+        db.ExternalCalendarSubscriptions.Add(new ExternalCalendarSubscription
+        {
+            Id = subscriptionId, TenantId = TenantId, UserId = ownerId, Name = "Work",
+            IcsUrl = "https://calendar.example.org/work.ics", ReminderMinutesBefore = reminderMinutes
+        });
+        foreach (var (title, startUtc, isAllDay) in events)
+        {
+            db.ExternalCalendarEvents.Add(new ExternalCalendarEvent
+            {
+                Id = Guid.NewGuid(), SubscriptionId = subscriptionId, ExternalUid = $"{title}@example.org",
+                Title = title, StartTimeUtc = startUtc, EndTimeUtc = startUtc.AddHours(1), IsAllDay = isAllDay
+            });
+        }
+        db.SaveChanges();
+        return subscriptionId;
+    }
+
+    [Fact]
+    public async Task GetUpcoming_SubscribedCalendar_RemindsItsOwnerOfTimedEvents()
+    {
+        var start = new DateTime(2026, 12, 16, 15, 0, 0, DateTimeKind.Utc);
+        Guid subscriptionId;
+        using (var scope = _serviceProvider.CreateScope())
+            subscriptionId = SeedSubscription(scope, UserId, 15,
+                ("Design review", start, false), ("Company holiday", start.Date.AddDays(1), true));
+
+        using var scope2 = _serviceProvider.CreateScope();
+        var result = await CreateService(scope2, time: new ManualClock(SubscriptionNow))
+            .GetUpcomingAsync(TenantId, UserId, days: 14);
+
+        var reminder = result.Should().ContainSingle(r => r.Type == MessageType.CalendarReminder,
+            "the all-day event has no time to be reminded of").Subject;
+        reminder.Title.Should().Be("Upcoming: Design review");
+        reminder.FireAtUtc.Should().Be(start.AddMinutes(-15));
+        reminder.TimeSensitive.Should().BeTrue();
+        reminder.Key.Should().StartWith($"ext:{subscriptionId}:").And.EndWith(start.ToString("o"));
+    }
+
+    [Fact]
+    public async Task GetUpcoming_SubscribedCalendar_NothingForOtherMembersOrWithRemindersOff()
+    {
+        var start = new DateTime(2026, 12, 16, 15, 0, 0, DateTimeKind.Utc);
+        using (var scope = _serviceProvider.CreateScope())
+        {
+            SeedSubscription(scope, Guid.NewGuid(), 15, ("Someone else's meeting", start, false));
+            SeedSubscription(scope, UserId, null, ("Meeting with reminders off", start, false));
+        }
+
+        using var scope2 = _serviceProvider.CreateScope();
+        var result = await CreateService(scope2, time: new ManualClock(SubscriptionNow))
+            .GetUpcomingAsync(TenantId, UserId, days: 14);
+
+        result.Should().NotContain(r => r.Type == MessageType.CalendarReminder);
+    }
+
     [Fact]
     public async Task GetUpcoming_RespectsPushDisabledPreference()
     {

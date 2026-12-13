@@ -1,6 +1,7 @@
 using Famick.HomeManagement.Messaging.DTOs;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Core.Scheduling;
+using Famick.HomeManagement.Core.Validators.Calendar;
 using Famick.HomeManagement.Messaging.Interfaces;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Data;
@@ -129,10 +130,45 @@ public class CalendarEventEvaluator : INotificationEvaluator
             }
         }
 
+        notifications.AddRange(await EvaluateSubscribedCalendarsAsync(tenantId, now, timeZone, cancellationToken));
+
         _logger.LogDebug("Calendar reminder evaluator produced {Count} notification(s) for tenant {TenantId}",
             notifications.Count, tenantId);
 
         return notifications;
+    }
+
+    /// <summary>
+    /// Reminders for subscribed calendars that have them turned on. They go to the subscription's
+    /// owner only, since it is their calendar, and skip all-day events.
+    /// </summary>
+    private async Task<List<NotificationItem>> EvaluateSubscribedCalendarsAsync(
+        Guid tenantId, DateTime now, TimeZoneInfo timeZone, CancellationToken cancellationToken)
+    {
+        var latestStart = now.AddMinutes(CreateExternalCalendarSubscriptionRequestValidator.MaxReminderMinutes);
+        var candidates = await _db.ExternalCalendarEvents
+            .AsNoTracking()
+            .Where(e => e.Subscription!.TenantId == tenantId
+                && e.Subscription.IsActive
+                && e.Subscription.ReminderMinutesBefore > 0)
+            .Where(e => !e.IsAllDay && e.StartTimeUtc > now && e.StartTimeUtc <= latestStart)
+            .Select(e => new
+            {
+                e.Id,
+                e.SubscriptionId,
+                e.Title,
+                e.StartTimeUtc,
+                OwnerId = e.Subscription!.UserId,
+                ReminderMinutes = e.Subscription.ReminderMinutesBefore!.Value
+            })
+            .ToListAsync(cancellationToken);
+
+        return candidates
+            .Where(e => now >= e.StartTimeUtc.AddMinutes(-e.ReminderMinutes))
+            .Select(e => BuildReminderNotification(
+                e.OwnerId, e.Title, e.StartTimeUtc, "/calendar",
+                CalendarReminderKeys.External(e.SubscriptionId, e.Id, e.StartTimeUtc), timeZone))
+            .ToList();
     }
 
     private static NotificationItem BuildReminderNotification(

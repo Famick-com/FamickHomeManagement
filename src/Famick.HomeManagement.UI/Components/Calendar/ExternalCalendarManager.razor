@@ -110,6 +110,7 @@
                              Label="@L["calendar.subscriptions.syncInterval"]"
                              Min="15" Max="1440"
                              Variant="Variant.Outlined" />
+            <SubscriptionReminderSelect @bind-Value="_formReminderMinutes" />
         </MudStack>
     </DialogContent>
     <DialogActions>
@@ -144,6 +145,7 @@
     private string _formIcsUrl = string.Empty;
     private string? _formColor = "#9E9E9E";
     private int _formSyncInterval = 60;
+    private int? _formReminderMinutes;
 
     internal static readonly List<(string Hex, string Name)> SubscriptionColors = new()
     {
@@ -194,6 +196,7 @@
         _formIcsUrl = sub.IcsUrl;
         _formColor = sub.Color;
         _formSyncInterval = sub.SyncIntervalMinutes;
+        _formReminderMinutes = sub.ReminderMinutesBefore;
         _dialogVisible = true;
     }
 
@@ -214,7 +217,9 @@
                 Name = _formName,
                 Color = _formColor,
                 IsActive = _editingSub.IsActive,
-                SyncIntervalMinutes = _formSyncInterval
+                SyncIntervalMinutes = _formSyncInterval,
+                // 0 turns reminders off; null would leave them as they were.
+                ReminderMinutesBefore = _formReminderMinutes ?? 0
             };
             var result = await ApiClient.PutAsync<UpdateExternalCalendarSubscriptionRequest, ExternalCalendarSubscriptionDto>(
                 $"api/v1/calendar/subscriptions/{_editingSub.Id}", request);
