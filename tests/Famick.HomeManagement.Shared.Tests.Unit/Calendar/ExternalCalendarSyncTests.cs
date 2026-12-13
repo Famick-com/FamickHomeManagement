@@ -189,6 +189,19 @@ public class ExternalCalendarSyncTests
     }
 
     [Fact]
+    public async Task A_long_lead_counts_an_event_by_when_its_reminder_fires()
+    {
+        // A week's lead puts the reminder for an event 35 days out inside the feed's 31 days.
+        await SetReminderAsync(10080);
+        Serve(Feed(Event("once", "Conference", DateTime.UtcNow.Date.AddDays(35).AddHours(15), TimeSpan.FromHours(8))));
+        await SyncAsync();
+
+        Serve(Feed(Event("once", "Conference", DateTime.UtcNow.Date.AddDays(35).AddHours(17), TimeSpan.FromHours(8))));
+
+        (await SyncAsync()).Should().BeTrue("the phone has that reminder scheduled already");
+    }
+
+    [Fact]
     public async Task A_removed_upcoming_event_reports_a_change()
     {
         await SetReminderAsync(15);

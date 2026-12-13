@@ -349,7 +349,7 @@ public class ExternalCalendarService : IExternalCalendarService
     private static readonly TimeSpan SyncWindowAhead = TimeSpan.FromDays(365);
 
     /// <summary>
-    /// How far ahead a change matters to the phone's reminders: the longest window the upcoming
+    /// How far ahead a reminder's fire time matters to the phone: the longest window the upcoming
     /// reminder feed serves. Past occurrences leaving the sync window, or ones arriving at its far
     /// end, change nothing the phone has scheduled.
     /// </summary>
@@ -460,8 +460,11 @@ public class ExternalCalendarService : IExternalCalendarService
 
             var capped = false;
             var eventsChanged = false;
+            // Judged by when the reminder fires, as the feed does: with a long lead, an event starting
+            // beyond the horizon can have its reminder inside it.
+            var lead = TimeSpan.FromMinutes(subscription.ReminderMinutesBefore ?? 0);
             bool AffectsReminders(DateTime startUtc, bool isAllDay) =>
-                !isAllDay && startUtc > now && startUtc <= now + ReminderHorizon;
+                !isAllDay && startUtc - lead > now && startUtc - lead <= now + ReminderHorizon;
             foreach (var instance in instances)
             {
                 if (processedUids.Contains(instance.Key))
