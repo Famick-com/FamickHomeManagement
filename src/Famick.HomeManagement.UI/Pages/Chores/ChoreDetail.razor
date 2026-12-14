@@ -95,22 +95,19 @@ else
                                              ReadOnly="@(!CanEdit)" />
                         }
 
-                        @if (_model.PeriodType != "manually")
-                        {
-                            <MudDatePicker @bind-Date="_startDate"
-                                           Label="@L["chores.startDate"]"
-                                           HelperText="@L["chores.startDateHelp"]"
-                                           Variant="Variant.Outlined"
-                                           Clearable="true"
-                                           Disabled="@(!CanEdit)" />
-                            <MudTimePicker @bind-Time="_dueTime"
-                                           Label="@L["chores.dueTime"]"
-                                           HelperText="@L["chores.dueTimeHelp"]"
-                                           Variant="Variant.Outlined"
-                                           AmPm="true"
-                                           Clearable="true"
-                                           Disabled="@(!CanEdit)" />
-                        }
+                        <MudDatePicker @bind-Date="_startDate"
+                                       Label="@L["chores.startDate"]"
+                                       HelperText="@(_model.PeriodType == "manually" ? L["chores.manualStartDateHelp"] : L["chores.startDateHelp"])"
+                                       Variant="Variant.Outlined"
+                                       Clearable="true"
+                                       Disabled="@(!CanEdit)" />
+                        <MudTimePicker @bind-Time="_dueTime"
+                                       Label="@L["chores.dueTime"]"
+                                       HelperText="@(_model.PeriodType == "manually" ? L["chores.manualDueTimeHelp"] : L["chores.dueTimeHelp"])"
+                                       Variant="Variant.Outlined"
+                                       AmPm="true"
+                                       Clearable="true"
+                                       Disabled="@(!CanEdit)" />
 
                         <MudCheckBox @bind-Value="_model.TrackDateOnly"
                                      Label="@L["chores.trackDateOnly"]"
@@ -505,10 +502,6 @@ else
     /// </summary>
     private (DateTime? StartDate, TimeOnly? DueTime) BuildSchedule()
     {
-        // The pickers are hidden for a manual chore; keep whatever was stored.
-        if (_model.PeriodType == "manually")
-            return (_chore?.StartDate, _chore?.DueTime);
-
         TimeOnly? dueTime = _dueTime is { } time ? TimeOnly.FromTimeSpan(time) : null;
         if (_startDate is not { } picked)
             return (null, dueTime);

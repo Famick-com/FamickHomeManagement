@@ -1,5 +1,6 @@
 using Famick.HomeManagement.Core.DTOs.Chores;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Core.Scheduling;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Infrastructure.Data;
 using Famick.HomeManagement.Infrastructure.Services;
@@ -88,5 +89,41 @@ public class ChoreServiceDueTimeTests : IDisposable
 
         updated.DueTime.Should().BeNull();
         updated.StartDate.Should().Be(NewYorkTime(1, 0));
+    }
+
+    [Fact]
+    public async Task A_manual_chore_with_a_due_time_and_no_date_is_dated_today_and_keeps_that_date()
+    {
+        var today = HouseholdTimeZone.LocalDate(DateTime.UtcNow, NewYork);
+        var created = await _service.CreateAsync(new CreateChoreRequest
+        {
+            Name = "Call the plumber",
+            PeriodType = "manually",
+            DueTime = new TimeOnly(17, 0)
+        });
+
+        created.StartDate.Should().Be(HouseholdTimeZone.ToUtc(today, new TimeOnly(17, 0), NewYork));
+
+        var updated = await _service.UpdateAsync(created.Id, new UpdateChoreRequest
+        {
+            Name = "Call the plumber",
+            PeriodType = "manually",
+            StartDate = created.StartDate,
+            DueTime = new TimeOnly(17, 0)
+        });
+
+        updated.StartDate.Should().Be(created.StartDate);
+    }
+
+    [Fact]
+    public async Task A_manual_chore_without_a_due_time_is_not_given_a_date()
+    {
+        var created = await _service.CreateAsync(new CreateChoreRequest
+        {
+            Name = "Clean the garage",
+            PeriodType = "manually"
+        });
+
+        created.StartDate.Should().BeNull();
     }
 }

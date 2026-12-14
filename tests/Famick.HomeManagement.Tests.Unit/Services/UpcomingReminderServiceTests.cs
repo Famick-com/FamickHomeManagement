@@ -633,6 +633,43 @@ public class UpcomingReminderServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task GetUpcoming_ManualChoreWithADueTime_IsRemindedThen()
+    {
+        // A manual chore has no schedule, but given a time it's a one-off, due at that time.
+        var dueAt = DateTime.UtcNow.Date.AddDays(2).AddHours(11).AddMinutes(32);
+        var choreId = SeedChore("manually", null, new TimeOnly(11, 32), assignedTo: null);
+        SetStartDate(choreId, dueAt);
+
+        using var scope = _serviceProvider.CreateScope();
+        var result = await CreateService(scope).GetUpcomingAsync(TenantId, UserId, days: 14);
+
+        var reminder = result.Should().ContainSingle(r => r.Key.StartsWith("chore:")).Subject;
+        reminder.Key.Should().Be($"chore:{choreId}:{dueAt:yyyy-MM-dd}");
+        reminder.FireAtUtc.Should().Be(dueAt);
+        reminder.TimeSensitive.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task GetUpcoming_ManualChoreWithOnlyAStartDate_IsNotReminded()
+    {
+        var choreId = SeedChore("manually");
+        SetStartDate(choreId, DateTime.UtcNow.Date.AddDays(2));
+
+        using var scope = _serviceProvider.CreateScope();
+        var result = await CreateService(scope).GetUpcomingAsync(TenantId, UserId, days: 14);
+
+        result.Should().NotContain(r => r.Key.StartsWith("chore:"));
+    }
+
+    private void SetStartDate(Guid choreId, DateTime startUtc)
+    {
+        using var scope = _serviceProvider.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<HomeManagementDbContext>();
+        db.Chores.Single(c => c.Id == choreId).StartDate = startUtc;
+        db.SaveChanges();
+    }
+
+    [Fact]
     public async Task GetUpcoming_ChoreAssignedToSomeoneElse_IsNotRemindedToThisMember()
     {
         var dueDate = DateTime.UtcNow.Date.AddDays(2);

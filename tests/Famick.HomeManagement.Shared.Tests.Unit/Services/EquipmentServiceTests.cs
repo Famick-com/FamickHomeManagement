@@ -218,4 +218,55 @@ public class EquipmentServiceTests : IDisposable
     }
 
     #endregion
+
+    #region Maintenance Reminder Tests
+
+    [Fact]
+    public async Task AddMaintenanceRecordAsync_ReminderChoreIsDueOnThePickedDate()
+    {
+        var equipmentId = await SeedEquipmentInNewYorkAsync();
+
+        // The web sends the bare date.
+        var record = await _service.AddMaintenanceRecordAsync(equipmentId, ReminderRequest(new DateTime(2027, 7, 14)));
+
+        var chore = await _context.Chores.SingleAsync(c => c.Id == record.ReminderChoreId);
+        chore.PeriodType.Should().Be("manually");
+        chore.EquipmentId.Should().Be(equipmentId);
+        // Midnight in New York (daylight time), in UTC.
+        chore.StartDate.Should().Be(new DateTime(2027, 7, 14, 4, 0, 0, DateTimeKind.Utc));
+    }
+
+    [Fact]
+    public async Task AddMaintenanceRecordAsync_ReminderDateFromTheAppIsReadInTheHouseholdsZone()
+    {
+        var equipmentId = await SeedEquipmentInNewYorkAsync();
+
+        // The app sends the start of the picked day on the phone, in UTC: midnight on 14 July
+        // in New York is 04:00 UTC, still the 14th there.
+        var picked = new DateTime(2027, 7, 14, 4, 0, 0, DateTimeKind.Utc);
+        var record = await _service.AddMaintenanceRecordAsync(equipmentId, ReminderRequest(picked));
+
+        var chore = await _context.Chores.SingleAsync(c => c.Id == record.ReminderChoreId);
+        chore.StartDate.Should().Be(picked);
+    }
+
+    private async Task<Guid> SeedEquipmentInNewYorkAsync()
+    {
+        _context.Tenants.Add(new Tenant { Id = _tenantId, Name = "Home", TimeZoneId = "America/New_York" });
+        var equipment = new Equipment { Id = Guid.NewGuid(), TenantId = _tenantId, Name = "Furnace", CreatedAt = DateTime.UtcNow };
+        _context.Equipment.Add(equipment);
+        await _context.SaveChangesAsync();
+        return equipment.Id;
+    }
+
+    private static CreateEquipmentMaintenanceRecordRequest ReminderRequest(DateTime reminderDueDate) => new()
+    {
+        Description = "Filter replaced",
+        CompletedDate = new DateTime(2026, 12, 14),
+        CreateReminder = true,
+        ReminderName = "Replace the filter",
+        ReminderDueDate = reminderDueDate
+    };
+
+    #endregion
 }

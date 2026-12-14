@@ -13,18 +13,23 @@ namespace Famick.HomeManagement.Core.Scheduling;
 /// <param name="StartDateUtc">The first scheduled run, if the chore has one.</param>
 /// <param name="Rollover">A missed chore moves to today rather than staying on its old date.</param>
 /// <param name="DueTime">The household-local time of day the chore is due, if it has one.</param>
+/// <param name="IsEquipmentReminder">
+/// The chore is the reminder an equipment maintenance record asked for, due on its start date.
+/// </param>
 public sealed record ChoreScheduleInput(
     string PeriodType,
     int? PeriodDays,
     DateTime? StartDateUtc,
     bool Rollover,
-    TimeOnly? DueTime)
+    TimeOnly? DueTime,
+    bool IsEquipmentReminder = false)
 {
     /// <summary>
     /// Reads the schedule from a chore.
     /// </summary>
     public static ChoreScheduleInput From(Chore chore) =>
-        new(chore.PeriodType, chore.PeriodDays, chore.StartDate, chore.Rollover, chore.DueTime);
+        new(chore.PeriodType, chore.PeriodDays, chore.StartDate, chore.Rollover, chore.DueTime,
+            chore.EquipmentId.HasValue);
 }
 
 /// <summary>
@@ -85,15 +90,19 @@ public static class ChoreSchedule
     }
 
     /// <summary>
-    /// When <paramref name="chore"/> is next due, or null for a chore that is only done manually.
+    /// When <paramref name="chore"/> is next due, or null when it has no due date.
     /// </summary>
+    /// <remarks>
+    /// A manual chore has no schedule, so it has no due date unless it's a one-off that hasn't
+    /// been done yet. See <see cref="IsOneOff"/>.
+    /// </remarks>
     public static ChoreDue? Next(
         ChoreScheduleInput chore,
         DateTime? lastCompletionUtc,
         DateTime nowUtc,
         TimeZoneInfo timeZone)
     {
-        if (chore.PeriodType == "manually")
+        if (chore.PeriodType == "manually" && !IsOneOff(chore, lastCompletionUtc))
             return null;
 
         var today = HouseholdTimeZone.LocalDate(nowUtc, timeZone);
@@ -132,7 +141,8 @@ public static class ChoreSchedule
         if (due is not { } dueDate)
             return null;
 
-        if (chore.Rollover && dueDate < today)
+        // A one-off stays on its date until it's done, so it becomes overdue rather than moving.
+        if (chore.Rollover && chore.PeriodType != "manually" && dueDate < today)
             dueDate = today;
 
         if (startDate is { } first && dueDate < first)
@@ -140,6 +150,17 @@ public static class ChoreSchedule
 
         return Build(dueDate, chore.DueTime, timeZone);
     }
+
+    /// <summary>
+    /// Whether a manual chore is a one-off still to do, due once on its start date. That's a
+    /// dated chore with a due time, or a dated equipment maintenance reminder. A start date alone
+    /// doesn't make a manual chore one, because the app saves one on every chore. A reminder
+    /// without one predates reminders keeping their date.
+    /// </summary>
+    private static bool IsOneOff(ChoreScheduleInput chore, DateTime? lastCompletionUtc) =>
+        lastCompletionUtc is null
+        && chore.StartDateUtc is not null
+        && (chore.DueTime is not null || chore.IsEquipmentReminder);
 
     private static ChoreDue Build(DateOnly dueDate, TimeOnly? dueTime, TimeZoneInfo timeZone)
     {

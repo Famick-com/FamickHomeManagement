@@ -1,6 +1,7 @@
 using Famick.HomeManagement.Core.DTOs.Equipment;
 using Famick.HomeManagement.Core.Exceptions;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Core.Scheduling;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -798,14 +799,23 @@ public class EquipmentService : IEquipmentService
         Guid? reminderChoreId = null;
 
         // Create reminder chore if requested
-        if (request.CreateReminder && request.ReminderDueDate.HasValue)
+        if (request.CreateReminder && request.ReminderDueDate is { } reminderDue)
         {
+            var timeZoneId = await _context.Tenants
+                .Where(t => t.Id == equipment.TenantId)
+                .Select(t => t.TimeZoneId)
+                .FirstOrDefaultAsync(ct);
+            var timeZone = HouseholdTimeZone.Resolve(timeZoneId);
+
+            // A manual chore linked to equipment is a one-off, due on its start date. See
+            // ChoreSchedule.Next.
             var chore = new Chore
             {
                 Id = Guid.NewGuid(),
                 Name = request.ReminderName ?? request.Description,
                 Description = $"Reminder for {request.Description} maintenance",
                 PeriodType = "manually",
+                StartDate = HouseholdTimeZone.ToUtc(ReminderDate(reminderDue, timeZone), TimeOnly.MinValue, timeZone),
                 EquipmentId = equipmentId
             };
 
@@ -1088,6 +1098,15 @@ public class EquipmentService : IEquipmentService
     /// Converts a DateTime to UTC. For dates with Unspecified kind (from date pickers),
     /// specifies them as UTC without changing the value.
     /// </summary>
+    /// <summary>
+    /// The household-local date a maintenance reminder was picked for. The web sends the bare
+    /// date; the app sends the start of the picked day on the phone, in UTC.
+    /// </summary>
+    private static DateOnly ReminderDate(DateTime picked, TimeZoneInfo timeZone) =>
+        picked.Kind == DateTimeKind.Unspecified
+            ? DateOnly.FromDateTime(picked)
+            : HouseholdTimeZone.LocalDate(picked.ToUniversalTime(), timeZone);
+
     private static DateTime? ToUtcDate(DateTime? date)
     {
         if (!date.HasValue) return null;
