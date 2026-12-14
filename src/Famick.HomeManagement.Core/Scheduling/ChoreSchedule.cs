@@ -119,7 +119,7 @@ public static class ChoreSchedule
             {
                 "weekly" when weekday.HasValue => OnOrAfter(today, weekday.Value),
                 "monthly" when dayOfMonth.HasValue => MonthlyOnOrAfter(today, dayOfMonth.Value),
-                "daily" or "weekly" or "monthly" or "dynamic-regular" or "manually" => today,
+                "daily" or "weekly" or "monthly" or "dynamic-regular" => today,
                 _ => null
             };
         }
@@ -141,7 +141,8 @@ public static class ChoreSchedule
         if (due is not { } dueDate)
             return null;
 
-        if (chore.Rollover && dueDate < today)
+        // A one-off stays on its date until it's done, so it becomes overdue rather than moving.
+        if (chore.Rollover && chore.PeriodType != "manually" && dueDate < today)
             dueDate = today;
 
         if (startDate is { } first && dueDate < first)
@@ -151,14 +152,15 @@ public static class ChoreSchedule
     }
 
     /// <summary>
-    /// Whether a manual chore is a one-off still to do, due once on its start date (today if it
-    /// has none). That's a chore with a due time, or an equipment maintenance reminder with a
-    /// start date. A start date alone doesn't make a manual chore one, because the app saves one
-    /// on every chore. A reminder without one predates reminders keeping their date.
+    /// Whether a manual chore is a one-off still to do, due once on its start date. That's a
+    /// dated chore with a due time, or a dated equipment maintenance reminder. A start date alone
+    /// doesn't make a manual chore one, because the app saves one on every chore. A reminder
+    /// without one predates reminders keeping their date.
     /// </summary>
     private static bool IsOneOff(ChoreScheduleInput chore, DateTime? lastCompletionUtc) =>
         lastCompletionUtc is null
-        && (chore.DueTime is not null || (chore.IsEquipmentReminder && chore.StartDateUtc is not null));
+        && chore.StartDateUtc is not null
+        && (chore.DueTime is not null || chore.IsEquipmentReminder);
 
     private static ChoreDue Build(DateOnly dueDate, TimeOnly? dueTime, TimeZoneInfo timeZone)
     {

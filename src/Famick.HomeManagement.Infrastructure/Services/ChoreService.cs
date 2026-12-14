@@ -466,13 +466,23 @@ public class ChoreService : IChoreService
     /// <summary>
     /// Fills in the due time from the start date for apps that don't send one yet, and keeps the
     /// start date's time on the due time. See <see cref="ChoreSchedule.AlignStartDateAndDueTime"/>.
+    /// A manual chore with a due time and no start date is due today, so it gets today's date
+    /// and keeps it until it's done.
     /// </summary>
     private async Task AlignStartDateAndDueTimeAsync(Chore chore, Guid? tenantId, CancellationToken cancellationToken)
     {
-        if (chore.StartDate is null)
+        var oneOffWithoutADate = chore.StartDate is null && chore.PeriodType == "manually" && chore.DueTime is not null;
+        if (chore.StartDate is null && !oneOffWithoutADate)
             return;
 
         var timeZone = await GetTimeZoneAsync(tenantId ?? Guid.Empty, cancellationToken);
+        if (oneOffWithoutADate)
+        {
+            var today = HouseholdTimeZone.LocalDate(DateTime.UtcNow, timeZone);
+            chore.StartDate = HouseholdTimeZone.ToUtc(today, chore.DueTime!.Value, timeZone);
+            return;
+        }
+
         (chore.StartDate, chore.DueTime) =
             ChoreSchedule.AlignStartDateAndDueTime(chore.StartDate, chore.DueTime, timeZone);
     }

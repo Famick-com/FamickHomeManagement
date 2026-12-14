@@ -122,11 +122,32 @@ public class ChoreScheduleTests
     }
 
     [Fact]
-    public void A_manual_chore_with_a_due_time_and_no_start_date_is_due_today()
+    public void A_manual_chore_with_a_due_time_and_no_start_date_has_no_due_date()
     {
-        var due = Next(Chore("manually", dueTime: new TimeOnly(17, 0)), null, NewYorkTime(12, 14, 9))!;
+        // Saving one gives it today's date, so an undated one would only move forward each day.
+        Next(Chore("manually", dueTime: new TimeOnly(17, 0)), null, NewYorkTime(12, 14, 9)).Should().BeNull();
+    }
 
-        due.DueAtUtc.Should().Be(NewYorkTime(12, 14, 17));
+    [Fact]
+    public void A_missed_one_off_stays_overdue_on_its_date_even_with_rollover()
+    {
+        var chore = Chore("manually", startUtc: NewYorkTime(12, 14, 17), rollover: true, dueTime: new TimeOnly(17, 0));
+
+        var due = Next(chore, null, NewYorkTime(12, 15, 9))!;
+
+        due.DueDate.Should().Be(new DateOnly(2026, 12, 14));
+        due.IsOverdue(NewYorkTime(12, 15, 9)).Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_missed_equipment_reminder_stays_overdue_on_its_date_even_with_rollover()
+    {
+        var reminder = Chore("manually", startUtc: NewYorkTime(12, 10, 0), rollover: true) with { IsEquipmentReminder = true };
+
+        var due = Next(reminder, null, NewYorkTime(12, 14, 9))!;
+
+        due.DueDate.Should().Be(new DateOnly(2026, 12, 10));
+        due.IsOverdue(NewYorkTime(12, 14, 9)).Should().BeTrue();
     }
 
     [Fact]
