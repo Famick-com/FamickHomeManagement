@@ -63,6 +63,27 @@ public class NotificationDispatchLedgerPostgresTests : IClassFixture<PostgresCon
         (await Ledger(db).GetLastContentHashAsync(userId, MessageType.Expiry, "daily:")).Should().Be("new");
     }
 
+    [Fact]
+    public async Task The_last_send_is_the_newest_record_of_that_type_and_key_prefix()
+    {
+        var (tenantId, userId) = await SeedHouseholdAsync();
+        await Ledger(ContextFor(null), "2026-12-01T13:00:00Z")
+            .TryClaimAsync(tenantId, userId, MessageType.NewFeatures, "daily:2026-12-01");
+        await Ledger(ContextFor(null), "2026-12-05T13:00:00Z")
+            .TryClaimAsync(tenantId, userId, MessageType.NewFeatures, "daily:2026-12-05");
+        // Newer, but another type or another kind of key.
+        await Ledger(ContextFor(null), "2026-12-09T13:00:00Z")
+            .TryClaimAsync(tenantId, userId, MessageType.Expiry, "daily:2026-12-09");
+        await Ledger(ContextFor(null), "2026-12-09T13:00:00Z")
+            .TryClaimAsync(tenantId, userId, MessageType.NewFeatures, "other:2026-12-09");
+
+        await using var db = ContextFor(null);
+        var lastSent = await Ledger(db).GetLastSentAtAsync(userId, MessageType.NewFeatures, "daily:");
+
+        lastSent.Should().Be(DateTimeOffset.Parse("2026-12-05T13:00:00Z").UtcDateTime);
+        (await Ledger(db).GetLastSentAtAsync(Guid.NewGuid(), MessageType.NewFeatures, "daily:")).Should().BeNull();
+    }
+
     private async Task<(Guid TenantId, Guid UserId)> SeedHouseholdAsync()
     {
         var tenantId = Guid.NewGuid();
