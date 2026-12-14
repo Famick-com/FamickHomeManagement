@@ -1190,6 +1190,8 @@
     "startDateHelp": "The first day this chore is due",
     "dueTime": "Due time",
     "dueTimeHelp": "Leave empty if any time that day will do",
+    "manualStartDateHelp": "The day it's due, when you set a time",
+    "manualDueTimeHelp": "Set a time to make this a one-off: due once, until it's done",
     "trackDateOnlyHelp": "Only track the date, ignore time of day",
     "rollover": "Rollover missed executions",
     "rolloverHelp": "If missed, marks as overdue until completed",

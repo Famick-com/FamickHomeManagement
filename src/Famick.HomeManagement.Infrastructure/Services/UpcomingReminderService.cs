@@ -327,7 +327,7 @@ public class UpcomingReminderService : IUpcomingReminderService
     {
         var chores = await _db.Chores
             .Include(c => c.LogEntries)
-            .Where(c => c.TenantId == tenantId && c.PeriodType != "manually")
+            .Where(c => c.TenantId == tenantId)
             .ToListAsync(ct);
 
         return chores
