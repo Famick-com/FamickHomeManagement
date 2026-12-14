@@ -86,6 +86,20 @@ public class NotificationDispatchLedger : INotificationDispatchLedger
             .FirstOrDefaultAsync(cancellationToken);
     }
 
+    public Task<DateTime?> GetLastSentAtAsync(
+        Guid userId,
+        MessageType type,
+        string keyPrefix,
+        CancellationToken cancellationToken = default)
+    {
+        return _db.NotificationDispatches
+            .AsNoTracking()
+            .Where(d => d.UserId == userId && d.Type == type && d.DedupeKey.StartsWith(keyPrefix))
+            .OrderByDescending(d => d.SentAtUtc)
+            .Select(d => (DateTime?)d.SentAtUtc)
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
     public Task<int> CleanupAsync(DateTime cutoffUtc, CancellationToken cancellationToken = default)
     {
         return _db.NotificationDispatches

@@ -32,6 +32,21 @@ public interface INotificationDispatchLedger
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// When <paramref name="type"/> was last sent to the user under a key that starts with
+    /// <paramref name="keyPrefix"/>, or null when there is no record of it.
+    /// </summary>
+    /// <remarks>
+    /// A send is recorded whichever channels delivered it, unlike a user's in-app notifications.
+    /// Records older than <c>NotificationSettings.RetentionDays</c> are deleted, so null also means
+    /// "not within that time".
+    /// </remarks>
+    Task<DateTime?> GetLastSentAtAsync(
+        Guid userId,
+        MessageType type,
+        string keyPrefix,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Deletes records sent before <paramref name="cutoffUtc"/>.
     /// </summary>
     Task<int> CleanupAsync(DateTime cutoffUtc, CancellationToken cancellationToken = default);
