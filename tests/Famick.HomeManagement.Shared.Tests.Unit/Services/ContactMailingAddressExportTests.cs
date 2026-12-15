@@ -169,6 +169,52 @@ public class ContactMailingAddressExportTests : IDisposable
     }
 
     [Fact]
+    public async Task AnotherAddressIsUsedWhenThereIsNoPrimaryOrHome()
+    {
+        var acme = AddHousehold("Acme Hardware", ContactType.Business);
+        Tag(acme, _christmas);
+        AddAddress(acme, "1 Old Rd", tag: AddressTag.Previous);
+        AddAddress(acme, "200 Industrial Pkwy", tag: AddressTag.Work);
+
+        var smiths = AddHousehold("The Smiths");
+        Tag(smiths, _christmas);
+        AddAddress(smiths, "9 Office Blvd", tag: AddressTag.Work);
+        AddAddress(smiths, "12 Oak St", tag: AddressTag.Home);
+
+        var rows = (await ExportAsync(_christmas)).Rows.ToDictionary(r => r.Name);
+
+        rows["Acme Hardware"].AddressLine1.Should().Be("200 Industrial Pkwy");
+        rows["The Smiths"].AddressLine1.Should().Be("12 Oak St");
+    }
+
+    [Fact]
+    public async Task TheUsersOwnHouseholdUsesTheAddressKeptOnTheTenant()
+    {
+        var mine = AddHousehold("Our Family");
+        mine.IsTenantHousehold = true;
+        Tag(mine, _christmas);
+        _context.Tenants.Local.Single().AddressLine2 = "Unit 3";
+
+        var row = (await ExportAsync(_christmas)).Rows.Single();
+
+        row.AddressLine1.Should().Be("1 Home St");
+        row.AddressLine2.Should().Be("Unit 3");
+        row.MissingAddress.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task AMemberUsingTheTenantAddressSuppliesIt()
+    {
+        var relatives = AddHousehold("Live-in Relatives");
+        AddMember(relatives, "Gran", "Smith").UsesTenantAddress = true;
+        Tag(relatives, _christmas);
+
+        var row = (await ExportAsync(_christmas)).Rows.Single();
+
+        row.AddressLine1.Should().Be("1 Home St");
+    }
+
+    [Fact]
     public async Task APreviousAddressIsNeverUsed()
     {
         var smiths = AddHousehold("The Smiths");

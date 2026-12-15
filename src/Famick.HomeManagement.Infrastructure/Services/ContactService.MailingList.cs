@@ -49,24 +49,19 @@ public partial class ContactService
 
         var home = await _context.Tenants
             .AsNoTracking()
-            .Where(t => t.Id == _tenantProvider.TenantId)
-            .Select(t => new
-            {
-                t.TimeZoneId,
-                Country = t.Address == null ? null : t.Address.Country,
-                CountryCode = t.Address == null ? null : t.Address.CountryCode
-            })
-            .FirstOrDefaultAsync(ct);
+            .Include(t => t.Address)
+            .FirstOrDefaultAsync(t => t.Id == _tenantProvider.TenantId, ct);
+        var homeAddress = TenantAddress(home);
 
         // A household that never entered its own address is taken to be in the United States,
         // so its domestic labels don't all print the country.
         var (homeCountry, homeCountryCode) =
-            string.IsNullOrWhiteSpace(home?.Country) && string.IsNullOrWhiteSpace(home?.CountryCode)
+            string.IsNullOrWhiteSpace(home?.Address?.Country) && string.IsNullOrWhiteSpace(home?.Address?.CountryCode)
                 ? ("United States", "US")
-                : (home.Country, home.CountryCode);
+                : (home!.Address!.Country, home.Address.CountryCode);
 
         var rows = households
-            .Select(h => (Household: h, Row: ToMailingRow(h, members[h.Id], homeCountry, homeCountryCode)))
+            .Select(h => (Household: h, Row: ToMailingRow(h, members[h.Id], homeAddress, homeCountry, homeCountryCode)))
             .OrderBy(x => x.Row.MissingAddress)
             .ThenBy(x => SortName(x.Household, members[x.Household.Id]), StringComparer.CurrentCultureIgnoreCase)
             .ThenBy(x => x.Row.Name, StringComparer.CurrentCultureIgnoreCase)
@@ -82,11 +77,12 @@ public partial class ContactService
     }
 
     private static MailingAddressRow ToMailingRow(
-        Contact household, IEnumerable<Contact> members, string? homeCountry, string? homeCountryCode)
+        Contact household, IEnumerable<Contact> members, ContactAddress? homeAddress,
+        string? homeCountry, string? homeCountryCode)
     {
         // The household's own address first; a member's only when the household has none.
-        var chosen = MailingAddress(household.Addresses)
-            ?? MailingAddress(members.SelectMany(m => m.Addresses));
+        var chosen = MailingAddress(OwnAddresses(household, homeAddress))
+            ?? MailingAddress(members.SelectMany(m => OwnAddresses(m, homeAddress)));
 
         if (chosen == null)
             return new MailingAddressRow { Name = household.DisplayName, MissingAddress = true };
@@ -109,17 +105,42 @@ public partial class ContactService
     }
 
     /// <summary>
-    /// The primary address, then a Home one. A previous address is never mailed to, and one
-    /// without a street line can't be.
+    /// A contact's addresses. The user's own household, and a contact marked as using it, keep
+    /// theirs on the tenant rather than as rows of their own, as the contact reader resolves it.
+    /// </summary>
+    private static IEnumerable<ContactAddress> OwnAddresses(Contact contact, ContactAddress? homeAddress) =>
+        contact.Addresses.Count == 0 && homeAddress != null && (contact.IsTenantHousehold || contact.UsesTenantAddress)
+            ? [homeAddress]
+            : contact.Addresses;
+
+    /// <summary>The tenant's address, shaped as a primary Home address of a contact.</summary>
+    private static ContactAddress? TenantAddress(Tenant? tenant) =>
+        tenant?.Address == null
+            ? null
+            : new ContactAddress
+            {
+                Address = tenant.Address,
+                Tag = AddressTag.Home,
+                IsPrimary = true,
+                AddressLine2 = tenant.AddressLine2,
+                AddressLine3 = tenant.AddressLine3,
+                AddressLine4 = tenant.AddressLine4
+            };
+
+    /// <summary>
+    /// The primary address, then a Home one, then any other. A previous address is never mailed
+    /// to, and one without a street line can't be.
     /// </summary>
     private static ContactAddress? MailingAddress(IEnumerable<ContactAddress> addresses)
     {
         var usable = addresses
             .Where(a => a.Tag != AddressTag.Previous && !string.IsNullOrWhiteSpace(a.Address.AddressLine1))
+            .OrderBy(a => a.CreatedAt)
             .ToList();
 
         return usable.FirstOrDefault(a => a.IsPrimary)
-            ?? usable.FirstOrDefault(a => a.Tag == AddressTag.Home);
+            ?? usable.FirstOrDefault(a => a.Tag == AddressTag.Home)
+            ?? usable.FirstOrDefault();
     }
 
     /// <summary>

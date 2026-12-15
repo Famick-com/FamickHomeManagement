@@ -466,7 +466,14 @@ public class HttpApiClient : IApiClient
                     new DownloadedFile(await response.Content.ReadAsByteArrayAsync(), fileName));
             }
 
-            return ApiResult<DownloadedFile>.Failure(await ReadErrorMessage(response), (int)response.StatusCode);
+            // Kept with its code, so a must-change-password or must-accept-terms answer still
+            // sends the user to the page that clears it.
+            var (error, code, body) = await ReadErrorDetails(response);
+            var failure = !string.IsNullOrEmpty(code)
+                ? ApiResult<DownloadedFile>.FailureWithCode(error, code, (int)response.StatusCode)
+                : ApiResult<DownloadedFile>.Failure(error, (int)response.StatusCode);
+            failure.ErrorBody = body;
+            return failure;
         });
     }
 
