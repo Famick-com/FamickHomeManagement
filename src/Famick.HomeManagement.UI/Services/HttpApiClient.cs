@@ -452,6 +452,31 @@ public class HttpApiClient : IApiClient
         });
     }
 
+    public async Task<ApiResult<DownloadedFile>> GetForFileAsync(string endpoint)
+    {
+        return await ExecuteWithRetry(async () =>
+        {
+            await SetAuthorizationHeader();
+            var response = await _httpClient.GetAsync(endpoint);
+            if (response.IsSuccessStatusCode)
+            {
+                var disposition = response.Content.Headers.ContentDisposition;
+                var fileName = (disposition?.FileNameStar ?? disposition?.FileName)?.Trim('"');
+                return ApiResult<DownloadedFile>.Success(
+                    new DownloadedFile(await response.Content.ReadAsByteArrayAsync(), fileName));
+            }
+
+            // Kept with its code, so a must-change-password or must-accept-terms answer still
+            // sends the user to the page that clears it.
+            var (error, code, body) = await ReadErrorDetails(response);
+            var failure = !string.IsNullOrEmpty(code)
+                ? ApiResult<DownloadedFile>.FailureWithCode(error, code, (int)response.StatusCode)
+                : ApiResult<DownloadedFile>.Failure(error, (int)response.StatusCode);
+            failure.ErrorBody = body;
+            return failure;
+        });
+    }
+
     public async Task<ApiResult<TResponse>> PostMultipartAsync<TResponse>(string endpoint, MultipartFormDataContent content)
     {
         return await ExecuteWithRetry(async () =>

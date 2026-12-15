@@ -259,6 +259,13 @@ public interface IContactService
     /// </summary>
     Task SetContactTagsAsync(Guid contactId, List<Guid> tagIds, CancellationToken ct = default);
 
+    /// <summary>
+    /// A mailing list of the households that carry any of <paramref name="tagIds"/>, themselves
+    /// or through an active member, one row per household. Only contacts the current user may
+    /// see are considered.
+    /// </summary>
+    Task<MailingAddressExport> ExportMailingAddressesAsync(IReadOnlyCollection<Guid> tagIds, CancellationToken ct = default);
+
     #endregion
 
     #region Sharing Management

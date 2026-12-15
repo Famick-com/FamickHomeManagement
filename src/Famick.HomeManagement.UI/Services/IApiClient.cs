@@ -99,6 +99,12 @@ public interface IApiClient
     Task<ApiResult<byte[]>> PostForFileAsync<TRequest>(string endpoint, TRequest request);
 
     /// <summary>
+    /// GETs a file, with the name the server gave it, for endpoints that answer with a download
+    /// (the contacts' address export). Goes through the same sign-in handling as other calls.
+    /// </summary>
+    Task<ApiResult<DownloadedFile>> GetForFileAsync(string endpoint);
+
+    /// <summary>
     /// Send a POST request without expecting a response body.
     /// </summary>
     Task<ApiResult> PostAsync<TRequest>(string endpoint, TRequest request);
@@ -139,6 +145,11 @@ public interface IApiClient
     /// </summary>
     Task<ApiResult<TResponse>> PostMultipartAsync<TResponse>(string endpoint, MultipartFormDataContent content);
 }
+
+/// <summary>
+/// A file the server sent, and the name it suggested in <c>Content-Disposition</c>, if any.
+/// </summary>
+public record DownloadedFile(byte[] Content, string? FileName);
 
 /// <summary>
 /// Result wrapper for API calls.

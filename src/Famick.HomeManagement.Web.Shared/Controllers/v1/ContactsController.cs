@@ -2,6 +2,7 @@ using Famick.HomeManagement.Core.DTOs.Common;
 using Famick.HomeManagement.Core.DTOs.Contacts;
 using Famick.HomeManagement.Core.DTOs.MealPlanner;
 using Famick.HomeManagement.Core.Exceptions;
+using Famick.HomeManagement.Core.Helpers;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Core.Validators.Common;
 using Famick.HomeManagement.Web.Shared.Authorization;
@@ -948,6 +949,31 @@ public class ContactsController : ApiControllerBase
         var tags = await _contactService.ListTagsAsync(ct);
 
         return ApiResponse(tags);
+    }
+
+    /// <summary>
+    /// Downloads a CSV mailing list of the households carrying any of the tags, one row per
+    /// household, for printing labels.
+    /// </summary>
+    [HttpGet("export/addresses")]
+    [ProducesResponseType(typeof(FileContentResult), 200, MailingAddressCsv.ContentType)]
+    [ProducesResponseType(400)]
+    [ProducesResponseType(401)]
+    [ProducesResponseType(404)]
+    public async Task<IActionResult> ExportAddresses([FromQuery] List<Guid> tagIds, CancellationToken ct)
+    {
+        if (tagIds.Count == 0)
+            return ErrorResponse("Choose at least one tag to export.");
+
+        _logger.LogInformation("Exporting mailing addresses for {TagCount} tags for tenant {TenantId}",
+            tagIds.Count, TenantId);
+
+        var export = await _contactService.ExportMailingAddressesAsync(tagIds, ct);
+
+        return File(
+            MailingAddressCsv.Write(export.Rows),
+            MailingAddressCsv.ContentType,
+            MailingAddressCsv.FileName(export.TagNames, export.Date));
     }
 
     /// <summary>
