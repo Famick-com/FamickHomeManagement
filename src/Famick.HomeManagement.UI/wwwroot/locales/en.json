@@ -1580,6 +1580,17 @@
     "phone": "Phone",
     "filterByTag": "Filter by tag",
     "manageTags": "Manage Tags",
+    "exportAddresses": {
+      "button": "Export addresses",
+      "title": "Export Mailing Addresses",
+      "description": "Download a CSV of the households with any of these tags, one row per household, for printing labels or a mail merge.",
+      "tags": "Tags",
+      "noTags": "Add a tag to some households first, then export by it.",
+      "help": "A household is included when it or one of its members has a tag. Households without an address are listed last.",
+      "download": "Download CSV",
+      "downloaded": "Addresses exported",
+      "failed": "The addresses could not be exported"
+    },
     "linkedUser": "Linked User",
     "basicInfo": "Basic Info",
     "middleName": "Middle Name",

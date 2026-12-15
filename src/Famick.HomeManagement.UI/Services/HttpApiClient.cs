@@ -452,6 +452,24 @@ public class HttpApiClient : IApiClient
         });
     }
 
+    public async Task<ApiResult<DownloadedFile>> GetForFileAsync(string endpoint)
+    {
+        return await ExecuteWithRetry(async () =>
+        {
+            await SetAuthorizationHeader();
+            var response = await _httpClient.GetAsync(endpoint);
+            if (response.IsSuccessStatusCode)
+            {
+                var disposition = response.Content.Headers.ContentDisposition;
+                var fileName = (disposition?.FileNameStar ?? disposition?.FileName)?.Trim('"');
+                return ApiResult<DownloadedFile>.Success(
+                    new DownloadedFile(await response.Content.ReadAsByteArrayAsync(), fileName));
+            }
+
+            return ApiResult<DownloadedFile>.Failure(await ReadErrorMessage(response), (int)response.StatusCode);
+        });
+    }
+
     public async Task<ApiResult<TResponse>> PostMultipartAsync<TResponse>(string endpoint, MultipartFormDataContent content)
     {
         return await ExecuteWithRetry(async () =>

@@ -345,4 +345,40 @@ public class ContactGroupsControllerTests
     }
 
     #endregion
+
+    #region ExportAddresses
+
+    [Fact]
+    public async Task ExportAddresses_WithNoTags_IsABadRequest()
+    {
+        var result = await _controller.ExportAddresses([], CancellationToken.None);
+
+        result.Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(400);
+        _mockContactService.Verify(
+            s => s.ExportMailingAddressesAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task ExportAddresses_ReturnsADatedCsvFile()
+    {
+        var tagId = Guid.NewGuid();
+        _mockContactService
+            .Setup(s => s.ExportMailingAddressesAsync(It.Is<IReadOnlyCollection<Guid>>(ids => ids.Single() == tagId), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MailingAddressExport
+            {
+                TagNames = ["Christmas List"],
+                Date = new DateOnly(2026, 12, 14),
+                Rows = [new MailingAddressRow { Name = "The Smiths", AddressLine1 = "12 Oak St" }],
+            });
+
+        var result = await _controller.ExportAddresses([tagId], CancellationToken.None);
+
+        var file = result.Should().BeOfType<FileContentResult>().Subject;
+        file.ContentType.Should().Be("text/csv");
+        file.FileDownloadName.Should().Be("addresses-christmas-list-2026-12-14.csv");
+        System.Text.Encoding.UTF8.GetString(file.FileContents).Should().Contain("The Smiths,12 Oak St,");
+    }
+
+    #endregion
 }

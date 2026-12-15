@@ -59,6 +59,13 @@
 
             <MudSpacer />
 
+            <MudButton Variant="Variant.Text"
+                       Color="Color.Default"
+                       StartIcon="@Icons.Material.Filled.Download"
+                       OnClick="OpenExportAddressesDialog">
+                @L["contacts.exportAddresses.button"]
+            </MudButton>
+
             <MudTooltip Text="@(CanEdit ? null : L["common.viewerNoPermission"])" Disabled="@CanEdit">
                 <MudButton Variant="Variant.Text"
                            Color="Color.Default"
@@ -108,6 +115,11 @@
                               DebounceInterval="300"
                               OnDebounceIntervalElapsed="OnSearchChanged"
                               FullWidth="true" />
+                <MudTooltip Text="@L["contacts.exportAddresses.button"]">
+                    <MudIconButton Icon="@Icons.Material.Filled.Download"
+                                   Variant="Variant.Outlined"
+                                   OnClick="OpenExportAddressesDialog" />
+                </MudTooltip>
                 @if (_viewMode == "groups" && CanEdit)
                 {
                     <MudIconButton Icon="@Icons.Material.Filled.GroupAdd"
@@ -546,6 +558,19 @@
         {
             await LoadDataAsync();
         }
+    }
+
+    private async Task OpenExportAddressesDialog()
+    {
+        var parameters = new DialogParameters<ExportAddressesDialog>
+        {
+            { d => d.Tags, _tags },
+            { d => d.InitialTagId, _tagFilter }
+        };
+        await DialogService.ShowAsync<ExportAddressesDialog>(
+            L["contacts.exportAddresses.title"],
+            parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
     }
 
     private void NavigateToNewContact()
