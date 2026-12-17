@@ -910,6 +910,7 @@ public partial class ContactService : IContactService
             ?? throw new EntityNotFoundException(nameof(ContactPhoneNumber), phoneId);
         await FindEditableContactAsync(phone.ContactId, ct, (nameof(ContactPhoneNumber), phoneId));
 
+        var oldValues = JsonSerializer.Serialize(new { PhoneNumber = phone.PhoneNumber, Tag = phone.Tag.ToString() });
         phone.PhoneNumber = request.PhoneNumber;
         phone.NormalizedNumber = NormalizePhoneNumber(request.PhoneNumber);
         phone.Tag = request.Tag;
@@ -928,6 +929,10 @@ public partial class ContactService : IContactService
         phone.IsPrimary = request.IsPrimary;
 
         await _context.SaveChangesAsync(ct);
+
+        await LogAuditAsync(phone.ContactId, ContactAuditAction.PhoneUpdated, oldValues,
+            JsonSerializer.Serialize(new { PhoneNumber = request.PhoneNumber, Tag = request.Tag.ToString() }),
+            "Phone number updated", ct);
 
         return ContactMapper.ToContactPhoneNumberDto(phone);
     }
