@@ -78,17 +78,23 @@ public class ContactPhoneUpdateTests : IDisposable
     }
 
     [Fact]
-    public async Task AnEditIsAuditedWithTheOldAndNewNumber()
+    public async Task AnEditIsAuditedWithTheOldAndNewNumberAndType()
     {
         var contact = await SeedContactAsync();
-        var phone = await _service.AddPhoneAsync(contact.Id, new AddPhoneRequest { PhoneNumber = "555-0100" });
+        var phone = await _service.AddPhoneAsync(contact.Id, new AddPhoneRequest { PhoneNumber = "555-0100", Tag = PhoneTag.Home });
 
-        await _service.UpdatePhoneAsync(phone.Id, new AddPhoneRequest { PhoneNumber = "555-0199" });
+        await _service.UpdatePhoneAsync(phone.Id, new AddPhoneRequest { PhoneNumber = "555-0199", Tag = PhoneTag.Work });
 
         var entry = await _context.ContactAuditLogs.SingleAsync(a => a.Action == ContactAuditAction.PhoneUpdated);
         entry.ContactId.Should().Be(contact.Id);
-        entry.OldValues.Should().Contain("555-0100");
-        entry.NewValues.Should().Contain("555-0199");
+
+        using var oldValues = System.Text.Json.JsonDocument.Parse(entry.OldValues!);
+        oldValues.RootElement.GetProperty("PhoneNumber").GetString().Should().Be("555-0100");
+        oldValues.RootElement.GetProperty("Tag").GetString().Should().Be(nameof(PhoneTag.Home));
+
+        using var newValues = System.Text.Json.JsonDocument.Parse(entry.NewValues!);
+        newValues.RootElement.GetProperty("PhoneNumber").GetString().Should().Be("555-0199");
+        newValues.RootElement.GetProperty("Tag").GetString().Should().Be(nameof(PhoneTag.Work));
     }
 
     [Fact]
