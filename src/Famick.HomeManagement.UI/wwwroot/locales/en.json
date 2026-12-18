@@ -1888,7 +1888,8 @@
       "numberedList": "Numbered List",
       "preview": "Preview",
       "edit": "Edit",
-      "noContent": "No description yet"
+      "noContent": "No description yet",
+      "tooLong": "That would make the description longer than {0} characters."
     }
   },
   "locations": {
