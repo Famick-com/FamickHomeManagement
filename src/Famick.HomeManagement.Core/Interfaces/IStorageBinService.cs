@@ -64,7 +64,8 @@ public interface IStorageBinService
     Task<List<StorageBinPhotoDto>> GetPhotosAsync(Guid storageBinId, CancellationToken ct = default);
 
     /// <summary>
-    /// Gets a single photo by ID (for download endpoint)
+    /// Gets a single photo by ID for the download endpoint. It ignores the tenant filter, so the
+    /// caller must check the photo's TenantId against the requester's.
     /// </summary>
     Task<StorageBinPhotoDto?> GetPhotoByIdAsync(Guid photoId, CancellationToken ct = default);
 

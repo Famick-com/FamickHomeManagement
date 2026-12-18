@@ -282,21 +282,24 @@ public class StorageBinsController : ApiControllerBase
     {
         _logger.LogInformation("Downloading photo {PhotoId}", photoId);
 
-        // First, get the photo to validate it exists and get tenant info
+        // Validate access and get expected tenant ID
+        var expectedTenantId = ValidateFileAccess(_tokenService, token, "storage-bin-photo", photoId);
+        if (!expectedTenantId.HasValue)
+        {
+            return Unauthorized();
+        }
+
+        // Load photo (uses IgnoreQueryFilters)
         var photo = await _storageBinService.GetPhotoByIdAsync(photoId, ct);
         if (photo == null)
         {
             return NotFoundResponse("Photo not found");
         }
 
-        // Check authorization: either authenticated user OR valid token
-        var isAuthenticated = User.Identity?.IsAuthenticated == true;
-        var hasValidToken = !string.IsNullOrEmpty(token) &&
-            _tokenService.ValidateToken(token, "storage-bin-photo", photoId, TenantId);
-
-        if (!isAuthenticated && !hasValidToken)
+        // Validate tenant access
+        if (!ValidateTenantAccess(photo.TenantId, expectedTenantId.Value))
         {
-            return Unauthorized();
+            return NotFoundResponse("Photo not found");
         }
 
         var stream = await _fileStorage.GetStorageBinPhotoStreamAsync(photo.StorageBinId, photo.FileName, ct);

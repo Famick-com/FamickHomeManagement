@@ -228,7 +228,10 @@ public class StorageBinService : IStorageBinService
 
     public async Task<StorageBinPhotoDto?> GetPhotoByIdAsync(Guid photoId, CancellationToken ct = default)
     {
+        // Uses IgnoreQueryFilters since this is used for the download endpoint, where access is
+        // validated via token or authenticated user context and the tenant is checked there (#308)
         var photo = await _context.StorageBinPhotos
+            .IgnoreQueryFilters()
             .FirstOrDefaultAsync(p => p.Id == photoId, ct);
 
         return photo == null ? null : MapToPhotoDto(photo);
@@ -354,6 +357,7 @@ public class StorageBinService : IStorageBinService
         return new StorageBinPhotoDto
         {
             Id = photo.Id,
+            TenantId = photo.TenantId,
             StorageBinId = photo.StorageBinId,
             FileName = photo.FileName,
             OriginalFileName = photo.OriginalFileName,

@@ -6,6 +6,7 @@ namespace Famick.HomeManagement.Core.DTOs.StorageBins;
 public class StorageBinPhotoDto
 {
     public Guid Id { get; set; }
+    public Guid TenantId { get; set; }
     public Guid StorageBinId { get; set; }
     public string FileName { get; set; } = string.Empty;
     public string OriginalFileName { get; set; } = string.Empty;
