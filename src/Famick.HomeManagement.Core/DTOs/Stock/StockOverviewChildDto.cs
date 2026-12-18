@@ -41,9 +41,17 @@ public class StockOverviewChildDto
     public bool IsExpired { get; set; }
 
     /// <summary>
-    /// True if expiring within the next 5 days.
+    /// True if not expired and expiring within <see cref="ExpiryWarningDays"/>.
+    /// See <see cref="Helpers.ExpiryWarning"/>.
     /// </summary>
     public bool IsDueSoon { get; set; }
+
+    /// <summary>
+    /// How many days ahead counts as due soon for this product: its own setting, else the
+    /// household default. Sent so a client can work out <see cref="IsDueSoon"/> again for a later
+    /// day, as the phone does for a cached list, without knowing the default.
+    /// </summary>
+    public int ExpiryWarningDays { get; set; }
 
     /// <summary>
     /// URL to the primary product image thumbnail.

@@ -246,6 +246,8 @@ public class HouseholdDeviceViewsTests
         nameof(StockEntryDto.LocationId), nameof(StockEntryDto.LocationName), nameof(StockEntryDto.ShoppingLocationId),
         nameof(StockEntryDto.ShoppingLocationName), nameof(StockEntryDto.QuantityUnitName), nameof(StockEntryDto.CreatedAt),
         nameof(StockEntryDto.UpdatedAt),
+        // When the product counts as due soon (#296): a setting, not a household secret.
+        nameof(StockEntryDto.ExpiryWarningDays),
     ];
 
     private static IEnumerable<string> Fields<T>() =>

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Famick.HomeManagement.Core.Configuration;
 using Famick.HomeManagement.Core.DTOs.Notifications;
+using Famick.HomeManagement.Core.Helpers;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Core.Scheduling;
 using Famick.HomeManagement.Core.Validators.Calendar;
@@ -257,8 +258,8 @@ public class UpcomingReminderService : IUpcomingReminderService
         // Items within their (per-product) expiry warning window, exactly as ExpiryEvaluator computes it.
         var expiring = entries.Where(s =>
         {
-            var warningDays = s.Product!.ExpiryWarningDays ?? defaultWarningDays;
-            return s.BestBeforeDate!.Value.Date <= today.AddDays(warningDays);
+            var warningDays = ExpiryWarning.DaysFor(s.Product!.ExpiryWarningDays, defaultWarningDays);
+            return ExpiryWarning.IsWithinWarning(s.BestBeforeDate!.Value, today, warningDays);
         }).ToList();
 
         if (expiring.Count == 0)

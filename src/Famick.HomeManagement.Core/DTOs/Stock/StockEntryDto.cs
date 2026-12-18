@@ -47,4 +47,16 @@ public class StockEntryDto
     public int? DaysUntilExpiry => BestBeforeDate.HasValue
         ? (int)(BestBeforeDate.Value.Date - DateTime.UtcNow.Date).TotalDays
         : null;
+
+    /// <summary>
+    /// How many days ahead counts as due soon for this entry's product: its own setting, else the
+    /// household default (#296).
+    /// </summary>
+    public int ExpiryWarningDays { get; set; } = Helpers.ExpiryWarning.DefaultDays;
+
+    /// <summary>
+    /// Not expired, and expiring within <see cref="ExpiryWarningDays"/>. See <see cref="Helpers.ExpiryWarning"/>.
+    /// </summary>
+    public bool IsDueSoon => BestBeforeDate.HasValue
+        && Helpers.ExpiryWarning.IsDueSoon(BestBeforeDate.Value, DateTime.UtcNow.Date, ExpiryWarningDays);
 }

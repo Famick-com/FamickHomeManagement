@@ -19,9 +19,14 @@ public static partial class StockMapper
         dto.QuantityUnitName = source.Product != null && source.Product.QuantityUnitStock != null
             ? source.Product.QuantityUnitStock.Name
             : string.Empty;
+        // No settings here, so a configured household default can't apply; StockService's own
+        // mapping is the one that does.
+        dto.ExpiryWarningDays = Helpers.ExpiryWarning.DaysFor(
+            source.Product?.ExpiryWarningDays, Helpers.ExpiryWarning.DefaultDays);
         return dto;
     }
 
+    [MapperIgnoreTarget(nameof(StockEntryDto.ExpiryWarningDays))]
     [MapperIgnoreTarget(nameof(StockEntryDto.ProductName))]
     [MapperIgnoreTarget(nameof(StockEntryDto.ProductBarcode))]
     [MapperIgnoreTarget(nameof(StockEntryDto.LocationName))]

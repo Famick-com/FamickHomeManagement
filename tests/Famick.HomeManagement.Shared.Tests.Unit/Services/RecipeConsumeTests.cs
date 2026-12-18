@@ -1,3 +1,4 @@
+using Famick.HomeManagement.Core.Configuration;
 using Famick.HomeManagement.Core.DTOs.Recipes;
 using Famick.HomeManagement.Core.Exceptions;
 using Famick.HomeManagement.Core.Interfaces;
@@ -8,6 +9,7 @@ using Famick.HomeManagement.Infrastructure.Services;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Moq;
 
 namespace Famick.HomeManagement.Shared.Tests.Unit.Services;
@@ -243,7 +245,8 @@ public class RecipeConsumeTests : IDisposable
                 "1.5 cups is one 4-cup bag, where the whole recipe would be two");
     }
 
-    private StockService Stock() => new(_context, _tenantProvider, Mock.Of<IFileUrlService>());
+    private StockService Stock() =>
+        new(_context, _tenantProvider, Mock.Of<IFileUrlService>(), Options.Create(new NotificationSettings()));
 
     private RecipeService Recipes() =>
         new(_context, Mock.Of<IFileStorageService>(), Mock.Of<IFileUrlService>(), NullLogger<RecipeService>.Instance);

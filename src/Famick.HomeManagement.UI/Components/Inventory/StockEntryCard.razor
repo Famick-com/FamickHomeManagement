@@ -38,9 +38,9 @@
             {
                 <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center">
                     <MudIcon Icon="@Icons.Material.Filled.Event" Size="Size.Small"
-                             Color="@(Entry.IsExpired ? Color.Error : (Entry.DaysUntilExpiry <= 7 ? Color.Warning : Color.Default))" />
+                             Color="@(Entry.IsExpired ? Color.Error : (Entry.IsDueSoon ? Color.Warning : Color.Default))" />
                     <MudText Typo="Typo.body2"
-                             Color="@(Entry.IsExpired ? Color.Error : (Entry.DaysUntilExpiry <= 7 ? Color.Warning : Color.Default))">
+                             Color="@(Entry.IsExpired ? Color.Error : (Entry.IsDueSoon ? Color.Warning : Color.Default))">
                         @if (Entry.IsExpired)
                         {
                             @L["inventory.expired"]

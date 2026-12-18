@@ -1,5 +1,6 @@
 using Famick.HomeManagement.Messaging.DTOs;
 using Famick.HomeManagement.Core.Configuration;
+using Famick.HomeManagement.Core.Helpers;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Core.Scheduling;
 using Famick.HomeManagement.Messaging.Interfaces;
@@ -71,9 +72,8 @@ public class ExpiryEvaluator : INotificationEvaluator
         var expiringItems = expiringEntries
             .Where(s =>
             {
-                var warningDays = s.Product!.ExpiryWarningDays ?? defaultWarningDays;
-                var warningDate = today.AddDays(warningDays);
-                return s.BestBeforeDate!.Value.Date <= warningDate;
+                var warningDays = ExpiryWarning.DaysFor(s.Product!.ExpiryWarningDays, defaultWarningDays);
+                return ExpiryWarning.IsWithinWarning(s.BestBeforeDate!.Value, today, warningDays);
             })
             // Two jars of the same thing, bought together, are two stock entries with the
             // same name, date and place — and read as the same line printed twice. Collapsed

@@ -105,7 +105,7 @@
     {
         if (entry.IsExpired)
             return Color.Error;
-        if (entry.DaysUntilExpiry.HasValue && entry.DaysUntilExpiry <= 7)
+        if (entry.IsDueSoon)
             return Color.Warning;
         return Color.Secondary;
     }
