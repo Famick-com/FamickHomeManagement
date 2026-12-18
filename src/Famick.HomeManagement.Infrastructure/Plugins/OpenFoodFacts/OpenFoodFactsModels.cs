@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Famick.HomeManagement.Infrastructure.Plugins.OpenFoodFacts;
@@ -22,25 +23,103 @@ public class OpenFoodFactsProductResponse
 }
 
 /// <summary>
-/// Response from Open Food Facts search endpoint
-/// GET /cgi/search.pl?search_terms={query}&json=1
+/// Response from Open Food Facts' full-text search, Search-a-licious:
+/// GET https://search.openfoodfacts.org/search?q={query}
 /// </summary>
+/// <remarks>
+/// The product API has no full-text search, and the legacy <c>/cgi/search.pl</c> is limited to a
+/// few requests a minute and answers 503 past that, so name searches use Search-a-licious (#312).
+/// </remarks>
 public class OpenFoodFactsSearchResponse
 {
     [JsonPropertyName("count")]
     public int Count { get; set; }
 
-    [JsonPropertyName("page")]
-    public int Page { get; set; }
+    [JsonPropertyName("hits")]
+    public List<OpenFoodFactsSearchHit>? Hits { get; set; }
+}
 
-    [JsonPropertyName("page_count")]
-    public int PageCount { get; set; }
+/// <summary>
+/// One product in a Search-a-licious response. Mostly the product API's fields, but brands come
+/// as tags with a language prefix (<c>"xx:General Mills"</c>) rather than one string.
+/// </summary>
+public class OpenFoodFactsSearchHit
+{
+    [JsonPropertyName("code")]
+    public string? Code { get; set; }
 
-    [JsonPropertyName("page_size")]
-    public int PageSize { get; set; }
+    [JsonPropertyName("product_name")]
+    public string? ProductName { get; set; }
 
-    [JsonPropertyName("products")]
-    public List<OpenFoodFactsProduct>? Products { get; set; }
+    [JsonPropertyName("product_name_en")]
+    public string? ProductNameEn { get; set; }
+
+    [JsonPropertyName("brands")]
+    [JsonConverter(typeof(StringOrStringListConverter))]
+    public List<string>? Brands { get; set; }
+
+    [JsonPropertyName("categories_tags")]
+    public List<string>? CategoriesTags { get; set; }
+
+    [JsonPropertyName("image_url")]
+    public string? ImageUrl { get; set; }
+
+    [JsonPropertyName("image_front_thumb_url")]
+    public string? ImageFrontThumbUrl { get; set; }
+
+    [JsonPropertyName("image_front_url")]
+    public string? ImageFrontUrl { get; set; }
+
+    [JsonPropertyName("image_front_small_url")]
+    public string? ImageFrontSmallUrl { get; set; }
+
+    [JsonPropertyName("image_small_url")]
+    public string? ImageSmallUrl { get; set; }
+
+    [JsonPropertyName("ingredients_text")]
+    public string? IngredientsText { get; set; }
+
+    [JsonPropertyName("ingredients_text_en")]
+    public string? IngredientsTextEn { get; set; }
+
+    [JsonPropertyName("serving_size")]
+    public string? ServingSize { get; set; }
+
+    [JsonPropertyName("serving_quantity")]
+    public decimal? ServingQuantity { get; set; }
+
+    [JsonPropertyName("nutriscore_grade")]
+    public string? NutriscoreGrade { get; set; }
+
+    [JsonPropertyName("nova_group")]
+    public decimal? NovaGroup { get; set; }
+
+    [JsonPropertyName("nutriments")]
+    public OpenFoodFactsNutriments? Nutriments { get; set; }
+
+    /// <summary>The hit as the product API's shape, which the rest of the plugin maps.</summary>
+    public OpenFoodFactsProduct ToProduct() => new()
+    {
+        Code = Code,
+        ProductName = ProductName,
+        ProductNameEn = ProductNameEn,
+        Brands = Brands is { Count: > 0 }
+            ? string.Join(", ", Brands.Select(b => b.Contains(':') ? b[(b.IndexOf(':') + 1)..] : b))
+            : null,
+        CategoriesTags = CategoriesTags,
+        ImageUrl = ImageUrl,
+        ImageFrontUrl = ImageFrontUrl,
+        ImageFrontSmallUrl = ImageFrontSmallUrl,
+        ImageSmallUrl = ImageSmallUrl,
+        ImageFrontThumbUrl = ImageFrontThumbUrl,
+        IngredientsText = IngredientsText,
+        IngredientsTextEn = IngredientsTextEn,
+        ServingSize = ServingSize,
+        ServingQuantity = ServingQuantity,
+        NutriscoreGrade = NutriscoreGrade,
+        NovaGroup = NovaGroup is { } nova ? (int)nova : null,
+        Nutriments = Nutriments,
+    };
 }
 
 /// <summary>
@@ -168,4 +247,22 @@ public class OpenFoodFactsNutriments
 
     [JsonPropertyName("sodium_100g")]
     public decimal? Sodium100g { get; set; }
+}
+
+/// <summary>
+/// Reads a field Search-a-licious sends as a list of tags, accepting a plain string too, so one
+/// product stored the other way doesn't fail the whole response.
+/// </summary>
+public sealed class StringOrStringListConverter : JsonConverter<List<string>?>
+{
+    public override List<string>? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        reader.TokenType switch
+        {
+            JsonTokenType.Null => null,
+            JsonTokenType.String => reader.GetString() is { Length: > 0 } text ? [text] : [],
+            _ => JsonSerializer.Deserialize<List<string>>(ref reader, options),
+        };
+
+    public override void Write(Utf8JsonWriter writer, List<string>? value, JsonSerializerOptions options) =>
+        JsonSerializer.Serialize(writer, value, options);
 }
