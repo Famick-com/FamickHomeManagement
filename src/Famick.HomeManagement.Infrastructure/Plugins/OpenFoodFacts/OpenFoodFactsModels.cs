@@ -255,13 +255,29 @@ public class OpenFoodFactsNutriments
 /// </summary>
 public sealed class StringOrStringListConverter : JsonConverter<List<string>?>
 {
-    public override List<string>? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
-        reader.TokenType switch
+    public override List<string>? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        switch (reader.TokenType)
         {
-            JsonTokenType.Null => null,
-            JsonTokenType.String => reader.GetString() is { Length: > 0 } text ? [text] : [],
-            _ => JsonSerializer.Deserialize<List<string>>(ref reader, options),
-        };
+            case JsonTokenType.String:
+                return reader.GetString() is { Length: > 0 } text ? [text] : [];
+            case JsonTokenType.StartArray:
+                // Keep the strings; skip anything else, so an odd entry doesn't fail the response.
+                var values = new List<string>();
+                while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+                {
+                    if (reader.TokenType == JsonTokenType.String && reader.GetString() is { Length: > 0 } item)
+                        values.Add(item);
+                    else
+                        reader.Skip();
+                }
+                return values;
+            default:
+                // A number, object or boolean: not a brand list, so ignore it.
+                reader.Skip();
+                return null;
+        }
+    }
 
     public override void Write(Utf8JsonWriter writer, List<string>? value, JsonSerializerOptions options) =>
         JsonSerializer.Serialize(writer, value, options);

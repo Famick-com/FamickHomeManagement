@@ -169,7 +169,11 @@ public class OpenFoodFactsPlugin : IProductLookupPlugin
         {
             // Search-a-licious: the product API has no full-text search, and the legacy
             // /cgi/search.pl answers 503 past a few requests a minute (#312).
-            var url = $"{_searchUrl.TrimEnd('/')}/search?q={Uri.EscapeDataString(PlainTextQuery(query))}&page_size={maxResults}"
+            // Nothing to search for once it's made plain: no request, rather than `q=` (all products).
+            var terms = PlainTextQuery(query);
+            if (terms.Length == 0) return [];
+
+            var url = $"{_searchUrl.TrimEnd('/')}/search?q={Uri.EscapeDataString(terms)}&page_size={maxResults}"
                 + $"&langs=en&boost_phrase=true&fields={SearchFields}";
             var response = await _httpClient.GetFromJsonAsync<OpenFoodFactsSearchResponse>(url, ct);
 

@@ -45,6 +45,16 @@ public class OpenFoodFactsSearchTests
               "code": "00164313",
               "product_name": "Cheerios",
               "brands": "General Mills"
+            },
+            {
+              "code": "00166560",
+              "product_name": "Cheerios",
+              "brands": ["xx:General Mills", 42, { "odd": true }]
+            },
+            {
+              "code": "00166561",
+              "product_name": "Cheerios",
+              "brands": 7
             }
           ]
         }
@@ -73,7 +83,7 @@ public class OpenFoodFactsSearchTests
 
         var results = await plugin.LookupAsync("cheerios");
 
-        results.Should().HaveCount(3);
+        results.Should().HaveCount(5, "an odd brands value is skipped, not a failed response");
         var first = results[0];
         first.Name.Should().Be("Cheerios");
         first.BrandName.Should().Be("General Mills", "the language prefix on brand tags is dropped");
@@ -87,6 +97,8 @@ public class OpenFoodFactsSearchTests
 
         results[1].BrandName.Should().Be("cheerios, General Mills");
         results[2].BrandName.Should().Be("General Mills", "a plain string is read as one brand");
+        results[3].BrandName.Should().Be("General Mills");
+        results[4].BrandName.Should().BeNull();
     }
 
     [Theory]
@@ -106,6 +118,19 @@ public class OpenFoodFactsSearchTests
 
         var query = System.Web.HttpUtility.ParseQueryString(_requests.Single().Query);
         query["q"].Should().Be(sent);
+    }
+
+    [Theory]
+    [InlineData("   ")]
+    [InlineData("\t\n")]
+    public async Task A_blank_search_sends_no_request(string typed)
+    {
+        var plugin = await PluginAnswering(HttpStatusCode.OK, CheeriosHits);
+
+        var results = await plugin.LookupAsync(typed);
+
+        results.Should().BeEmpty();
+        _requests.Should().BeEmpty();
     }
 
     [Theory]
