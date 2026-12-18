@@ -154,9 +154,11 @@ public abstract class ApiControllerBase : ControllerBase
     /// </summary>
     protected IActionResult ValidationErrorResponse(Dictionary<string, string[]> errors)
     {
+        // The apps show error_message, so it carries the reasons rather than only "Validation failed".
+        var messages = errors.SelectMany(e => e.Value).Where(m => !string.IsNullOrWhiteSpace(m)).ToList();
         return BadRequest(new
         {
-            error_message = "Validation failed",
+            error_message = messages.Count > 0 ? string.Join("; ", messages) : "Validation failed",
             errors
         });
     }

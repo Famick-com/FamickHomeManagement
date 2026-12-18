@@ -68,6 +68,8 @@
                       Lines="8"
                       Placeholder="@Placeholder"
                       ReadOnly="@ReadOnly"
+                      MaxLength="@(MaxLength ?? 524288)"
+                      Counter="@MaxLength"
                       Immediate="true"
                       DebounceInterval="500"
                       TextChanged="OnTextChanged" />
@@ -105,6 +107,10 @@
 
     [Parameter]
     public bool ReadOnly { get; set; }
+
+    /// <summary>The most characters the text can hold, shown as a counter; null for no limit.</summary>
+    [Parameter]
+    public int? MaxLength { get; set; }
 
     private bool _showPreview;
     private MudTextField<string?> _textField = null!;

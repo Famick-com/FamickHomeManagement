@@ -3,6 +3,7 @@ using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Web.Shared.Controllers;
 using Famick.HomeManagement.Web.Shared.Models;
 using Famick.HomeManagement.Web.Shared.Services;
+using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -21,6 +22,8 @@ public class StorageBinsController : ApiControllerBase
     private readonly IFileAccessTokenService _tokenService;
     private readonly QrCodeService _qrCodeService;
     private readonly LabelSheetService _labelSheetService;
+    private readonly IValidator<CreateStorageBinRequest> _createValidator;
+    private readonly IValidator<UpdateStorageBinRequest> _updateValidator;
 
     private static readonly string[] AllowedPhotoTypes = new[]
     {
@@ -38,6 +41,8 @@ public class StorageBinsController : ApiControllerBase
         IFileAccessTokenService tokenService,
         QrCodeService qrCodeService,
         LabelSheetService labelSheetService,
+        IValidator<CreateStorageBinRequest> createValidator,
+        IValidator<UpdateStorageBinRequest> updateValidator,
         ITenantProvider tenantProvider,
         ILogger<StorageBinsController> logger)
         : base(tenantProvider, logger)
@@ -47,6 +52,8 @@ public class StorageBinsController : ApiControllerBase
         _tokenService = tokenService;
         _qrCodeService = qrCodeService;
         _labelSheetService = labelSheetService;
+        _createValidator = createValidator;
+        _updateValidator = updateValidator;
     }
 
     #region Storage Bin CRUD
@@ -120,6 +127,15 @@ public class StorageBinsController : ApiControllerBase
         [FromBody] CreateStorageBinRequest request,
         CancellationToken ct)
     {
+        var validationResult = await _createValidator.ValidateAsync(request, ct);
+        if (!validationResult.IsValid)
+        {
+            return ValidationErrorResponse(
+                validationResult.Errors
+                    .GroupBy(e => e.PropertyName)
+                    .ToDictionary(g => g.Key, g => g.Select(e => e.ErrorMessage).ToArray()));
+        }
+
         _logger.LogInformation("Creating storage bin for tenant {TenantId}", TenantId);
 
         var bin = await _storageBinService.CreateAsync(request, ct);
@@ -168,6 +184,31 @@ public class StorageBinsController : ApiControllerBase
         [FromBody] UpdateStorageBinRequest request,
         CancellationToken ct)
     {
+        // A description saved before the limit (#305) can stay as it is, so the bin's other fields can
+        // still be changed; only a changed description has to fit.
+        if (request.Description?.Length > StorageBinLimits.MaxDescriptionLength)
+        {
+            var existing = await _storageBinService.GetByIdAsync(id, ct);
+            if (existing is null)
+                return NotFoundResponse("Storage bin not found");
+
+            if (SameText(existing.Description, request.Description))
+            {
+                // Save exactly what was there, so padding the text can't get past the limit. This skips
+                // the validator, which checks only the description; a rule for another field would need
+                // running here too.
+                request.Description = existing.Description;
+            }
+            else if (await ValidateUpdateAsync(request, ct) is { } invalid)
+            {
+                return invalid;
+            }
+        }
+        else if (await ValidateUpdateAsync(request, ct) is { } invalid)
+        {
+            return invalid;
+        }
+
         _logger.LogInformation("Updating storage bin {StorageBinId} for tenant {TenantId}", id, TenantId);
 
         var bin = await _storageBinService.UpdateAsync(id, request, ct);
@@ -191,6 +232,22 @@ public class StorageBinsController : ApiControllerBase
 
         return NoContent();
     }
+
+    private async Task<IActionResult?> ValidateUpdateAsync(UpdateStorageBinRequest request, CancellationToken ct)
+    {
+        var validationResult = await _updateValidator.ValidateAsync(request, ct);
+        if (validationResult.IsValid)
+            return null;
+
+        return ValidationErrorResponse(
+            validationResult.Errors
+                .GroupBy(e => e.PropertyName)
+                .ToDictionary(g => g.Key, g => g.Select(e => e.ErrorMessage).ToArray()));
+    }
+
+    /// <summary>The same text, ignoring surrounding whitespace and Windows line endings.</summary>
+    private static bool SameText(string a, string b) =>
+        string.Equals(a.Replace("\r\n", "\n").Trim(), b.Replace("\r\n", "\n").Trim(), StringComparison.Ordinal);
 
     #endregion
 

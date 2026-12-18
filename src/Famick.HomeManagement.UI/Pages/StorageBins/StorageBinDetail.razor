@@ -50,6 +50,7 @@ else
                 }
 
                 <MarkdownEditor @bind-Value="_description"
+                                MaxLength="@StorageBinLimits.MaxDescriptionLength"
                                 Placeholder="@L["storageBins.descriptionPlaceholder"]"
                                 ReadOnly="@(!CanEdit)" />
 
