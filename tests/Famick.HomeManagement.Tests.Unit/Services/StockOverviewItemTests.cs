@@ -260,6 +260,39 @@ public class StockOverviewItemTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task GetOverview_ParentRow_IsDueSoonWhenAChildIsByItsOwnWarningDays()
+    {
+        // The parent has no setting (3 days); its child says 10, and its stock is 7 days out. The
+        // expiry summary lists that stock, so the parent's row and the count must too.
+        var parentId = Guid.NewGuid();
+        var childId = Guid.NewGuid();
+        using (var seed = _serviceProvider.CreateScope())
+        {
+            var db = seed.ServiceProvider.GetRequiredService<HomeManagementDbContext>();
+            db.Products.Add(NewProduct(parentId, "Cheese", locationId: _fridgeId));
+            var child = NewProduct(childId, "Cheese Parmesan", locationId: _fridgeId, parentId: parentId);
+            child.ExpiryWarningDays = 10;
+            db.Products.Add(child);
+            db.Stock.Add(NewEntry(childId, amount: 1, bestBefore: _today.AddDays(7), locationId: _fridgeId));
+            db.SaveChanges();
+        }
+
+        var (service, scope) = CreateService();
+        using (scope)
+        {
+            var row = (await service.GetOverviewAsync()).Single(r => r.ProductId == parentId);
+            var single = await service.GetOverviewItemAsync(childId);
+
+            row.IsDueSoon.Should().BeTrue("its child's stock is inside the child's 10 days");
+            row.ExpiryWarningDays.Should().Be(3, "the row reports the parent's own days");
+            row.ChildProducts!.Single().IsDueSoon.Should().BeTrue();
+            row.ChildProducts!.Single().ExpiryWarningDays.Should().Be(10);
+            single!.IsDueSoon.Should().BeTrue();
+            (await service.GetStatisticsAsync()).DueSoonCount.Should().Be(3, "milk, soda and cheese");
+        }
+    }
+
     private Guid AddProductWithEntry(string name, DateTime bestBefore, int? expiryWarningDays)
     {
         using var scope = _serviceProvider.CreateScope();

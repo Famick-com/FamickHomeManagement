@@ -75,7 +75,8 @@ public class StockOverviewItemDto
     /// <summary>
     /// How many days ahead counts as due soon for this product: its own setting, else the
     /// household default. Sent so a client can work out <see cref="IsDueSoon"/> again for a later
-    /// day, as the phone does for a cached list, without knowing the default.
+    /// day, as the phone does for a cached list, without knowing the default. A parent's row is
+    /// due soon when any of its <see cref="ChildProducts"/> lines is, each by its own days.
     /// </summary>
     public int ExpiryWarningDays { get; set; }
 

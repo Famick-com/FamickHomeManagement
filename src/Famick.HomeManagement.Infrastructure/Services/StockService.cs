@@ -520,8 +520,9 @@ public class StockService : IStockService
             return (
                 Counted: true,
                 HasExpired: ownedStock.Any(s => s.BestBeforeDate.HasValue && s.BestBeforeDate.Value < today),
+                // Each entry by its own product's warning days, as the expiry summary judges it.
                 IsDueSoon: ownedStock.Any(s => s.BestBeforeDate.HasValue
-                    && ExpiryWarning.IsDueSoon(s.BestBeforeDate.Value, today, ExpiryWarningDays(parent))),
+                    && ExpiryWarning.IsDueSoon(s.BestBeforeDate.Value, today, ExpiryWarningDays(s.Product))),
                 IsBelowMin: minStock > 0 && totalAmount < minStock,
                 TotalValue: ownedStock.Sum(s => (s.Price ?? 0) * s.Amount)
             );
@@ -1047,8 +1048,10 @@ public class StockService : IStockService
         var totalAmount = AmountInParentStockUnit(parent, ownedStockEntries);
         var earliestExpiry = ownedStockEntries.Min(s => s.BestBeforeDate);
         var hasExpired = ownedStockEntries.Any(s => s.BestBeforeDate.HasValue && s.BestBeforeDate.Value < today);
-        var warningDays = ExpiryWarningDays(parent);
-        var isDueSoon = earliestExpiry.HasValue && ExpiryWarning.IsDueSoon(earliestExpiry.Value, today, warningDays);
+        // Each entry by its own product's warning days, as the expiry summary judges it: a child
+        // with a longer window than its parent makes the parent's row due soon too.
+        var isDueSoon = ownedStockEntries.Any(s => s.BestBeforeDate.HasValue
+            && ExpiryWarning.IsDueSoon(s.BestBeforeDate.Value, today, ExpiryWarningDays(s.Product)));
         var minStock = parent.MinStockAmount;
 
         // Build the expandable view's lines — one per product that actually holds stock
@@ -1096,7 +1099,7 @@ public class StockService : IStockService
             IsBelowMinStock = minStock > 0 && totalAmount < minStock,
             IsExpired = hasExpired,
             IsDueSoon = isDueSoon && !hasExpired,
-            ExpiryWarningDays = warningDays,
+            ExpiryWarningDays = ExpiryWarningDays(parent),
             StockEntryCount = ownedStockEntries.Count,
             IsParentProduct = true,
             ChildProductCount = childProducts.Count,
