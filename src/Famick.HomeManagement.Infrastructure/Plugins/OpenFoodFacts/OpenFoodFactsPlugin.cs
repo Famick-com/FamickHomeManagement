@@ -18,6 +18,14 @@ public class OpenFoodFactsPlugin : IProductLookupPlugin
     private readonly HttpClient _httpClient;
     private readonly ILogger<OpenFoodFactsPlugin> _logger;
     private string _baseUrl = "https://world.openfoodfacts.org";
+    // Full-text search is a separate service, Search-a-licious (#312).
+    private string _searchUrl = "https://search.openfoodfacts.org";
+
+    // The fields the result mapping reads; everything else is left out of the response.
+    private const string SearchFields =
+        "code,product_name,product_name_en,brands,categories_tags,image_url,image_front_url,"
+        + "image_front_small_url,image_front_thumb_url,image_small_url,ingredients_text,"
+        + "ingredients_text_en,serving_size,serving_quantity,nutriscore_grade,nova_group,nutriments";
     private bool _isInitialized;
 
     public string PluginId => "openfoodfacts";
@@ -56,9 +64,15 @@ public class OpenFoodFactsPlugin : IProductLookupPlugin
             {
                 _baseUrl = baseUrl.GetString() ?? _baseUrl;
             }
+
+            if (config.TryGetProperty("searchUrl", out var searchUrl))
+            {
+                _searchUrl = searchUrl.GetString() ?? _searchUrl;
+            }
         }
 
-        _logger.LogInformation("OpenFoodFacts plugin initialized with base URL: {BaseUrl}", _baseUrl);
+        _logger.LogInformation("OpenFoodFacts plugin initialized with base URL {BaseUrl}, search URL {SearchUrl}",
+            _baseUrl, _searchUrl);
         _isInitialized = true;
         return Task.CompletedTask;
     }
@@ -153,17 +167,42 @@ public class OpenFoodFactsPlugin : IProductLookupPlugin
     {
         try
         {
-            // Use the search endpoint
-            var url = $"{_baseUrl.TrimEnd('/')}/cgi/search.pl?search_terms={Uri.EscapeDataString(query)}&page_size={maxResults}&json=1";
+            // Search-a-licious: the product API has no full-text search, and the legacy
+            // /cgi/search.pl answers 503 past a few requests a minute (#312).
+            // Nothing to search for once it's made plain: no request, rather than `q=` (all products).
+            var terms = PlainTextQuery(query);
+            if (terms.Length == 0) return [];
+
+            var url = $"{_searchUrl.TrimEnd('/')}/search?q={Uri.EscapeDataString(terms)}&page_size={maxResults}"
+                + $"&langs=en&boost_phrase=true&fields={SearchFields}";
             var response = await _httpClient.GetFromJsonAsync<OpenFoodFactsSearchResponse>(url, ct);
 
-            return response?.Products;
+            return response?.Hits?.Select(hit => hit.ToProduct()).ToList();
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex) when (ex is HttpRequestException or JsonException)
         {
             _logger.LogWarning(ex, "Failed to search OpenFoodFacts: {Query}", query);
             return null;
         }
+    }
+
+    /// <summary>
+    /// What someone typed, as plain words for Search-a-licious, which reads its query as Lucene
+    /// syntax: an unclosed quote, a colon, a bracket or a range like "> 5" would otherwise fail the
+    /// search (400), and a bare AND, OR or NOT would be read as an operator.
+    /// </summary>
+    internal static string PlainTextQuery(string query)
+    {
+        var escaped = new StringBuilder(query.Length + 8);
+        foreach (var c in query)
+        {
+            if ("+-&|!(){}[]^\"~*?:\\/<>=".Contains(c)) escaped.Append('\\');
+            escaped.Append(c);
+        }
+
+        return string.Join(' ', escaped.ToString()
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+            .Select(word => word is "AND" or "OR" or "NOT" ? word.ToLowerInvariant() : word));
     }
 
     private ProductLookupResult MapToLookupResult(OpenFoodFactsProduct product)
