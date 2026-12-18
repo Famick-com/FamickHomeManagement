@@ -1,11 +1,14 @@
+using Famick.HomeManagement.Core.Configuration;
 using Famick.HomeManagement.Core.DTOs.Recipes;
 using Famick.HomeManagement.Core.DTOs.Stock;
 using Famick.HomeManagement.Core.Exceptions;
+using Famick.HomeManagement.Core.Helpers;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace Famick.HomeManagement.Infrastructure.Services;
 
@@ -14,16 +17,26 @@ public class StockService : IStockService
     private readonly HomeManagementDbContext _context;
     private readonly ITenantProvider _tenantProvider;
     private readonly IFileUrlService _fileUrlService;
+    private readonly int _defaultExpiryWarningDays;
 
     public StockService(
         HomeManagementDbContext context,
         ITenantProvider tenantProvider,
-        IFileUrlService fileUrlService)
+        IFileUrlService fileUrlService,
+        IOptions<NotificationSettings> notificationSettings)
     {
         _context = context;
         _tenantProvider = tenantProvider;
         _fileUrlService = fileUrlService;
+        _defaultExpiryWarningDays = notificationSettings.Value.DefaultExpiryWarningDays;
     }
+
+    /// <summary>
+    /// How many days ahead counts as due soon for <paramref name="product"/>, the same number the
+    /// expiry summary uses (#296).
+    /// </summary>
+    private int ExpiryWarningDays(Product? product) =>
+        ExpiryWarning.DaysFor(product?.ExpiryWarningDays, _defaultExpiryWarningDays);
 
     public async Task<StockEntryDto> AddStockAsync(AddStockRequest request, CancellationToken cancellationToken = default)
     {
@@ -445,6 +458,7 @@ public class StockService : IStockService
         {
             Id = entry.Id,
             ProductId = entry.ProductId,
+            ExpiryWarningDays = ExpiryWarningDays(entry.Product),
             ProductName = entry.Product?.Name ?? string.Empty,
             ProductBarcode = entry.Product?.Barcodes?.FirstOrDefault()?.Barcode,
             Amount = entry.Amount,
@@ -469,7 +483,6 @@ public class StockService : IStockService
     public async Task<StockStatisticsDto> GetStatisticsAsync(CancellationToken cancellationToken = default)
     {
         var today = DateTime.UtcNow.Date;
-        var dueSoonDate = today.AddDays(5);
 
         // Get all stock entries with product info for statistics
         var stockEntries = await _context.Stock
@@ -507,7 +520,8 @@ public class StockService : IStockService
             return (
                 Counted: true,
                 HasExpired: ownedStock.Any(s => s.BestBeforeDate.HasValue && s.BestBeforeDate.Value < today),
-                IsDueSoon: ownedStock.Any(s => s.BestBeforeDate.HasValue && s.BestBeforeDate.Value >= today && s.BestBeforeDate.Value <= dueSoonDate),
+                IsDueSoon: ownedStock.Any(s => s.BestBeforeDate.HasValue
+                    && ExpiryWarning.IsDueSoon(s.BestBeforeDate.Value, today, ExpiryWarningDays(parent))),
                 IsBelowMin: minStock > 0 && totalAmount < minStock,
                 TotalValue: ownedStock.Sum(s => (s.Price ?? 0) * s.Amount)
             );
@@ -524,7 +538,8 @@ public class StockService : IStockService
                 TotalValue = g.Sum(s => (s.Price ?? 0) * s.Amount),
                 MinStockAmount = g.First().Product?.MinStockAmount ?? 0,
                 HasExpired = g.Any(s => s.BestBeforeDate.HasValue && s.BestBeforeDate.Value < today),
-                IsDueSoon = g.Any(s => s.BestBeforeDate.HasValue && s.BestBeforeDate.Value >= today && s.BestBeforeDate.Value <= dueSoonDate)
+                IsDueSoon = g.Any(s => s.BestBeforeDate.HasValue
+                    && ExpiryWarning.IsDueSoon(s.BestBeforeDate.Value, today, ExpiryWarningDays(g.First().Product)))
             })
             .ToList();
 
@@ -549,7 +564,6 @@ public class StockService : IStockService
     public async Task<List<StockOverviewItemDto>> GetOverviewAsync(StockOverviewFilterRequest? filter = null, CancellationToken cancellationToken = default)
     {
         var today = DateTime.UtcNow.Date;
-        var dueSoonDate = today.AddDays(5);
 
         var query = _context.Stock
             .Include(s => s.Product)
@@ -613,7 +627,7 @@ public class StockService : IStockService
             if (ownedStockEntries.Count == 0)
                 continue; // Nothing stocked anywhere under this parent, skip
 
-            result.Add(BuildParentItem(parent, ownedStockEntries, today, dueSoonDate));
+            result.Add(BuildParentItem(parent, ownedStockEntries, today));
         }
 
         // Process standalone products (not a child of any parent)
@@ -626,7 +640,7 @@ public class StockService : IStockService
                 if (productsWithChildren.Any(p => p.Id == g.Key))
                     return null;
 
-                return BuildStandaloneItem(g.Key, g.First().Product, g.ToList(), today, dueSoonDate);
+                return BuildStandaloneItem(g.Key, g.First().Product, g.ToList(), today);
             })
             .Where(x => x != null)
             .Cast<StockOverviewItemDto>()
@@ -808,7 +822,6 @@ public class StockService : IStockService
     public async Task<StockOverviewItemDto?> GetOverviewItemAsync(Guid productId, StockOverviewFilterRequest? filter = null, CancellationToken cancellationToken = default)
     {
         var today = DateTime.UtcNow.Date;
-        var dueSoonDate = today.AddDays(5);
 
         var product = await LoadProductForOverviewAsync(productId, cancellationToken);
         if (product == null)
@@ -850,8 +863,8 @@ public class StockService : IStockService
             return null;
 
         return isParent
-            ? BuildParentItem(owner, entries, today, dueSoonDate)
-            : BuildStandaloneItem(owner.Id, owner, entries, today, dueSoonDate);
+            ? BuildParentItem(owner, entries, today)
+            : BuildStandaloneItem(owner.Id, owner, entries, today);
     }
 
     /// <inheritdoc />
@@ -1028,14 +1041,14 @@ public class StockService : IStockService
     private StockOverviewItemDto BuildParentItem(
         Product parent,
         List<StockEntry> ownedStockEntries,
-        DateTime today,
-        DateTime dueSoonDate)
+        DateTime today)
     {
         // Aggregate owned stock
         var totalAmount = AmountInParentStockUnit(parent, ownedStockEntries);
         var earliestExpiry = ownedStockEntries.Min(s => s.BestBeforeDate);
         var hasExpired = ownedStockEntries.Any(s => s.BestBeforeDate.HasValue && s.BestBeforeDate.Value < today);
-        var isDueSoon = earliestExpiry.HasValue && earliestExpiry.Value >= today && earliestExpiry.Value <= dueSoonDate;
+        var warningDays = ExpiryWarningDays(parent);
+        var isDueSoon = earliestExpiry.HasValue && ExpiryWarning.IsDueSoon(earliestExpiry.Value, today, warningDays);
         var minStock = parent.MinStockAmount;
 
         // Build the expandable view's lines — one per product that actually holds stock
@@ -1046,7 +1059,9 @@ public class StockService : IStockService
                 var childProduct = cg.First().Product;
                 var childEarliestExpiry = cg.Min(s => s.BestBeforeDate);
                 var childHasExpired = cg.Any(s => s.BestBeforeDate.HasValue && s.BestBeforeDate.Value < today);
-                var childIsDueSoon = childEarliestExpiry.HasValue && childEarliestExpiry.Value >= today && childEarliestExpiry.Value <= dueSoonDate;
+                var childWarningDays = ExpiryWarningDays(childProduct);
+                var childIsDueSoon = childEarliestExpiry.HasValue
+                    && ExpiryWarning.IsDueSoon(childEarliestExpiry.Value, today, childWarningDays);
 
                 return new StockOverviewChildDto
                 {
@@ -1058,6 +1073,7 @@ public class StockService : IStockService
                     DaysUntilDue = childEarliestExpiry.HasValue ? (int)(childEarliestExpiry.Value - today).TotalDays : null,
                     IsExpired = childHasExpired,
                     IsDueSoon = childIsDueSoon && !childHasExpired,
+                    ExpiryWarningDays = childWarningDays,
                     PrimaryImageUrl = GetPrimaryImageUrl(childProduct?.Images, cg.Key)
                 };
             })
@@ -1080,6 +1096,7 @@ public class StockService : IStockService
             IsBelowMinStock = minStock > 0 && totalAmount < minStock,
             IsExpired = hasExpired,
             IsDueSoon = isDueSoon && !hasExpired,
+            ExpiryWarningDays = warningDays,
             StockEntryCount = ownedStockEntries.Count,
             IsParentProduct = true,
             ChildProductCount = childProducts.Count,
@@ -1098,14 +1115,14 @@ public class StockService : IStockService
         Guid productId,
         Product? product,
         List<StockEntry> entries,
-        DateTime today,
-        DateTime dueSoonDate)
+        DateTime today)
     {
         var totalAmount = entries.Sum(s => s.Amount);
         var minStock = product?.MinStockAmount ?? 0;
         var earliestExpiry = entries.Min(s => s.BestBeforeDate);
         var hasExpired = entries.Any(s => s.BestBeforeDate.HasValue && s.BestBeforeDate.Value < today);
-        var isDueSoon = earliestExpiry.HasValue && earliestExpiry.Value >= today && earliestExpiry.Value <= dueSoonDate;
+        var warningDays = ExpiryWarningDays(product);
+        var isDueSoon = earliestExpiry.HasValue && ExpiryWarning.IsDueSoon(earliestExpiry.Value, today, warningDays);
 
         return new StockOverviewItemDto
         {
@@ -1122,6 +1139,7 @@ public class StockService : IStockService
             IsBelowMinStock = minStock > 0 && totalAmount < minStock,
             IsExpired = hasExpired,
             IsDueSoon = isDueSoon && !hasExpired,
+            ExpiryWarningDays = warningDays,
             StockEntryCount = entries.Count,
             IsParentProduct = false,
             ChildProductCount = 0,

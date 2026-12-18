@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using Famick.HomeManagement.Core.Configuration;
 using Famick.HomeManagement.Core.DTOs.Stock;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Domain.Entities;
@@ -6,6 +7,7 @@ using Famick.HomeManagement.Infrastructure.Data;
 using Famick.HomeManagement.Infrastructure.Services;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Moq;
 
 namespace Famick.HomeManagement.Shared.Tests.Unit.Services;
@@ -38,7 +40,8 @@ public class StockServiceAdjustStockTests : IDisposable
         tenantProvider.Setup(t => t.TenantId).Returns(_tenantId);
         tenantProvider.Setup(t => t.UserId).Returns(_userId);
 
-        _service = new StockService(_context, tenantProvider.Object, new Mock<IFileUrlService>().Object);
+        _service = new StockService(_context, tenantProvider.Object, new Mock<IFileUrlService>().Object,
+            Options.Create(new NotificationSettings()));
 
         SeedEntry();
     }

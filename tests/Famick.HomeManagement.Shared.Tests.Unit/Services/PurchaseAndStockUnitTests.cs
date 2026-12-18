@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Famick.HomeManagement.Core.Configuration;
 using Famick.HomeManagement.Core.DTOs.Products;
 using Famick.HomeManagement.Core.DTOs.ShoppingLists;
 using Famick.HomeManagement.Core.DTOs.Stock;
@@ -12,6 +13,7 @@ using Famick.HomeManagement.Infrastructure.Services;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Moq;
 using RecipeAddToShoppingListRequest = Famick.HomeManagement.Core.DTOs.Recipes.AddToShoppingListRequest;
 
@@ -500,7 +502,8 @@ public class PurchaseAndStockUnitTests : IDisposable
         AddStock(pinches, 100m);
         await _context.SaveChangesAsync();
 
-        var stock = new StockService(_context, Mock.Of<ITenantProvider>(t => t.TenantId == _tenantId), Mock.Of<IFileUrlService>());
+        var stock = new StockService(_context, Mock.Of<ITenantProvider>(t => t.TenantId == _tenantId), Mock.Of<IFileUrlService>(),
+            Options.Create(new NotificationSettings()));
         var row = (await stock.GetOverviewAsync()).Single(r => r.ProductId == _flour.Id);
 
         row.TotalAmount.Should().Be(20m, "1 + 18 + 16 tablespoons as a cup; pinches don't convert");

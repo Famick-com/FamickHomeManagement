@@ -26,7 +26,7 @@ public class StockStatisticsDto
     public int OverdueCount { get; set; }
 
     /// <summary>
-    /// Number of products expiring within the next 5 days.
+    /// Number of products due soon and not expired; see <see cref="Helpers.ExpiryWarning"/>.
     /// </summary>
     public int DueSoonCount { get; set; }
 

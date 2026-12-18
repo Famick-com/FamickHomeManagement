@@ -1,3 +1,4 @@
+using Famick.HomeManagement.Core.Configuration;
 using Famick.HomeManagement.Core.DTOs.Stock;
 using Famick.HomeManagement.Core.Exceptions;
 using Famick.HomeManagement.Core.Interfaces;
@@ -8,6 +9,7 @@ using Famick.HomeManagement.UI.Services;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Moq;
 
 namespace Famick.HomeManagement.Tests.Unit.Services;
@@ -147,7 +149,7 @@ public class StockOverviewItemTests : IDisposable
             .Returns((Guid productId, Guid imageId, Guid tenantId, string? extThumb, string? ext, string? file)
                 => $"/files/{productId}/{imageId}");
 
-        return (new StockService(db, tenantProvider.Object, fileUrls.Object), scope);
+        return (new StockService(db, tenantProvider.Object, fileUrls.Object, Options.Create(new NotificationSettings())), scope);
     }
 
     #endregion
@@ -221,6 +223,55 @@ public class StockOverviewItemTests : IDisposable
             bread.DaysUntilDue.Should().Be(-1);
             bread.ProductGroupName.Should().BeNull();
         }
+    }
+
+    [Fact]
+    public async Task GetOverview_DueSoon_UsesTheSharedDefault()
+    {
+        // #296: four days out is past the 3-day default, so it isn't due soon yet.
+        var jamId = AddProductWithEntry("Jam", bestBefore: _today.AddDays(4), expiryWarningDays: null);
+
+        var (service, scope) = CreateService();
+        using (scope)
+        {
+            var jam = (await service.GetOverviewAsync()).Single(r => r.ProductId == jamId);
+
+            jam.IsDueSoon.Should().BeFalse("4 days is outside the 3-day default");
+            jam.ExpiryWarningDays.Should().Be(3);
+            (await service.GetStatisticsAsync()).DueSoonCount.Should().Be(2, "milk and soda only");
+        }
+    }
+
+    [Fact]
+    public async Task GetOverview_DueSoon_HonoursTheProductsOwnWarningDays()
+    {
+        var cheeseId = AddProductWithEntry("Cheese", bestBefore: _today.AddDays(8), expiryWarningDays: 10);
+
+        var (service, scope) = CreateService();
+        using (scope)
+        {
+            var cheese = (await service.GetOverviewAsync()).Single(r => r.ProductId == cheeseId);
+            var single = await service.GetOverviewItemAsync(cheeseId);
+
+            cheese.IsDueSoon.Should().BeTrue("8 days is inside the product's own 10");
+            cheese.ExpiryWarningDays.Should().Be(10);
+            single!.IsDueSoon.Should().BeTrue();
+            (await service.GetStatisticsAsync()).DueSoonCount.Should().Be(3, "milk, soda and cheese");
+        }
+    }
+
+    private Guid AddProductWithEntry(string name, DateTime bestBefore, int? expiryWarningDays)
+    {
+        using var scope = _serviceProvider.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<HomeManagementDbContext>();
+
+        var id = Guid.NewGuid();
+        var product = NewProduct(id, name, locationId: _pantryId);
+        product.ExpiryWarningDays = expiryWarningDays;
+        db.Products.Add(product);
+        db.Stock.Add(NewEntry(id, amount: 1, bestBefore: bestBefore, locationId: _pantryId));
+        db.SaveChanges();
+        return id;
     }
 
     [Fact]

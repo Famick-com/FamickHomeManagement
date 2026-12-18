@@ -11,10 +11,11 @@ public class NotificationSettings
     public const string SectionName = "NotificationSettings";
 
     /// <summary>
-    /// Default number of days before BestBeforeDate to trigger an expiry warning.
-    /// Can be overridden per-product via Product.ExpiryWarningDays.
+    /// Default number of days before BestBeforeDate that stock counts as due soon, for the expiry
+    /// summary and the stock overview alike. Can be overridden per-product via
+    /// Product.ExpiryWarningDays. See <see cref="Helpers.ExpiryWarning"/>.
     /// </summary>
-    public int DefaultExpiryWarningDays { get; set; } = 3;
+    public int DefaultExpiryWarningDays { get; set; } = Helpers.ExpiryWarning.DefaultDays;
 
     /// <summary>
     /// Household-local hour (0-23) at which the daily summary is sent and the phone schedules
