@@ -28,10 +28,12 @@ public class HttpApiClient : IApiClient
     private Task<ApiResult<RefreshTokenResponse>>? _refreshInFlight;
     private bool _isInStepUp;
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
+    // Internal for the tests, which check the decimal converter is registered (#307).
+    internal static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        PropertyNameCaseInsensitive = true
+        PropertyNameCaseInsensitive = true,
+        Converters = { new TrimmedDecimalConverter() }
     };
 
     public HttpApiClient(

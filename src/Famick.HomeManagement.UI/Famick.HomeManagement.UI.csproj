@@ -28,4 +28,8 @@
     <ProjectReference Include="..\Famick.HomeManagement.Shared\Famick.HomeManagement.Shared.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Famick.HomeManagement.Shared.Tests.Unit" />
+  </ItemGroup>
+
 </Project>
