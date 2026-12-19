@@ -1,3 +1,4 @@
+using Famick.HomeManagement.Core.DTOs.StorageBins;
 using Famick.HomeManagement.UI.Services;
 using FluentAssertions;
 
@@ -29,18 +30,64 @@ public class MarkdownPreviewTests
     [InlineData("snake_case_names", "snake_case_names")]
     [InlineData("Rack* SKU_ _config.json", "Rack* SKU_ _config.json")]
     [InlineData("\\*important", "*important")]
+    [InlineData("\\*\\*Holiday\\*\\*", "**Holiday**")]
+    [InlineData("Call `__init__` first", "Call __init__ first")]
+    [InlineData("`**Holiday`", "**Holiday")]
+    [InlineData("snake__case", "snake__case")]
+    [InlineData("2**3 shelves", "2**3 shelves")]
+    [InlineData("a**b", "a**b")]
+    [InlineData("Lights **Holiday", "Lights Holiday")]
+    [InlineData("Holiday** lights", "Holiday lights")]
+    [InlineData("(**Holiday", "(Holiday")]
+    [InlineData("Lights, **Holiday", "Lights, Holiday")]
+    [InlineData("a __init__ b", "a init b")]
+    [InlineData("1. **Holiday", "1. Holiday")]
     [InlineData("Winter coats", "Winter coats")]
     [InlineData("  ", "")]
     [InlineData(null, "")]
     public void A_preview_reads_as_text(string? markdown, string text) =>
         MarkdownPreview.PlainText(markdown).Should().Be(text);
 
-    [Fact]
-    public void A_long_run_of_markers_inside_a_word_is_kept()
+    [Theory]
+    [InlineData("**Holiday\nDecorations**", "Holiday")]
+    [InlineData("# **Holiday\nDecorations**", "Holiday")]
+    [InlineData("Lights\n\n**Holiday Decorations**", "Lights")]
+    public void A_bin_lists_the_first_line_of_its_description(string description, string preview)
     {
-        var markdown = "a" + new string('*', 2000) + "b";
+        var bin = new StorageBinDto { Description = description };
+
+        MarkdownPreview.PlainText(bin.DescriptionPreview).Should().Be(preview);
+    }
+
+    [Theory]
+    [InlineData(240, "*")]
+    [InlineData(150, "[")]
+    [InlineData(25_000, "*a")]
+    public void Deep_nesting_still_gives_a_preview(int count, string repeated)
+    {
+        // Older descriptions have no length limit, and Markdig throws past its nesting limit.
+        var markdown = string.Concat(Enumerable.Repeat(repeated, count)) + "a" + new string('*', count);
+
+        var preview = MarkdownPreview.PlainText(markdown);
+
+        preview.Should().NotBeEmpty();
+        preview.Length.Should().BeLessThanOrEqualTo(500);
+    }
+
+    [Fact]
+    public void Markdown_too_deep_to_read_is_shown_as_written()
+    {
+        var markdown = new string('[', 150) + " Lights";
 
         MarkdownPreview.PlainText(markdown).Should().Be(markdown);
+    }
+
+    [Fact]
+    public void A_long_first_line_is_cut_short()
+    {
+        var markdown = "Lights " + new string('x', 5_000);
+
+        MarkdownPreview.PlainText(markdown).Should().StartWith("Lights x").And.HaveLength(500);
     }
 
     [Fact]
