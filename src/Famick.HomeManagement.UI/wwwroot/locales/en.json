@@ -1043,6 +1043,7 @@
     "noLists": "No shopping lists. Create one to get started.",
     "noListsForStore": "No lists for this store",
     "noItems": "No items in this list",
+    "item": "item",
     "items": "items",
     "itemsCount": "{0} items total",
     "purchased": "purchased",

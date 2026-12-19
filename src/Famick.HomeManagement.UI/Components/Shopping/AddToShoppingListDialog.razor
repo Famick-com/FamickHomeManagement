@@ -86,7 +86,7 @@
                                 <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Class="flex-grow-1">
                                     <MudText>@list.Name</MudText>
                                     <MudText Typo="Typo.caption" Color="Color.Secondary">
-                                        (@list.TotalItems @L["shopping.items"])
+                                        (@list.TotalItems @(list.TotalItems == 1 ? L["shopping.item"] : L["shopping.items"]))
                                     </MudText>
                                 </MudStack>
                             }

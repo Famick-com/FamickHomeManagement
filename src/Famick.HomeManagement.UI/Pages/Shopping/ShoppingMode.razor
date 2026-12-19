@@ -88,7 +88,7 @@ else
                 </MudText>
                 <MudSpacer />
                 <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Text">
-                    @aisleGroup.Count() @L["shopping.items"]
+                    @aisleGroup.Count() @(aisleGroup.Count() == 1 ? L["shopping.item"] : L["shopping.items"])
                 </MudChip>
             </MudStack>
 
@@ -128,7 +128,7 @@ else
         <MudContainer MaxWidth="MaxWidth.Large">
             <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
                 <MudText Typo="Typo.body1">
-                    <strong>@_purchasedCount</strong> @L["shopping.items"] @L["shopping.purchased"]
+                    <strong>@_purchasedCount</strong> @(_purchasedCount == 1 ? L["shopping.item"] : L["shopping.items"]) @L["shopping.purchased"]
                 </MudText>
                 <MudTooltip Text="@(CanEdit ? null : L["common.viewerNoPermission"])" Disabled="@CanEdit">
                     <MudButton Variant="Variant.Filled"

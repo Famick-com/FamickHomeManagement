@@ -71,7 +71,7 @@
                                     <MudText Typo="Typo.body1" Style="font-weight: 500;">@list.Name</MudText>
                                     <MudSpacer />
                                     <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined">
-                                        @list.TotalItems @L["shopping.items"]
+                                        @list.TotalItems @(list.TotalItems == 1 ? L["shopping.item"] : L["shopping.items"])
                                     </MudChip>
                                     @if (list.PurchasedItems > 0)
                                     {
@@ -110,7 +110,6 @@
         }
     }
 </MudPaper>
-}
 
 @* Create/Edit Dialog *@
 <MudDialog @bind-Visible="_dialogVisible" Options="@(new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true })">

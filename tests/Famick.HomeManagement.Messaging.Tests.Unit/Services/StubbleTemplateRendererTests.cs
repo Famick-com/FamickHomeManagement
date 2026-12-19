@@ -470,6 +470,37 @@ public class StubbleTemplateRendererTests
         subject.Should().Be("A Device Was Signed In to The Smiths - Famick Home Management");
     }
 
+    // Household names are free text and often already read "The … Household" (#316).
+    [Theory]
+    [InlineData(TransportChannel.EmailHtml)]
+    [InlineData(TransportChannel.EmailText)]
+    public async Task RenderAsync_HouseholdInvitation_NamesTheHouseholdWithoutWrappingIt(TransportChannel channel)
+    {
+        var result = await _renderer.RenderAsync(MessageType.HouseholdInvitation, channel, new HouseholdInvitationData
+        {
+            UserName = "Liam", HouseholdName = "The Bennett Household", InvitedByName = "David Bennett",
+            AcceptLink = "https://example.com/accept-invitation?token=xyz", ExpiresInDays = 7,
+        });
+
+        result.Should().Contain("David Bennett has invited you to join their household,");
+        result.Should().Contain("The Bennett Household");
+        result.Should().NotContain("the The Bennett Household household");
+    }
+
+    [Theory]
+    [InlineData(TransportChannel.EmailHtml)]
+    [InlineData(TransportChannel.EmailText)]
+    public async Task RenderAsync_HouseholdInvitationExistingAccount_NamesTheHouseholdWithoutWrappingIt(TransportChannel channel)
+    {
+        var result = await _renderer.RenderAsync(MessageType.HouseholdInvitationExistingAccount, channel, new HouseholdInvitationExistingAccountData
+        {
+            HouseholdName = "The Bennett Household", InvitedByName = "David Bennett", LoginLink = "https://example.com/login",
+        });
+
+        result.Should().Contain("David Bennett has invited this email address to join their household,");
+        result.Should().NotContain("the The Bennett Household household");
+    }
+
     private static LinkedHouseholdInvitationData SampleLinkedHouseholdInvitation() => new()
     {
         UserName = "Ann", InvitedByName = "Joe Smith", FromHousehold = "The Smiths",

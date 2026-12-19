@@ -470,6 +470,8 @@
     private string _searchText = string.Empty;
     private string _groupBy = "none";
     private List<StorageBinSummaryDto> _bins = new();
+    // Each bin's first description line as written; previews are shortened, search uses all of it.
+    private Dictionary<Guid, string> _descriptionLines = new();
     private HashSet<Guid> _selectedBins = new();
     private bool _printDialogVisible = false;
     private bool _printSelectedDialogVisible = false;
@@ -484,6 +486,7 @@
         .Where(b => string.IsNullOrWhiteSpace(_searchText) ||
                     b.ShortCode.Contains(_searchText, StringComparison.OrdinalIgnoreCase) ||
                     (b.DescriptionPreview?.Contains(_searchText, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                    (_descriptionLines.TryGetValue(b.Id, out var line) && line.Contains(_searchText, StringComparison.OrdinalIgnoreCase)) ||
                     (b.LocationName?.Contains(_searchText, StringComparison.OrdinalIgnoreCase) ?? false) ||
                     (b.Category?.Contains(_searchText, StringComparison.OrdinalIgnoreCase) ?? false))
         .OrderBy(b => b.ShortCode)
@@ -587,6 +590,10 @@
             if (result.IsSuccess && result.Data != null)
             {
                 _bins = result.Data;
+                // Previews are the description's first line as written; the list shows it as text.
+                _descriptionLines = _bins.ToDictionary(b => b.Id, b => b.DescriptionPreview ?? string.Empty);
+                foreach (var bin in _bins)
+                    bin.DescriptionPreview = MarkdownPreview.PlainText(bin.DescriptionPreview);
             }
         }
         catch (Exception ex)
