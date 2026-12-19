@@ -41,6 +41,9 @@ public class OpenFoodFactsPlugin : IProductLookupPlugin
     // self-hosted server without one gives its administrator's.
     private const string UserAgentProduct = "FamickHomeManagement/1.0";
     private const string FallbackContact = "https://github.com/Famick-com";
+    // Set when the settings name a contact at all: the administrator is then never sent, even
+    // when the value isn't a usable address.
+    private bool _contactConfigured;
     private string? _configuredContact;
     // The administrator's email as last read, re-read after an hour (a minute when there was none),
     // so a changed or removed address stops being sent.
@@ -78,6 +81,10 @@ public class OpenFoodFactsPlugin : IProductLookupPlugin
 
     public Task InitAsync(JsonElement? pluginConfig, CancellationToken ct = default)
     {
+        // A reload starts from no contact, so a setting that's been removed stops being sent.
+        _contactConfigured = false;
+        _configuredContact = null;
+
         if (pluginConfig.HasValue)
         {
             var config = pluginConfig.Value;
@@ -92,10 +99,16 @@ public class OpenFoodFactsPlugin : IProductLookupPlugin
                 _searchUrl = searchUrl.GetString() ?? _searchUrl;
             }
 
-            _configuredContact = config.TryGetProperty("contactEmail", out var contactEmail)
-                && contactEmail.ValueKind == JsonValueKind.String
+            if (config.TryGetProperty("contactEmail", out var contactEmail)
+                && contactEmail.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
+            {
+                _contactConfigured = true;
+                _configuredContact = contactEmail.ValueKind == JsonValueKind.String
                     ? UsableEmail(contactEmail.GetString())
                     : null;
+                if (_configuredContact == null)
+                    _logger.LogWarning("Open Food Facts contactEmail is not a plain email address; sending the project URL instead");
+            }
         }
 
         _logger.LogInformation("OpenFoodFacts plugin initialized with base URL {BaseUrl}, search URL {SearchUrl}",
@@ -224,7 +237,7 @@ public class OpenFoodFactsPlugin : IProductLookupPlugin
 
     private async Task<string?> ContactAsync(CancellationToken ct)
     {
-        if (_configuredContact != null) return _configuredContact;
+        if (_contactConfigured) return _configuredContact;
         // Only a single-household server has one administrator to name; the cloud names its
         // contact in its plugin settings.
         if (!(_platform.IsSelfHosted || _platform.IsHomeAssistant)) return null;

@@ -97,6 +97,31 @@ public class OpenFoodFactsUserAgentTests
         _userAgents.Should().ContainSingle().Which.Should().EndWith("(https://github.com/Famick-com)");
     }
 
+    [Theory]
+    [InlineData("""{ "contactEmail": "not an email" }""")]
+    [InlineData("""{ "contactEmail": 42 }""")]
+    [InlineData("""{ "contactEmail": "" }""")]
+    public async Task A_contact_set_but_unusable_never_falls_back_to_the_administrator(string config)
+    {
+        Seed("owner@example.com", Role.Admin, createdDaysAgo: 10);
+        var plugin = await Plugin(ServerPlatform.SelfHosted, config);
+
+        await plugin.LookupAsync("cheerios");
+
+        _userAgents.Should().ContainSingle().Which.Should().EndWith("(https://github.com/Famick-com)");
+    }
+
+    [Fact]
+    public async Task Reloading_without_settings_drops_the_configured_contact()
+    {
+        var plugin = await Plugin(ServerPlatform.Cloud, """{ "contactEmail": "support@example.com" }""");
+        await plugin.InitAsync(null);
+
+        await plugin.LookupAsync("cheerios");
+
+        _userAgents.Should().ContainSingle().Which.Should().EndWith("(https://github.com/Famick-com)");
+    }
+
     [Fact]
     public async Task A_configured_contact_wins_over_the_administrator()
     {

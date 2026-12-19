@@ -63,7 +63,8 @@ Open Food Facts asks every app to identify itself with a contact address, so it 
 person running a server before blocking its traffic. **Unless you set `contactEmail`, your server
 sends its first administrator's email address to Open Food Facts with every request**, in the
 `User-Agent` header. Set `contactEmail` to send a different address instead, such as a shared
-mailbox.
+mailbox. A `contactEmail` that isn't a plain address is ignored and the project's URL is sent
+instead, never the administrator's.
 
 ## External Plugins
 
