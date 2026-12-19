@@ -20,11 +20,28 @@ public class MarkdownPreviewTests
     [InlineData("See the [manual](https://example.com/manual)", "See the manual")]
     [InlineData("`AA` batteries", "AA batteries")]
     [InlineData("2 \\* 3 extension cords", "2 * 3 extension cords")]
+    [InlineData("**Holiday", "Holiday")]
+    [InlineData("Holiday **lights", "Holiday lights")]
+    [InlineData("Holiday**", "Holiday")]
+    [InlineData("__Holiday", "Holiday")]
+    [InlineData("**Lights** and **cords", "Lights and cords")]
+    [InlineData("2 ** 3 extension cords", "2 ** 3 extension cords")]
+    [InlineData("snake_case_names", "snake_case_names")]
+    [InlineData("Rack* SKU_ _config.json", "Rack* SKU_ _config.json")]
+    [InlineData("\\*important", "*important")]
     [InlineData("Winter coats", "Winter coats")]
     [InlineData("  ", "")]
     [InlineData(null, "")]
     public void A_preview_reads_as_text(string? markdown, string text) =>
         MarkdownPreview.PlainText(markdown).Should().Be(text);
+
+    [Fact]
+    public void A_long_run_of_markers_inside_a_word_is_kept()
+    {
+        var markdown = "a" + new string('*', 2000) + "b";
+
+        MarkdownPreview.PlainText(markdown).Should().Be(markdown);
+    }
 
     [Fact]
     public void Html_is_shown_as_written_not_run() =>
