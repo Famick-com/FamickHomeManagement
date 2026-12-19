@@ -20,7 +20,7 @@
                            @ondragleave="@ClearDragClass"
                            @ondragend="@ClearDragClass"
                            Style="flex: 1;">
-                <ActivatorContent>
+                <CustomContent>
                     <MudPaper Height="80px"
                               Outlined="true"
                               Class="@_dragClass">
@@ -37,7 +37,7 @@
                             }
                         </MudStack>
                     </MudPaper>
-                </ActivatorContent>
+                </CustomContent>
             </MudFileUpload>
 
             @* Camera capture button for mobile *@
@@ -46,15 +46,15 @@
                            Accept="image/*"
                            capture="environment"
                            MaximumFileCount="1">
-                <ActivatorContent>
+                <CustomContent Context="upload">
                     <MudTooltip Text="@L["storageBins.takePhoto"]">
-                        <MudIconButton Icon="@Icons.Material.Filled.CameraAlt"
+                        <MudIconButton OnClick="@upload.OpenFilePickerAsync" Icon="@Icons.Material.Filled.CameraAlt"
                                        Color="Color.Primary"
                                        Variant="Variant.Outlined"
                                        Size="Size.Large"
                                        Disabled="@_isUploading" />
                     </MudTooltip>
-                </ActivatorContent>
+                </CustomContent>
             </MudFileUpload>
         </MudStack>
     }

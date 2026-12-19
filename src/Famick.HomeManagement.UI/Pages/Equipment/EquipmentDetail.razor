@@ -304,8 +304,8 @@ else
                                            FilesChanged="OnDocumentFileSelected"
                                            MaximumFileCount="1"
                                            Disabled="@(!CanEdit)">
-                                <ActivatorContent>
-                                    <MudButton Variant="Variant.Outlined"
+                                <CustomContent Context="upload">
+                                    <MudButton OnClick="@upload.OpenFilePickerAsync" Variant="Variant.Outlined"
                                                Color="Color.Primary"
                                                StartIcon="@Icons.Material.Filled.Upload"
                                                Size="Size.Small"
@@ -316,7 +316,7 @@ else
                                         }
                                         @L["equipment.documents.upload"]
                                     </MudButton>
-                                </ActivatorContent>
+                                </CustomContent>
                             </MudFileUpload>
                         </MudTooltip>
                     }

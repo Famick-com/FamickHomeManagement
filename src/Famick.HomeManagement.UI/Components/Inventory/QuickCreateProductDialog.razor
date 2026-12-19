@@ -92,14 +92,14 @@
                                            Accept=".jpg,.jpeg,.png,.gif,.webp"
                                            FilesChanged="OnImageSelected"
                                            MaximumFileCount="1">
-                                <ActivatorContent>
-                                    <MudButton Variant="Variant.Outlined"
+                                <CustomContent Context="upload">
+                                    <MudButton OnClick="@upload.OpenFilePickerAsync" Variant="Variant.Outlined"
                                                Color="Color.Primary"
                                                StartIcon="@Icons.Material.Filled.PhotoCamera"
                                                Size="Size.Small">
                                         @L["products.addImage"]
                                     </MudButton>
-                                </ActivatorContent>
+                                </CustomContent>
                             </MudFileUpload>
                         }
                     </MudStack>
