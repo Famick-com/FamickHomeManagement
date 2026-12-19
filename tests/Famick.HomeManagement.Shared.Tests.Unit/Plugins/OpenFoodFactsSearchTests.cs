@@ -1,7 +1,9 @@
 using System.Net;
 using System.Text;
+using Famick.HomeManagement.Core.Platform;
 using Famick.HomeManagement.Infrastructure.Plugins.OpenFoodFacts;
 using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -95,7 +97,7 @@ public class OpenFoodFactsSearchTests
         first.Ingredients.Should().Be("Whole grain oats, corn starch, sugar, salt");
         first.AdditionalData!["nova_group"].Should().Be(4);
 
-        results[1].BrandName.Should().Be("cheerios, General Mills");
+        results[1].BrandName.Should().Be("Cheerios, General Mills", "a brand tag is made readable");
         results[2].BrandName.Should().Be("General Mills", "a plain string is read as one brand");
         results[3].BrandName.Should().Be("General Mills");
         results[4].BrandName.Should().BeNull();
@@ -155,7 +157,11 @@ public class OpenFoodFactsSearchTests
         var factory = new Mock<IHttpClientFactory>();
         factory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(handler));
 
-        var plugin = new OpenFoodFactsPlugin(factory.Object, NullLogger<OpenFoodFactsPlugin>.Instance);
+        var plugin = new OpenFoodFactsPlugin(
+            factory.Object,
+            Mock.Of<IServiceScopeFactory>(),
+            new PlatformInfo(ServerPlatform.Cloud),
+            NullLogger<OpenFoodFactsPlugin>.Instance);
         await plugin.InitAsync(null);
         return plugin;
     }

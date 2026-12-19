@@ -1,9 +1,15 @@
 using System.Net.Http.Json;
+using System.Net.Mail;
 using System.Text;
 using System.Text.Json;
 using Famick.HomeManagement.Core.Interfaces.Plugins;
+using Famick.HomeManagement.Core.Platform;
+using Famick.HomeManagement.Domain.Enums;
+using Famick.HomeManagement.Infrastructure.Data;
 using Famick.HomeManagement.Plugin.Abstractions;
 using Famick.HomeManagement.Plugin.Abstractions.ProductLookup;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 namespace Famick.HomeManagement.Infrastructure.Plugins.OpenFoodFacts;
 
@@ -16,6 +22,8 @@ namespace Famick.HomeManagement.Infrastructure.Plugins.OpenFoodFacts;
 public class OpenFoodFactsPlugin : IProductLookupPlugin
 {
     private readonly HttpClient _httpClient;
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly IPlatformInfo _platform;
     private readonly ILogger<OpenFoodFactsPlugin> _logger;
     private string _baseUrl = "https://world.openfoodfacts.org";
     // Full-text search is a separate service, Search-a-licious (#312).
@@ -27,6 +35,17 @@ public class OpenFoodFactsPlugin : IProductLookupPlugin
         + "image_front_small_url,image_front_thumb_url,image_small_url,ingredients_text,"
         + "ingredients_text_en,serving_size,serving_quantity,nutriscore_grade,nova_group,nutriments";
     private bool _isInitialized;
+
+    // Open Food Facts asks every app to say who it is and how to reach whoever runs it:
+    // "AppName/Version (contact email)". The email is the plugin's `contactEmail` setting; a
+    // self-hosted server without one gives its administrator's.
+    private const string UserAgentProduct = "FamickHomeManagement/1.0";
+    private const string FallbackContact = "https://github.com/Famick-com";
+    private string? _configuredContact;
+    // The administrator's email as last read, re-read after an hour (a minute when there was none),
+    // so a changed or removed address stops being sent.
+    private sealed record CachedContact(string? Email, DateTime ReadUntil);
+    private CachedContact? _adminContact;
 
     public string PluginId => "openfoodfacts";
     public string DisplayName => "Open Food Facts";
@@ -45,13 +64,16 @@ public class OpenFoodFactsPlugin : IProductLookupPlugin
         ProductUrlTemplate = $"{_baseUrl.TrimEnd('/')}/product/{{barcode}}"
     };
 
-    public OpenFoodFactsPlugin(IHttpClientFactory httpClientFactory, ILogger<OpenFoodFactsPlugin> logger)
+    public OpenFoodFactsPlugin(
+        IHttpClientFactory httpClientFactory,
+        IServiceScopeFactory scopeFactory,
+        IPlatformInfo platform,
+        ILogger<OpenFoodFactsPlugin> logger)
     {
         _httpClient = httpClientFactory.CreateClient();
+        _scopeFactory = scopeFactory;
+        _platform = platform;
         _logger = logger;
-
-        // Set User-Agent as required by Open Food Facts API guidelines
-        _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("FamickHomeManagement/1.0 (https://github.com/Famick-com)");
     }
 
     public Task InitAsync(JsonElement? pluginConfig, CancellationToken ct = default)
@@ -69,6 +91,11 @@ public class OpenFoodFactsPlugin : IProductLookupPlugin
             {
                 _searchUrl = searchUrl.GetString() ?? _searchUrl;
             }
+
+            _configuredContact = config.TryGetProperty("contactEmail", out var contactEmail)
+                && contactEmail.ValueKind == JsonValueKind.String
+                    ? UsableEmail(contactEmail.GetString())
+                    : null;
         }
 
         _logger.LogInformation("OpenFoodFacts plugin initialized with base URL {BaseUrl}, search URL {SearchUrl}",
@@ -147,7 +174,7 @@ public class OpenFoodFactsPlugin : IProductLookupPlugin
             var barcodeString = barcode.Data + barcode.CheckDigit.ToString();
 
             var url = $"{_baseUrl.TrimEnd('/')}/api/v2/product/{barcodeString}.json";
-            var response = await _httpClient.GetFromJsonAsync<OpenFoodFactsProductResponse>(url, ct);
+            var response = await GetJsonAsync<OpenFoodFactsProductResponse>(url, ct);
 
             if (response?.Status == 1 && response.Product != null)
             {
@@ -175,7 +202,7 @@ public class OpenFoodFactsPlugin : IProductLookupPlugin
 
             var url = $"{_searchUrl.TrimEnd('/')}/search?q={Uri.EscapeDataString(terms)}&page_size={maxResults}"
                 + $"&langs=en&boost_phrase=true&fields={SearchFields}";
-            var response = await _httpClient.GetFromJsonAsync<OpenFoodFactsSearchResponse>(url, ct);
+            var response = await GetJsonAsync<OpenFoodFactsSearchResponse>(url, ct);
 
             return response?.Hits?.Select(hit => hit.ToProduct()).ToList();
         }
@@ -184,6 +211,66 @@ public class OpenFoodFactsPlugin : IProductLookupPlugin
             _logger.LogWarning(ex, "Failed to search OpenFoodFacts: {Query}", query);
             return null;
         }
+    }
+
+    private async Task<T?> GetJsonAsync<T>(string url, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.UserAgent.ParseAdd($"{UserAgentProduct} ({await ContactAsync(ct) ?? FallbackContact})");
+        using var response = await _httpClient.SendAsync(request, ct);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<T>(ct);
+    }
+
+    private async Task<string?> ContactAsync(CancellationToken ct)
+    {
+        if (_configuredContact != null) return _configuredContact;
+        // Only a single-household server has one administrator to name; the cloud names its
+        // contact in its plugin settings.
+        if (!(_platform.IsSelfHosted || _platform.IsHomeAssistant)) return null;
+
+        var cached = _adminContact;
+        if (cached != null && DateTime.UtcNow < cached.ReadUntil) return cached.Email;
+
+        var email = await AdministratorEmailAsync(ct);
+        _adminContact = new CachedContact(email, DateTime.UtcNow + (email != null ? TimeSpan.FromHours(1) : TimeSpan.FromMinutes(1)));
+        return email;
+    }
+
+    private async Task<string?> AdministratorEmailAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<HomeManagementDbContext>();
+            // The first active administrator: on a self-hosted server, whoever set it up.
+            var email = await db.Users
+                .IgnoreQueryFilters()
+                .Where(u => u.IsActive && u.DeletionRequestedAt == null
+                    && db.UserRoles.IgnoreQueryFilters().Any(r => r.UserId == u.Id && r.Role == Role.Admin))
+                .OrderBy(u => u.CreatedAt)
+                .Select(u => u.Email)
+                .FirstOrDefaultAsync(ct);
+            return UsableEmail(email);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The lookup still works without a contact; it falls back to the project's address.
+            _logger.LogWarning(ex, "Could not read the administrator's email for the Open Food Facts User-Agent");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// An address fit to sit in the User-Agent's comment: a plain email, with nothing that could
+    /// close the comment or break the header.
+    /// </summary>
+    public static string? UsableEmail(string? email)
+    {
+        if (string.IsNullOrWhiteSpace(email)) return null;
+        email = email.Trim();
+        if (email.Any(c => c is '(' or ')' or '\\' || char.IsControl(c) || char.IsWhiteSpace(c) || c > '~')) return null;
+        return MailAddress.TryCreate(email, out var address) && address.Address == email ? email : null;
     }
 
     /// <summary>
@@ -217,7 +304,7 @@ public class OpenFoodFactsPlugin : IProductLookupPlugin
         {
             DataSources = { { DisplayName, product.Code ?? string.Empty } },
             Name = name,
-            BrandName = product.Brands,
+            BrandName = OpenFoodFactsBrands.Readable(product.Brands),
             Categories = product.CategoriesTags ?? new(),
             ThumbnailUrl = !string.IsNullOrEmpty(thumbUrl) ? new ResultImage { ImageUrl = thumbUrl, PluginId = DisplayName } : null,
             ImageUrl = !string.IsNullOrEmpty(imageUrl) ? new ResultImage { ImageUrl = imageUrl, PluginId = DisplayName } : null,

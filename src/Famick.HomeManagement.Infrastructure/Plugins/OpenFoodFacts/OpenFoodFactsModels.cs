@@ -282,3 +282,41 @@ public sealed class StringOrStringListConverter : JsonConverter<List<string>?>
     public override void Write(Utf8JsonWriter writer, List<string>? value, JsonSerializerOptions options) =>
         JsonSerializer.Serialize(writer, value, options);
 }
+
+/// <summary>
+/// Brands as people write them. Open Food Facts often has a brand only in its tag form
+/// ("general-mills", "kellogg-s"), which would otherwise land in a product as is.
+/// </summary>
+public static class OpenFoodFactsBrands
+{
+    /// <summary>
+    /// Each comma-separated brand in tag form (no capital letters) made readable: "general-mills"
+    /// becomes "General Mills", "kellogg-s" "Kellogg's". Brands with capitals are kept as written,
+    /// and a brand listed twice is kept once.
+    /// </summary>
+    public static string? Readable(string? brands)
+    {
+        if (string.IsNullOrWhiteSpace(brands)) return null;
+
+        var names = brands.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(brand => brand.Any(char.IsUpper) ? brand : FromTag(brand))
+            .Where(name => name.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return names.Count > 0 ? string.Join(", ", names) : null;
+    }
+
+    private static string FromTag(string tag)
+    {
+        var words = new List<string>();
+        foreach (var part in tag.Split(['-', ' '], StringSplitOptions.RemoveEmptyEntries))
+        {
+            // A tag drops the apostrophe: "kellogg-s" is "Kellogg's".
+            if (part == "s" && words.Count > 0)
+                words[^1] += "'s";
+            else
+                words.Add(char.ToUpperInvariant(part[0]) + part[1..]);
+        }
+        return string.Join(' ', words);
+    }
+}
