@@ -1857,6 +1857,7 @@
     "scanToView": "Scan to view bin contents",
     "saveToGenerateQr": "Save the storage bin first to generate a QR code",
     "dropPhotosHere": "Drop photos here or click to upload",
+    "uploadPhotos": "Upload photos",
     "uploadingPhotos": "Uploading...",
     "takePhoto": "Take Photo",
     "photoUploaded": "Photo uploaded successfully",

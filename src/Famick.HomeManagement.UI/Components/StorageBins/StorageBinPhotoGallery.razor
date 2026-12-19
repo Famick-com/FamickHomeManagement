@@ -9,18 +9,17 @@
             @* Drag-and-drop upload area *@
             <MudFileUpload T="IReadOnlyList<IBrowserFile>"
                            FilesChanged="OnFilesSelected"
+                           aria-label="@L["storageBins.uploadPhotos"]"
                            Accept=".jpg,.jpeg,.png,.webp,.gif"
                            MaximumFileCount="10"
                            Hidden="@false"
-                           InputClass="absolute mud-width-full mud-height-full overflow-hidden z-10"
-                           InputStyle="opacity:0"
-                           tabindex="-1"
+                           InputClass="famick-drop-input absolute mud-width-full mud-height-full overflow-hidden z-10"
                            @ondrop="@ClearDragClass"
                            @ondragenter="@SetDragClass"
                            @ondragleave="@ClearDragClass"
                            @ondragend="@ClearDragClass"
                            Style="flex: 1;">
-                <ActivatorContent>
+                <CustomContent>
                     <MudPaper Height="80px"
                               Outlined="true"
                               Class="@_dragClass">
@@ -37,7 +36,7 @@
                             }
                         </MudStack>
                     </MudPaper>
-                </ActivatorContent>
+                </CustomContent>
             </MudFileUpload>
 
             @* Camera capture button for mobile *@
@@ -46,15 +45,15 @@
                            Accept="image/*"
                            capture="environment"
                            MaximumFileCount="1">
-                <ActivatorContent>
+                <CustomContent Context="upload">
                     <MudTooltip Text="@L["storageBins.takePhoto"]">
-                        <MudIconButton Icon="@Icons.Material.Filled.CameraAlt"
+                        <MudIconButton OnClick="@upload.OpenFilePickerAsync" Icon="@Icons.Material.Filled.CameraAlt"
                                        Color="Color.Primary"
                                        Variant="Variant.Outlined"
                                        Size="Size.Large"
                                        Disabled="@_isUploading" />
                     </MudTooltip>
-                </ActivatorContent>
+                </CustomContent>
             </MudFileUpload>
         </MudStack>
     }

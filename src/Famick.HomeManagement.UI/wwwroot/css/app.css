@@ -166,3 +166,15 @@ a.card-link:focus-visible {
 .famick-recipe-rating.e-rating-container .e-rating-item-container.e-selected-value .e-rating-icon {
     -webkit-text-stroke: 1px var(--mud-palette-warning);
 }
+
+/* Upload drop areas: the file input lies invisibly over the area and takes clicks, drops and
+   keyboard focus, so the area shows that focus. */
+.famick-drop-input {
+    opacity: 0;
+    cursor: pointer;
+}
+
+.famick-drop-input:focus-visible + div .mud-paper {
+    outline: 2px solid var(--mud-palette-primary);
+    outline-offset: 2px;
+}

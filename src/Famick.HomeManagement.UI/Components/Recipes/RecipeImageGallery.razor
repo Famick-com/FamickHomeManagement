@@ -9,17 +9,16 @@
     {
         <MudFileUpload T="IReadOnlyList<IBrowserFile>"
                        FilesChanged="OnFilesSelected"
+                       aria-label="@L["recipes.images.upload"]"
                        Accept=".jpg,.jpeg,.png,.webp"
                        MaximumFileCount="10"
                        Hidden="@false"
-                       InputClass="absolute mud-width-full mud-height-full overflow-hidden z-10"
-                       InputStyle="opacity:0"
-                       tabindex="-1"
+                       InputClass="famick-drop-input absolute mud-width-full mud-height-full overflow-hidden z-10"
                        @ondrop="@ClearDragClass"
                        @ondragenter="@SetDragClass"
                        @ondragleave="@ClearDragClass"
                        @ondragend="@ClearDragClass">
-            <ActivatorContent>
+            <CustomContent>
                 <MudPaper Height="100px"
                           Outlined="true"
                           Class="@_dragClass">
@@ -36,7 +35,7 @@
                         }
                     </MudStack>
                 </MudPaper>
-            </ActivatorContent>
+            </CustomContent>
         </MudFileUpload>
     }
 

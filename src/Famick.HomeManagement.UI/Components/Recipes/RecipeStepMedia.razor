@@ -28,8 +28,8 @@
                        FilesChanged="OnStepImageSelected"
                        Accept=".jpg,.jpeg,.png,.webp"
                        MaximumFileCount="1">
-            <ActivatorContent>
-                <MudButton Variant="Variant.Outlined" Color="Color.Default" Size="Size.Small"
+            <CustomContent Context="upload">
+                <MudButton OnClick="@upload.OpenFilePickerAsync" Variant="Variant.Outlined" Color="Color.Default" Size="Size.Small"
                            StartIcon="@Icons.Material.Filled.AddAPhoto"
                            Disabled="_isUploading">
                     @if (_isUploading)
@@ -38,7 +38,7 @@
                     }
                     @L["recipes.images.uploadStepImage"]
                 </MudButton>
-            </ActivatorContent>
+            </CustomContent>
         </MudFileUpload>
     }
 
