@@ -59,10 +59,10 @@
         <MudStack Spacing="3">
             <MudFileUpload T="IBrowserFile"
                            FilesChanged="OnFileSelected"
+                           aria-label="@L["contacts.uploadProfileImage"]"
                            Accept=".jpg,.jpeg,.png,.webp,.gif"
                            Hidden="@false"
-                           InputClass="absolute mud-width-full mud-height-full overflow-hidden z-10"
-                           InputStyle="opacity:0"
+                           InputClass="famick-drop-input absolute mud-width-full mud-height-full overflow-hidden z-10"
                            @ondrop="@ClearDragClass"
                            @ondragenter="@SetDragClass"
                            @ondragleave="@ClearDragClass"
