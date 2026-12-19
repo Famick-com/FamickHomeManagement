@@ -39,6 +39,10 @@ public class MarkdownPreviewTests
     [InlineData("Lights **Holiday", "Lights Holiday")]
     [InlineData("Holiday** lights", "Holiday lights")]
     [InlineData("(**Holiday", "(Holiday")]
+    [InlineData("**(Holiday", "(Holiday")]
+    [InlineData("Holiday)** lights", "Holiday) lights")]
+    [InlineData("See (**)", "See (**)")]
+    [InlineData("Label it \"**\"", "Label it \"**\"")]
     [InlineData("Lights, **Holiday", "Lights, Holiday")]
     [InlineData("a __init__ b", "a init b")]
     [InlineData("1. **Holiday", "1. Holiday")]
@@ -52,6 +56,7 @@ public class MarkdownPreviewTests
     [InlineData("**Holiday\nDecorations**", "Holiday")]
     [InlineData("# **Holiday\nDecorations**", "Holiday")]
     [InlineData("Lights\n\n**Holiday Decorations**", "Lights")]
+    [InlineData("**(Holiday\nDecorations)**", "(Holiday")]
     public void A_bin_lists_the_first_line_of_its_description(string description, string preview)
     {
         var bin = new StorageBinDto { Description = description };

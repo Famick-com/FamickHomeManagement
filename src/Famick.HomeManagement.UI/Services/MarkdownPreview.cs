@@ -71,11 +71,12 @@ public static class MarkdownPreview
         string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     /// <summary>
-    /// A run of two or more "*" or "_" Markdig found no partner for, touching a letter or digit
-    /// on one side only. The preview is a description's first line, so "**Holiday" arrives
-    /// without the "Decorations**" that closes it on the next line. Code ("`__init__`"), escapes
-    /// ("\*\*"), a single "*" or "_" ("Rack*", "SKU_"), and markers inside a word ("2**3") or
-    /// standing alone ("2 ** 3") are text.
+    /// A run of two or more "*" or "_" Markdig found no partner for, opening or closing
+    /// something: space on one side only, or a letter or digit on one side only. The preview is
+    /// a description's first line, so "**Holiday" and "**(Holiday" arrive without the
+    /// "Decorations**" that closes them on the next line. Code ("`__init__`"), escapes ("\*\*"),
+    /// a single "*" or "_" ("Rack*", "SKU_"), and markers inside a word ("2**3"), standing alone
+    /// ("2 ** 3") or between punctuation ("(**)") are text.
     /// </summary>
     private static bool IsUnclosedEmphasis(LiteralInline literal, string source)
     {
@@ -87,8 +88,11 @@ public static class MarkdownPreview
         for (var i = content.Start; i <= content.End; i++)
             if (content.Text[i] != marker) return false;
 
-        var wordBefore = literal.Span.Start > 0 && char.IsLetterOrDigit(source[literal.Span.Start - 1]);
-        var wordAfter = literal.Span.End + 1 < source.Length && char.IsLetterOrDigit(source[literal.Span.End + 1]);
-        return wordBefore != wordAfter;
+        char? before = literal.Span.Start > 0 ? source[literal.Span.Start - 1] : null;
+        char? after = literal.Span.End + 1 < source.Length ? source[literal.Span.End + 1] : null;
+        return IsSpace(before) != IsSpace(after) || IsWord(before) != IsWord(after);
+
+        static bool IsSpace(char? c) => c is null || char.IsWhiteSpace(c.Value);
+        static bool IsWord(char? c) => c is { } ch && char.IsLetterOrDigit(ch);
     }
 }
