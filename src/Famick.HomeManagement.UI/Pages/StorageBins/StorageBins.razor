@@ -587,6 +587,9 @@
             if (result.IsSuccess && result.Data != null)
             {
                 _bins = result.Data;
+                // Previews are the description's first line as written; the list shows and searches it as text.
+                foreach (var bin in _bins)
+                    bin.DescriptionPreview = MarkdownPreview.PlainText(bin.DescriptionPreview);
             }
         }
         catch (Exception ex)

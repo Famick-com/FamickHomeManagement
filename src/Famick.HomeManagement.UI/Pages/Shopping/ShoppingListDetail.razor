@@ -185,7 +185,7 @@
 {
     <MudStack Row="true" Spacing="2" Class="mb-4 shopping-list-summary">
         <MudChip T="string" Color="Color.Default" Variant="Variant.Outlined">
-            @_list.ItemCount @L["shopping.items"]
+            @_list.ItemCount @(_list.ItemCount == 1 ? L["shopping.item"] : L["shopping.items"])
         </MudChip>
         @if (_purchasedCount > 0)
         {
