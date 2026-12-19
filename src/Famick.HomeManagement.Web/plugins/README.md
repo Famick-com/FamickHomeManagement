@@ -45,6 +45,27 @@ Searches the USDA FoodData Central database for food products and nutrition info
 
 To get an API key, register at: https://fdc.nal.usda.gov/api-key-signup.html
 
+### Open Food Facts (`openfoodfacts`)
+
+Looks up products by barcode and searches them by name in the
+[Open Food Facts](https://world.openfoodfacts.org) database. No API key is needed.
+
+**Configuration (all optional):**
+```json
+{
+  "baseUrl": "https://world.openfoodfacts.org",
+  "searchUrl": "https://search.openfoodfacts.org",
+  "contactEmail": "you@example.com"
+}
+```
+
+Open Food Facts asks every app to identify itself with a contact address, so it can reach the
+person running a server before blocking its traffic. **Unless you set `contactEmail`, your server
+sends its first administrator's email address to Open Food Facts with every request**, in the
+`User-Agent` header. Set `contactEmail` to send a different address instead, such as a shared
+mailbox. A `contactEmail` that isn't a plain address is ignored and the project's URL is sent
+instead, never the administrator's.
+
 ## External Plugins
 
 External plugins are DLL files placed in the `external/` subfolder. To add an external plugin:
