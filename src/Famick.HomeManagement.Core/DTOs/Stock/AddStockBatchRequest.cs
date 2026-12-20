@@ -24,9 +24,10 @@ public class AddStockBatchRequest
 
     /// <summary>
     /// List of individual items with their own expiration dates.
-    /// Each item creates a StockEntry with Amount=1.
+    /// Each item creates a StockEntry of its Amount (1 when not given).
     /// Mutually exclusive with BulkAmount.
     /// </summary>
+    [MaxLength(500)]
     public List<IndividualStockItem>? IndividualItems { get; set; }
 
     /// <summary>
@@ -56,4 +57,11 @@ public class IndividualStockItem
     /// Optional note for this specific item.
     /// </summary>
     public string? Note { get; set; }
+
+    /// <summary>
+    /// How much this item adds, in the product's stock unit: 1 when not given, so a fractional
+    /// amount such as 1.5 kg can be recorded as it is.
+    /// </summary>
+    [Range(0.0001, double.MaxValue, ErrorMessage = "Amount must be greater than 0")]
+    public decimal? Amount { get; set; }
 }
