@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Famick.HomeManagement.Core.DTOs.Common;
 using Famick.HomeManagement.Core.DTOs.Products;
@@ -873,30 +875,27 @@ public class ProductsService : IProductsService
     // Create product from external lookup data
     public async Task<ProductDto> CreateFromLookupAsync(CreateProductFromLookupRequest request, CancellationToken cancellationToken = default)
     {
-        // Collect all barcode strings for duplicate checking
-        var barcodeStrings = request.Barcodes
-            .Select(b => b.Data)
-            .Where(s => !string.IsNullOrWhiteSpace(s))
+        // The barcodes to look for, the one searched for first: it is the one in the household's hands.
+        var candidates = new[] { request.OriginalSearchBarcode }
+            .Concat(request.Barcodes.Select(b => b.Data))
+            .Select(b => b?.Trim())
+            .Where(b => !string.IsNullOrEmpty(b) && b.Length <= MaxBarcodeLength && !b.Any(char.IsControl))
+            .Select(b => b!)
             .Distinct()
+            .Take(MaxLookupBarcodes)
             .ToList();
 
-        if (!string.IsNullOrWhiteSpace(request.OriginalSearchBarcode) &&
-            !barcodeStrings.Contains(request.OriginalSearchBarcode))
+        // A product the household already has under one of them, found as a scan of it would find it:
+        // in any of its forms (a UPC-A and its EAN-13), a catalog child as its specific product, and a
+        // barcode typed in by hand as it was typed.
+        foreach (var barcode in candidates)
         {
-            barcodeStrings.Add(request.OriginalSearchBarcode);
-        }
-
-        // Check for duplicate by any barcode
-        if (barcodeStrings.Count > 0)
-        {
-            var existing = await _context.ProductBarcodes
-                .Include(pb => pb.Product)
-                .FirstOrDefaultAsync(pb => barcodeStrings.Contains(pb.Barcode), cancellationToken);
-
+            // Only a barcode a new product could keep may create a catalog child, which keeps it.
+            var existing = await GetByBarcodeAsync(barcode, createCatalogChild: IsStorableBarcode(barcode), cancellationToken);
             if (existing != null)
             {
-                return await GetByIdAsync(existing.ProductId, cancellationToken)
-                    ?? throw new InvalidOperationException("Failed to retrieve existing product");
+                _logger.LogInformation("Lookup product matched existing product {ProductId} by barcode", existing.Id);
+                return await GetByIdAsync(existing.Id, cancellationToken) ?? existing;
             }
         }
 
@@ -918,25 +917,32 @@ public class ProductsService : IProductsService
             ?? (await DefaultQuantityUnitAsync(null, cancellationToken)).Id;
         var stockUnitId = request.QuantityUnitIdStock ?? purchaseUnitId;
 
+        // A new product gets only the barcodes the app keeps: lookup data arrives unchecked.
+        var barcodeStrings = candidates.Where(IsStorableBarcode).ToList();
+
         // Look up or create ProductGroup by category name
         Guid? productGroupId = null;
-        if (!string.IsNullOrWhiteSpace(request.Category))
+        if (UsableGroupName(request.Category) is { } groupName)
         {
-            var productGroup = await _context.ProductGroups
-                .FirstOrDefaultAsync(pg => pg.Name.ToLower() == request.Category.ToLower(), cancellationToken);
+            // Compared tidied, as groups made before names were tidied may hold a double space. A
+            // household has a handful, so they're read rather than matched in the query.
+            productGroupId = (await _context.ProductGroups.AsNoTracking()
+                    .OrderBy(pg => pg.CreatedAt)
+                    .Select(pg => new { pg.Id, pg.Name })
+                    .ToListAsync(cancellationToken))
+                .FirstOrDefault(pg => string.Equals(TidyGroupName(pg.Name), groupName, StringComparison.OrdinalIgnoreCase))?.Id;
 
-            if (productGroup == null)
+            if (productGroupId == null)
             {
-                productGroup = new ProductGroup
+                var productGroup = new ProductGroup
                 {
                     Id = Guid.NewGuid(),
-                    Name = request.Category
+                    Name = groupName
                 };
                 _context.ProductGroups.Add(productGroup);
                 await _context.SaveChangesAsync(cancellationToken);
+                productGroupId = productGroup.Id;
             }
-
-            productGroupId = productGroup.Id;
         }
 
         // Build description with brand
@@ -1019,6 +1025,48 @@ public class ProductsService : IProductsService
 
         return await GetByIdAsync(product.Id, cancellationToken)
             ?? throw new InvalidOperationException("Failed to retrieve created product");
+    }
+
+    // ProductBarcodeConfiguration's column.
+    private const int MaxBarcodeLength = 200;
+    // A lookup result carries one to three; each costs a scan's search.
+    private const int MaxLookupBarcodes = 10;
+    // A category longer than this is a description, not a group.
+    private const int MaxLookupGroupNameLength = 100;
+
+    /// <summary>
+    /// Whether a barcode from lookup data is one to keep on a new product: printable ASCII only. Spaces,
+    /// line breaks, invisible or non-Latin characters are what a scanner never sends.
+    /// </summary>
+    private static bool IsStorableBarcode(string barcode) => barcode.All(c => c is > ' ' and <= '~');
+
+    /// <summary>
+    /// A lookup category as a product group name: control and invisible formatting characters dropped,
+    /// whitespace runs made one space, trimmed. Null when nothing is left or it is too long to be a
+    /// group's name.
+    /// </summary>
+    private static string? UsableGroupName(string? category)
+    {
+        var name = TidyGroupName(category);
+        return name.Length is > 0 and <= MaxLookupGroupNameLength ? name : null;
+    }
+
+    private static string TidyGroupName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return string.Empty;
+        // By whole characters, not UTF-16 units: a hidden character beyond the first 65,536 (a tag
+        // character, say) is two units that each read as a surrogate. A broken pair reads as U+FFFD.
+        var visible = new StringBuilder();
+        foreach (var rune in name.EnumerateRunes())
+        {
+            if (Rune.IsWhiteSpace(rune) || !IsHidden(rune))
+                visible.Append(rune.ToString());
+        }
+        return string.Join(' ', visible.ToString().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+        static bool IsHidden(Rune rune) => rune == Rune.ReplacementChar || Rune.GetUnicodeCategory(rune) is
+            UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned;
     }
 
     // Create product from free-text name
