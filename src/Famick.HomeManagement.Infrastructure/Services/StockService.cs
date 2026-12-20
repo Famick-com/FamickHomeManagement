@@ -115,22 +115,27 @@ public class StockService : IStockService
         }
 
         var tenantId = _tenantProvider.TenantId ?? throw new InvalidOperationException("Tenant ID not set");
-        var purchasedDate = request.PurchasedDate ?? DateTime.UtcNow;
+        // A UTC time is kept as it is: entries are used up in the order they were bought. A phone
+        // sends the day it was bought as a local date, which PostgreSQL won't take.
+        var purchasedDate = request.PurchasedDate is { Kind: DateTimeKind.Utc } utc
+            ? utc
+            : DateNormalization.ToUtcCalendarDate(request.PurchasedDate) ?? DateTime.UtcNow;
         var locationId = request.LocationId ?? product.LocationId;
         var entries = new List<StockEntry>();
 
-        // Create individual entries (Amount=1 each)
+        // Create individual entries, each of its own amount (1 when not given)
         if (request.IndividualItems?.Count > 0)
         {
             foreach (var item in request.IndividualItems)
             {
+                var amount = item.Amount ?? 1;
                 var entry = new StockEntry
                 {
                     Id = Guid.NewGuid(),
                     TenantId = tenantId,
                     ProductId = request.ProductId,
-                    Amount = 1,
-                    BestBeforeDate = item.BestBeforeDate,
+                    Amount = amount,
+                    BestBeforeDate = DateNormalization.ToUtcCalendarDate(item.BestBeforeDate),
                     PurchasedDate = purchasedDate,
                     StockId = Guid.NewGuid().ToString(),
                     Price = request.Price,
@@ -143,7 +148,7 @@ public class StockService : IStockService
                 entries.Add(entry);
                 _context.Stock.Add(entry);
 
-                var log = CreateStockLog(entry, "purchase", 1);
+                var log = CreateStockLog(entry, "purchase", amount);
                 _context.StockLog.Add(log);
             }
         }
