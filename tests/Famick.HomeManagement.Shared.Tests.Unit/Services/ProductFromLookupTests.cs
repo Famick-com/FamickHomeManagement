@@ -173,8 +173,8 @@ public class ProductFromLookupTests : IDisposable
                 new Barcode { Data = CheeriosUpc, Type = BarcodeType.UpcA },
                 new Barcode { Data = "0016 0002", Type = BarcodeType.UpcA },
                 new Barcode { Data = "line\nbreak", Type = BarcodeType.QrCode },
-                new Barcode { Data = "0016​000275645", Type = BarcodeType.Ean13 },
-                new Barcode { Data = "٠١٦٠٠٠٢٧٥٦٤٥", Type = BarcodeType.UpcA },
+                new Barcode { Data = "0016\u200B000275645", Type = BarcodeType.Ean13 },
+                new Barcode { Data = "\u0660\u0661\u0666\u0660\u0660\u0660\u0662\u0667\u0665\u0666\u0664\u0665", Type = BarcodeType.UpcA },
                 new Barcode { Data = new string('9', 201), Type = BarcodeType.QrCode },
                 new Barcode { Data = new string('8', 200), Type = BarcodeType.QrCode },
                 new Barcode { Data = "   ", Type = BarcodeType.UpcA },
@@ -203,7 +203,9 @@ public class ProductFromLookupTests : IDisposable
     [Theory]
     [InlineData("  Breakfast \n cereals\t", "Breakfast cereals")]
     [InlineData("Snacks\u0000\u0007", "Snacks")]
-    [InlineData("Snac​ks‮", "Snacks")]
+    [InlineData("Snac\u200Bks\u202E", "Snacks")]
+    [InlineData("Snacks\U000E0001", "Snacks")]
+    [InlineData("\U0001F34E Fruit", "\U0001F34E Fruit")]
     public async Task A_category_becomes_a_tidy_group_name(string category, string groupName)
     {
         var created = await _products.CreateFromLookupAsync(new CreateProductFromLookupRequest
@@ -251,7 +253,8 @@ public class ProductFromLookupTests : IDisposable
 
     [Theory]
     [InlineData("   ")]
-    [InlineData("\u0000​")]
+    [InlineData("\u0000\u200B")]
+    [InlineData("\U000E0001\U000E0073")]
     [InlineData(101)]
     public async Task A_category_that_cannot_name_a_group_leaves_the_product_without_one(object category)
     {
@@ -259,6 +262,21 @@ public class ProductFromLookupTests : IDisposable
         {
             Name = "Granola",
             Category = category as string ?? new string('g', (int)category),
+        });
+
+        created.ProductGroupId.Should().BeNull();
+        _context.ProductGroups.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_broken_character_on_its_own_names_no_group()
+    {
+        // A lone surrogate, in a Fact: InlineData strings can be stored as UTF-8, which would turn it
+        // into U+FFFD before the test saw it.
+        var created = await _products.CreateFromLookupAsync(new CreateProductFromLookupRequest
+        {
+            Name = "Granola",
+            Category = "\uD800",
         });
 
         created.ProductGroupId.Should().BeNull();

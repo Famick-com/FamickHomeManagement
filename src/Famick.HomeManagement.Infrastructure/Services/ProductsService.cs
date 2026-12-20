@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Famick.HomeManagement.Core.DTOs.Common;
 using Famick.HomeManagement.Core.DTOs.Products;
@@ -1054,11 +1055,18 @@ public class ProductsService : IProductsService
     {
         if (string.IsNullOrWhiteSpace(name))
             return string.Empty;
-        var visible = new string(name.Where(c => char.IsWhiteSpace(c) || !IsHidden(c)).ToArray());
-        return string.Join(' ', visible.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        // By whole characters, not UTF-16 units: a hidden character beyond the first 65,536 (a tag
+        // character, say) is two units that each read as a surrogate. A broken pair reads as U+FFFD.
+        var visible = new StringBuilder();
+        foreach (var rune in name.EnumerateRunes())
+        {
+            if (Rune.IsWhiteSpace(rune) || !IsHidden(rune))
+                visible.Append(rune.ToString());
+        }
+        return string.Join(' ', visible.ToString().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
-        static bool IsHidden(char c) => char.GetUnicodeCategory(c) is UnicodeCategory.Control or UnicodeCategory.Format
-            or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned;
+        static bool IsHidden(Rune rune) => rune == Rune.ReplacementChar || Rune.GetUnicodeCategory(rune) is
+            UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned;
     }
 
     // Create product from free-text name
