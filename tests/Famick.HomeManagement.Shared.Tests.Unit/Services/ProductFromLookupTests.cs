@@ -80,6 +80,21 @@ public class ProductFromLookupTests : IDisposable
     }
 
     [Fact]
+    public async Task A_barcode_typed_in_by_hand_with_a_space_still_finds_its_product()
+    {
+        var oats = AddProduct("Oats", "QR OATS");
+
+        var result = await _products.CreateFromLookupAsync(new CreateProductFromLookupRequest
+        {
+            Name = "Rolled oats",
+            OriginalSearchBarcode = "QR OATS",
+        });
+
+        result.Id.Should().Be(oats.Id);
+        _context.Products.Should().ContainSingle();
+    }
+
+    [Fact]
     public async Task A_product_already_held_comes_back_whatever_location_the_request_names()
     {
         var cheerios = AddProduct("Cheerios", CheeriosUpc);
@@ -128,6 +143,23 @@ public class ProductFromLookupTests : IDisposable
         var child = await _context.Products.SingleAsync(p => p.Id == result.Id);
         child.ParentProductId.Should().NotBeNull("it is created under the household's copy of the generic product");
         _context.Products.Should().NotContain(p => p.Name == "Coca-Cola 12pk");
+    }
+
+    [Fact]
+    public async Task Only_a_barcode_a_product_could_keep_creates_a_catalog_child()
+    {
+        // A zero-width space inside the catalog child's UPC: the digits match, the text isn't one to keep.
+        AddCatalogChild(ColaCansUpc, "Cola, 12 cans");
+
+        var result = await _products.CreateFromLookupAsync(new CreateProductFromLookupRequest
+        {
+            Name = "Cola",
+            OriginalSearchBarcode = "0490\u200B00028904",
+        });
+
+        result.Name.Should().Be("Cola");
+        _context.Products.Should().NotContain(p => p.Name == "Cola, 12 cans");
+        _context.ProductBarcodes.AsEnumerable().Should().OnlyContain(b => b.Barcode.All(c => c > ' ' && c <= '~'));
     }
 
     [Fact]
@@ -194,6 +226,23 @@ public class ProductFromLookupTests : IDisposable
         {
             Name = "Granola",
             Category = " breakfast  cereals ",
+        });
+
+        created.ProductGroupId.Should().Be(cereals.Id);
+        _context.ProductGroups.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task A_group_saved_before_names_were_tidied_is_still_used()
+    {
+        var cereals = new ProductGroup { Id = Guid.NewGuid(), TenantId = _tenantId, Name = "Breakfast  Cereals " };
+        _context.ProductGroups.Add(cereals);
+        await _context.SaveChangesAsync();
+
+        var created = await _products.CreateFromLookupAsync(new CreateProductFromLookupRequest
+        {
+            Name = "Granola",
+            Category = "Breakfast cereals",
         });
 
         created.ProductGroupId.Should().Be(cereals.Id);

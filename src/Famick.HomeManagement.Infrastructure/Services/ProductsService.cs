@@ -874,21 +874,23 @@ public class ProductsService : IProductsService
     // Create product from external lookup data
     public async Task<ProductDto> CreateFromLookupAsync(CreateProductFromLookupRequest request, CancellationToken cancellationToken = default)
     {
-        // Lookup data arrives unchecked, so only barcodes a scan could produce are kept. The barcode
-        // searched for comes first: it is the one in the household's hands.
-        var barcodeStrings = new[] { request.OriginalSearchBarcode }
+        // The barcodes to look for, the one searched for first: it is the one in the household's hands.
+        var candidates = new[] { request.OriginalSearchBarcode }
             .Concat(request.Barcodes.Select(b => b.Data))
-            .Select(UsableBarcode)
-            .OfType<string>()
+            .Select(b => b?.Trim())
+            .Where(b => !string.IsNullOrEmpty(b) && b.Length <= MaxBarcodeLength && !b.Any(char.IsControl))
+            .Select(b => b!)
             .Distinct()
             .Take(MaxLookupBarcodes)
             .ToList();
 
         // A product the household already has under one of them, found as a scan of it would find it:
-        // in any of its forms (a UPC-A and its EAN-13), and a catalog child as its specific product.
-        foreach (var barcode in barcodeStrings)
+        // in any of its forms (a UPC-A and its EAN-13), a catalog child as its specific product, and a
+        // barcode typed in by hand as it was typed.
+        foreach (var barcode in candidates)
         {
-            var existing = await GetByBarcodeAsync(barcode, createCatalogChild: true, cancellationToken);
+            // Only a barcode a new product could keep may create a catalog child, which keeps it.
+            var existing = await GetByBarcodeAsync(barcode, createCatalogChild: IsStorableBarcode(barcode), cancellationToken);
             if (existing != null)
             {
                 _logger.LogInformation("Lookup product matched existing product {ProductId} by barcode", existing.Id);
@@ -914,25 +916,32 @@ public class ProductsService : IProductsService
             ?? (await DefaultQuantityUnitAsync(null, cancellationToken)).Id;
         var stockUnitId = request.QuantityUnitIdStock ?? purchaseUnitId;
 
+        // A new product gets only the barcodes the app keeps: lookup data arrives unchecked.
+        var barcodeStrings = candidates.Where(IsStorableBarcode).ToList();
+
         // Look up or create ProductGroup by category name
         Guid? productGroupId = null;
         if (UsableGroupName(request.Category) is { } groupName)
         {
-            var productGroup = await _context.ProductGroups
-                .FirstOrDefaultAsync(pg => pg.Name.ToLower() == groupName.ToLower(), cancellationToken);
+            // Compared tidied, as groups made before names were tidied may hold a double space. A
+            // household has a handful, so they're read rather than matched in the query.
+            productGroupId = (await _context.ProductGroups.AsNoTracking()
+                    .OrderBy(pg => pg.CreatedAt)
+                    .Select(pg => new { pg.Id, pg.Name })
+                    .ToListAsync(cancellationToken))
+                .FirstOrDefault(pg => string.Equals(TidyGroupName(pg.Name), groupName, StringComparison.OrdinalIgnoreCase))?.Id;
 
-            if (productGroup == null)
+            if (productGroupId == null)
             {
-                productGroup = new ProductGroup
+                var productGroup = new ProductGroup
                 {
                     Id = Guid.NewGuid(),
                     Name = groupName
                 };
                 _context.ProductGroups.Add(productGroup);
                 await _context.SaveChangesAsync(cancellationToken);
+                productGroupId = productGroup.Id;
             }
-
-            productGroupId = productGroup.Id;
         }
 
         // Build description with brand
@@ -1025,17 +1034,10 @@ public class ProductsService : IProductsService
     private const int MaxLookupGroupNameLength = 100;
 
     /// <summary>
-    /// A barcode from lookup data as it can be stored and found again: trimmed, and null when empty,
-    /// too long for the column, or holding anything but printable ASCII (spaces, line breaks,
-    /// invisible or non-Latin characters), which the barcodes the app keeps never do.
+    /// Whether a barcode from lookup data is one to keep on a new product: printable ASCII only. Spaces,
+    /// line breaks, invisible or non-Latin characters are what a scanner never sends.
     /// </summary>
-    private static string? UsableBarcode(string? value)
-    {
-        var barcode = value?.Trim();
-        if (string.IsNullOrEmpty(barcode) || barcode.Length > MaxBarcodeLength)
-            return null;
-        return barcode.All(c => c is > ' ' and <= '~') ? barcode : null;
-    }
+    private static bool IsStorableBarcode(string barcode) => barcode.All(c => c is > ' ' and <= '~');
 
     /// <summary>
     /// A lookup category as a product group name: control and invisible formatting characters dropped,
@@ -1044,11 +1046,16 @@ public class ProductsService : IProductsService
     /// </summary>
     private static string? UsableGroupName(string? category)
     {
-        if (string.IsNullOrWhiteSpace(category))
-            return null;
-        var visible = new string(category.Where(c => char.IsWhiteSpace(c) || !IsHidden(c)).ToArray());
-        var name = string.Join(' ', visible.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        var name = TidyGroupName(category);
         return name.Length is > 0 and <= MaxLookupGroupNameLength ? name : null;
+    }
+
+    private static string TidyGroupName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return string.Empty;
+        var visible = new string(name.Where(c => char.IsWhiteSpace(c) || !IsHidden(c)).ToArray());
+        return string.Join(' ', visible.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
         static bool IsHidden(char c) => char.GetUnicodeCategory(c) is UnicodeCategory.Control or UnicodeCategory.Format
             or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned;
