@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Famick.HomeManagement.Core.DTOs.Common;
 using Famick.HomeManagement.Core.DTOs.Products;
@@ -873,30 +874,25 @@ public class ProductsService : IProductsService
     // Create product from external lookup data
     public async Task<ProductDto> CreateFromLookupAsync(CreateProductFromLookupRequest request, CancellationToken cancellationToken = default)
     {
-        // Collect all barcode strings for duplicate checking
-        var barcodeStrings = request.Barcodes
-            .Select(b => b.Data)
-            .Where(s => !string.IsNullOrWhiteSpace(s))
+        // Lookup data arrives unchecked, so only barcodes a scan could produce are kept. The barcode
+        // searched for comes first: it is the one in the household's hands.
+        var barcodeStrings = new[] { request.OriginalSearchBarcode }
+            .Concat(request.Barcodes.Select(b => b.Data))
+            .Select(UsableBarcode)
+            .OfType<string>()
             .Distinct()
+            .Take(MaxLookupBarcodes)
             .ToList();
 
-        if (!string.IsNullOrWhiteSpace(request.OriginalSearchBarcode) &&
-            !barcodeStrings.Contains(request.OriginalSearchBarcode))
+        // A product the household already has under one of them, found as a scan of it would find it:
+        // in any of its forms (a UPC-A and its EAN-13), and a catalog child as its specific product.
+        foreach (var barcode in barcodeStrings)
         {
-            barcodeStrings.Add(request.OriginalSearchBarcode);
-        }
-
-        // Check for duplicate by any barcode
-        if (barcodeStrings.Count > 0)
-        {
-            var existing = await _context.ProductBarcodes
-                .Include(pb => pb.Product)
-                .FirstOrDefaultAsync(pb => barcodeStrings.Contains(pb.Barcode), cancellationToken);
-
+            var existing = await GetByBarcodeAsync(barcode, createCatalogChild: true, cancellationToken);
             if (existing != null)
             {
-                return await GetByIdAsync(existing.ProductId, cancellationToken)
-                    ?? throw new InvalidOperationException("Failed to retrieve existing product");
+                _logger.LogInformation("Lookup product matched existing product {ProductId} by barcode", existing.Id);
+                return await GetByIdAsync(existing.Id, cancellationToken) ?? existing;
             }
         }
 
@@ -920,17 +916,17 @@ public class ProductsService : IProductsService
 
         // Look up or create ProductGroup by category name
         Guid? productGroupId = null;
-        if (!string.IsNullOrWhiteSpace(request.Category))
+        if (UsableGroupName(request.Category) is { } groupName)
         {
             var productGroup = await _context.ProductGroups
-                .FirstOrDefaultAsync(pg => pg.Name.ToLower() == request.Category.ToLower(), cancellationToken);
+                .FirstOrDefaultAsync(pg => pg.Name.ToLower() == groupName.ToLower(), cancellationToken);
 
             if (productGroup == null)
             {
                 productGroup = new ProductGroup
                 {
                     Id = Guid.NewGuid(),
-                    Name = request.Category
+                    Name = groupName
                 };
                 _context.ProductGroups.Add(productGroup);
                 await _context.SaveChangesAsync(cancellationToken);
@@ -1019,6 +1015,43 @@ public class ProductsService : IProductsService
 
         return await GetByIdAsync(product.Id, cancellationToken)
             ?? throw new InvalidOperationException("Failed to retrieve created product");
+    }
+
+    // ProductBarcodeConfiguration's column.
+    private const int MaxBarcodeLength = 200;
+    // A lookup result carries one to three; each costs a scan's search.
+    private const int MaxLookupBarcodes = 10;
+    // A category longer than this is a description, not a group.
+    private const int MaxLookupGroupNameLength = 100;
+
+    /// <summary>
+    /// A barcode from lookup data as it can be stored and found again: trimmed, and null when empty,
+    /// too long for the column, or holding anything but printable ASCII (spaces, line breaks,
+    /// invisible or non-Latin characters), which the barcodes the app keeps never do.
+    /// </summary>
+    private static string? UsableBarcode(string? value)
+    {
+        var barcode = value?.Trim();
+        if (string.IsNullOrEmpty(barcode) || barcode.Length > MaxBarcodeLength)
+            return null;
+        return barcode.All(c => c is > ' ' and <= '~') ? barcode : null;
+    }
+
+    /// <summary>
+    /// A lookup category as a product group name: control and invisible formatting characters dropped,
+    /// whitespace runs made one space, trimmed. Null when nothing is left or it is too long to be a
+    /// group's name.
+    /// </summary>
+    private static string? UsableGroupName(string? category)
+    {
+        if (string.IsNullOrWhiteSpace(category))
+            return null;
+        var visible = new string(category.Where(c => char.IsWhiteSpace(c) || !IsHidden(c)).ToArray());
+        var name = string.Join(' ', visible.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return name.Length is > 0 and <= MaxLookupGroupNameLength ? name : null;
+
+        static bool IsHidden(char c) => char.GetUnicodeCategory(c) is UnicodeCategory.Control or UnicodeCategory.Format
+            or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned;
     }
 
     // Create product from free-text name
