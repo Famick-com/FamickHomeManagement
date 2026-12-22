@@ -87,7 +87,7 @@ Both entries are already present in `config.example.json` with `enabled: false`.
 **Install:**
 
 1. Obtain `Famick.HomeManagement.Plugin.Kroger.dll`:
-   - **Public download (no account needed):** <https://famick.com/downloads/plugins/kroger/3.0.0/Famick.HomeManagement.Plugin.Kroger.dll>
+   - **Public download (no account needed):** <https://famick.com/downloads/plugins/kroger/3.1.1/Famick.HomeManagement.Plugin.Kroger.dll>
    - Or, with access to the private repo: the [Plugin-Kroger releases](https://github.com/Famick-com/Plugin-Kroger/releases), or build from source.
 2. Drop it directly into `data/plugins/` (not a subfolder — the `type`-field loader resolves it at the plugins root):
 
