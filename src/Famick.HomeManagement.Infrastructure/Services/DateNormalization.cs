@@ -8,19 +8,20 @@ public static class DateNormalization
     /// <summary>
     /// Normalizes a calendar date (best-before, expiry, and similar) for storage.
     /// <para>
-    /// Clients pick a <em>calendar date</em>, not an instant. The mobile date picker uses
-    /// <c>DateTime.Today</c>, which is <c>Kind=Local</c>, and System.Text.Json serializes it
-    /// with an offset — so it arrives here still <c>Local</c>. Npgsql rejects any non-UTC
-    /// <c>DateTime</c> written to <c>timestamp with time zone</c>, which surfaces as a
-    /// <c>DbUpdateException</c> at save time rather than anywhere near the cause.
+    /// Clients pick a <em>calendar date</em>, not an instant, and should send it as that day at UTC
+    /// midnight (<c>2027-03-01T00:00:00Z</c>), which reads as the same day on any server. Taking
+    /// the date part and stamping it UTC keeps that day, as it does for a date sent with no time
+    /// zone, and matches the <c>DateTime.UtcNow.Date.AddDays(...)</c> convention already used for
+    /// dates derived on the server. Npgsql rejects any non-UTC <c>DateTime</c> written to
+    /// <c>timestamp with time zone</c>, which surfaces as a <c>DbUpdateException</c> at save time
+    /// rather than anywhere near the cause.
     /// </para>
     /// <para>
-    /// This deliberately does <b>not</b> call <c>ToUniversalTime()</c>. For a client east of
-    /// UTC, local midnight converts to the previous day in UTC, silently moving the date a
-    /// day earlier than the user chose — a wrong expiry date is worse than a rejected save,
-    /// because nothing reports it. Taking the date part and stamping it UTC preserves the
-    /// day that was picked, and matches the <c>DateTime.UtcNow.Date.AddDays(...)</c>
-    /// convention already used for dates derived on the server.
+    /// This deliberately does <b>not</b> call <c>ToUniversalTime()</c>, which would move a date
+    /// with no time zone by the server's offset. A date sent with a local offset
+    /// (<c>2027-03-01T00:00:00+10:00</c>, as earlier mobile releases did) has already been
+    /// converted to the server's time zone by the time it gets here, so from a client east of
+    /// the server its date part is the day before the one picked. Nothing here can recover it.
     /// </para>
     /// </summary>
     public static DateTime? ToUtcCalendarDate(DateTime? value)
