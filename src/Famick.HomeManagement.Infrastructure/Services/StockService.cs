@@ -115,8 +115,8 @@ public class StockService : IStockService
         }
 
         var tenantId = _tenantProvider.TenantId ?? throw new InvalidOperationException("Tenant ID not set");
-        // A UTC time is kept as it is: entries are used up in the order they were bought. A phone
-        // sends the day it was bought as a local date, which PostgreSQL won't take.
+        // A UTC time is kept as it is: entries are used up in the order they were bought. Older
+        // mobile installs send the day it was bought as a local date, which PostgreSQL won't take.
         var purchasedDate = request.PurchasedDate is { Kind: DateTimeKind.Utc } utc
             ? utc
             : DateNormalization.ToUtcCalendarDate(request.PurchasedDate) ?? DateTime.UtcNow;
