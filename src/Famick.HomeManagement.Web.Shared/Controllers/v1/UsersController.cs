@@ -209,6 +209,10 @@ public class UsersController : ApiControllerBase
         {
             return BadRequest(new { error_message = ex.Message });
         }
+        catch (LockAcquisitionTimeoutException)
+        {
+            return StatusCode(503, new { error_message = "Server busy, please retry" });
+        }
     }
 
     /// <summary>Why a list of roles can't be given to a member, or null when it can.</summary>
@@ -270,6 +274,10 @@ public class UsersController : ApiControllerBase
         catch (BusinessRuleViolationException ex)
         {
             return BadRequest(new { error_message = ex.Message });
+        }
+        catch (LockAcquisitionTimeoutException)
+        {
+            return StatusCode(503, new { error_message = "Server busy, please retry" });
         }
     }
 

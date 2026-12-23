@@ -24,7 +24,8 @@ internal static class UserServicesHarness
         IMessageService? messageService = null,
         IPasswordHasher? passwordHasher = null,
         IContactService? contactService = null,
-        IJwtMinIatService? jwtMinIat = null)
+        IJwtMinIatService? jwtMinIat = null,
+        IUserAdvisoryLockService? advisoryLocks = null)
     {
         var hasher = passwordHasher ?? HashingAsPrefix();
         var minIat = jwtMinIat ?? Mock.Of<IJwtMinIatService>();
@@ -51,9 +52,21 @@ internal static class UserServicesHarness
             Options.Create(settings),
             NullLogger<PasswordResetService>.Instance);
         var users = new UserManagementService(
-            db, hasher, tenantProvider, invitations, passwordReset, factory, minIat, NullLogger<UserManagementService>.Instance);
+            db, hasher, tenantProvider, invitations, passwordReset, factory, minIat, advisoryLocks ?? NoLocks(),
+            NullLogger<UserManagementService>.Instance);
 
         return (users, invitations);
+    }
+
+    /// <summary>Grants every lock at once: the in-memory provider has none to take.</summary>
+    public static IUserAdvisoryLockService NoLocks()
+    {
+        var locks = new Mock<IUserAdvisoryLockService>();
+        locks.Setup(l => l.AcquireAsync(It.IsAny<Guid>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Mock.Of<IAsyncDisposable>());
+        locks.Setup(l => l.AcquireTenantLockAsync(It.IsAny<Guid>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Mock.Of<IAsyncDisposable>());
+        return locks.Object;
     }
 
     /// <summary>Hashes "pw" to "hashed:pw", so a test can see which password was stored.</summary>

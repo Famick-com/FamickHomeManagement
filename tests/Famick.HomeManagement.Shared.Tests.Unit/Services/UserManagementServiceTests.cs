@@ -40,6 +40,8 @@ public class UserManagementServiceTests : IDisposable
         // Tenant-filtered, the way an admin's request is: a check that forgets to look past this
         // household would pass against an unfiltered context.
         _tenantProvider.Setup(t => t.TenantId).Returns(_tenantId);
+        _locks.Setup(l => l.AcquireTenantLockAsync(_tenantId, It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(_householdLock.Object);
         _context = new HomeManagementDbContext(
             new DbContextOptionsBuilder<HomeManagementDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options,
             _tenantProvider.Object,
@@ -53,8 +55,12 @@ public class UserManagementServiceTests : IDisposable
 
     public void Dispose() => _context.Dispose();
 
+    private readonly Mock<IUserAdvisoryLockService> _locks = new();
+    private readonly Mock<IAsyncDisposable> _householdLock = new();
+
     private UserManagementService Service(bool mailConfigured) =>
-        UserServicesHarness.Build(_context, _tenantProvider.Object, mailConfigured, _messages.Object, jwtMinIat: _jwtMinIat.Object).Users;
+        UserServicesHarness.Build(_context, _tenantProvider.Object, mailConfigured, _messages.Object, jwtMinIat: _jwtMinIat.Object,
+            advisoryLocks: _locks.Object).Users;
 
     /// <summary>
     /// Access tokens were ended for <paramref name="userId"/>, including any issued in the same second
@@ -746,6 +752,51 @@ public class UserManagementServiceTests : IDisposable
         await delete.Should().ThrowAsync<BusinessRuleViolationException>();
         (await _context.Users.AnyAsync(u => u.Id == ann)).Should().BeTrue();
         VerifyAccessTokensLeftAlone();
+    }
+
+    [Fact]
+    public async Task An_admin_stepping_down_holds_the_household_lock_until_it_is_saved()
+    {
+        var ann = await AddMemberAsync("ann@example.com", Role.Admin);
+        await AddMemberAsync("bob@example.com", Role.Admin);
+        var savedWhileHeld = false;
+        _householdLock.Setup(l => l.DisposeAsync())
+            .Callback(() => savedWhileHeld = _context.UserRoles.AsNoTracking().Any(r => r.UserId == ann && r.Role == Role.Editor))
+            .Returns(ValueTask.CompletedTask);
+
+        await Service(mailConfigured: false).UpdateUserAsync(ann, Change(Role.Editor));
+
+        savedWhileHeld.Should().BeTrue();
+        _householdLock.Verify(l => l.DisposeAsync(), Times.Once);
+    }
+
+    [Fact]
+    public async Task A_refused_change_releases_the_household_lock()
+    {
+        var ann = await AddMemberAsync("ann@example.com", Role.Admin);
+
+        var update = () => Service(mailConfigured: false).UpdateUserAsync(ann, Change(Role.Editor));
+
+        await update.Should().ThrowAsync<BusinessRuleViolationException>();
+        _householdLock.Verify(l => l.DisposeAsync(), Times.Once);
+    }
+
+    [Fact]
+    public async Task Other_changes_take_no_household_lock()
+    {
+        // The cloud's seat check takes it around reactivating a member and then calls in, so this
+        // path must not take it again.
+        await AddMemberAsync("ann@example.com", Role.Admin);
+        var bob = await AddMemberAsync("bob@example.com", Role.Editor, active: false);
+
+        await Service(mailConfigured: false).UpdateUserAsync(bob, new UpdateUserRequest
+        {
+            FirstName = "Bob", LastName = "Example", Roles = [Role.Admin], IsActive = true
+        });
+        await Service(mailConfigured: false).UpdateUserAsync(bob, Change(Role.Viewer, Role.Admin));
+
+        _locks.Verify(l => l.AcquireTenantLockAsync(It.IsAny<Guid>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()),
+            Times.Never);
     }
 
     [Fact]

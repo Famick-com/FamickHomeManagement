@@ -23,6 +23,7 @@ public class UserManagementService : IUserManagementService
     private readonly IPasswordResetService _passwordReset;
     private readonly HouseholdMemberFactory _memberFactory;
     private readonly IJwtMinIatService _jwtMinIat;
+    private readonly IUserAdvisoryLockService _advisoryLocks;
     private readonly IFileStorageService? _storage;
     private readonly ILogger<UserManagementService> _logger;
 
@@ -34,6 +35,7 @@ public class UserManagementService : IUserManagementService
         IPasswordResetService passwordReset,
         HouseholdMemberFactory memberFactory,
         IJwtMinIatService jwtMinIat,
+        IUserAdvisoryLockService advisoryLocks,
         ILogger<UserManagementService> logger,
         IFileStorageService? storage = null)
     {
@@ -44,6 +46,7 @@ public class UserManagementService : IUserManagementService
         _passwordReset = passwordReset;
         _memberFactory = memberFactory;
         _jwtMinIat = jwtMinIat;
+        _advisoryLocks = advisoryLocks;
         _storage = storage;
         _logger = logger;
     }
@@ -167,8 +170,10 @@ public class UserManagementService : IUserManagementService
 
         var roles = request.Roles.Distinct().ToList();
 
-        if (IsActiveAdmin(user) && !(request.IsActive && roles.Contains(Role.Admin)))
-            await EnsureAnotherActiveAdminAsync(user, cancellationToken);
+        // Held until the change is saved, so two Admins stepping down at once can't both count the other.
+        await using var adminLock = IsActiveAdmin(user) && !(request.IsActive && roles.Contains(Role.Admin))
+            ? await EnsureAnotherActiveAdminAsync(user, cancellationToken)
+            : null;
 
         // A token carries the roles it was issued with, so losing access or changing roles has to
         // end the tokens already out there. A rename or a reactivation leaves them alone.
@@ -239,19 +244,21 @@ public class UserManagementService : IUserManagementService
             throw new EntityNotFoundException("User", userId);
         }
 
-        if (IsActiveAdmin(user))
-            await EnsureAnotherActiveAdminAsync(user, cancellationToken);
+        HouseholdMemberDeparture.WithdrawnFiles withdrawnFiles;
+        // Held until the removal is saved, not through the file cleanup after it.
+        await using (IsActiveAdmin(user) ? await EnsureAnotherActiveAdminAsync(user, cancellationToken) : null)
+        {
+            // From the delete on, a token is refused because the user is gone. This comes first so that
+            // a copy of the value read in between, by a cached store, already refuses older tokens, and
+            // before the staging below because it saves the context.
+            await EndAccessTokensAsync(user.Id, cancellationToken);
 
-        // From the delete on, a token is refused because the user is gone. This comes first so that
-        // a copy of the value read in between, by a cached store, already refuses older tokens, and
-        // before the staging below because it saves the context.
-        await EndAccessTokensAsync(user.Id, cancellationToken);
+            // The removing Admin inherits what the household could see of the member's work.
+            withdrawnFiles = await HouseholdMemberDeparture.StageAsync(_context, user, currentUserId, cancellationToken);
 
-        // The removing Admin inherits what the household could see of the member's work.
-        var withdrawnFiles = await HouseholdMemberDeparture.StageAsync(_context, user, currentUserId, cancellationToken);
-
-        _context.Users.Remove(user);
-        await _context.SaveChangesAsync(cancellationToken);
+            _context.Users.Remove(user);
+            await _context.SaveChangesAsync(cancellationToken);
+        }
 
         await HouseholdMemberDeparture.RemoveFilesAsync(withdrawnFiles, _storage, _logger, cancellationToken);
 
@@ -351,18 +358,36 @@ public class UserManagementService : IUserManagementService
     private static bool IsActiveAdmin(User user) =>
         user.IsActive && user.UserRoles.Any(r => r.Role == Role.Admin);
 
+    private static readonly TimeSpan AdminLockTimeout = TimeSpan.FromSeconds(5);
+
     /// <summary>
     /// A household always keeps an active Admin, who is the only one able to manage its members.
-    /// Called before a change that would leave <paramref name="user"/> without that standing.
+    /// Called before a change that would leave <paramref name="user"/> without that standing. Returns
+    /// the household's lock, for the caller to hold until the change is saved.
     /// </summary>
-    private async Task EnsureAnotherActiveAdminAsync(User user, CancellationToken cancellationToken)
+    /// <remarks>
+    /// Only this path takes the lock: a member who is active now. The cloud's seat check takes the
+    /// same lock around reactivating a member who isn't, and then calls in here, so the two never nest.
+    /// </remarks>
+    private async Task<IAsyncDisposable> EnsureAnotherActiveAdminAsync(User user, CancellationToken cancellationToken)
     {
-        var another = await _context.UserRoles
-            .AnyAsync(r => r.TenantId == user.TenantId && r.Role == Role.Admin && r.UserId != user.Id && r.User.IsActive,
-                cancellationToken);
+        var householdLock = await _advisoryLocks.AcquireTenantLockAsync(user.TenantId, AdminLockTimeout, cancellationToken);
+        try
+        {
+            var another = await _context.UserRoles
+                .AnyAsync(r => r.TenantId == user.TenantId && r.Role == Role.Admin && r.UserId != user.Id && r.User.IsActive,
+                    cancellationToken);
 
-        if (!another)
-            throw new BusinessRuleViolationException("LastAdmin", "A household needs at least one admin.");
+            if (!another)
+                throw new BusinessRuleViolationException("LastAdmin", "A household needs at least one admin.");
+
+            return householdLock;
+        }
+        catch
+        {
+            await householdLock.DisposeAsync();
+            throw;
+        }
     }
 
     /// <summary>
