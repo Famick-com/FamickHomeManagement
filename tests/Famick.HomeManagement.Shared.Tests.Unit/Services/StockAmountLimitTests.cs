@@ -58,8 +58,9 @@ public class StockAmountLimitTests : IDisposable
     public void Dispose() => _context.Dispose();
 
     [Fact]
-    public void The_range_bound_is_the_same_number()
-        => ((decimal)StockAmounts.Max).Should().Be(StockAmounts.MaxValue);
+    public void The_message_names_the_limit()
+        => StockAmounts.TooLargeMessage.Should().Contain(
+            StockAmounts.MaxValue.ToString("N0", System.Globalization.CultureInfo.InvariantCulture));
 
     public static TheoryData<string, Func<decimal, object>> Requests => new()
     {
@@ -84,6 +85,11 @@ public class StockAmountLimitTests : IDisposable
     [MemberData(nameof(Requests))]
     public void A_larger_amount_is_refused(string _, Func<decimal, object> request)
         => IsValid(request(TooMuch)).Should().BeFalse();
+
+    [Theory]
+    [MemberData(nameof(Requests))]
+    public void A_fraction_over_the_limit_is_refused(string _, Func<decimal, object> request)
+        => IsValid(request(Max + 0.0001m)).Should().BeFalse(); // a double would round it down to the limit
 
     [Fact]
     public async Task A_derived_amount_above_the_largest_is_refused_before_anything_is_saved()

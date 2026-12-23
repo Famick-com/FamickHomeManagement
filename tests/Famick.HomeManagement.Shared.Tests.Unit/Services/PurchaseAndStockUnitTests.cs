@@ -286,6 +286,29 @@ public class PurchaseAndStockUnitTests : IDisposable
     }
 
     [Fact]
+    public async Task No_brand_is_stocked_when_one_bought_against_the_item_is_too_large()
+    {
+        var list = AddList();
+        var item = AddListItem(list, _flour, 2m);
+        item.ChildPurchasesJson = JsonSerializer.Serialize(new List<ChildPurchaseEntry>
+        {
+            new() { ChildProductId = _kingArthur.Id, ChildProductName = _kingArthur.Name, Quantity = 1m },
+            new() { ChildProductId = _bobs.Id, ChildProductName = _bobs.Name, Quantity = StockAmounts.MaxValue / 5 }
+        });
+        await _context.SaveChangesAsync();
+
+        var response = await Shopping(RealStock()).MoveToInventoryAsync(new MoveToInventoryRequest
+        {
+            ShoppingListId = list.Id,
+            Items = [new() { ShoppingListItemId = item.Id, ProductId = _flour.Id, Amount = 2m }]
+        });
+
+        response.Errors.Should().ContainSingle();
+        (await _context.Stock.AnyAsync()).Should().BeFalse("moving the item again would stock King Arthur twice");
+        (await _context.ShoppingListItems.SingleAsync()).Id.Should().Be(item.Id);
+    }
+
+    [Fact]
     public async Task A_brand_bought_against_a_generic_item_is_stocked_as_that_brand()
     {
         var list = AddList();

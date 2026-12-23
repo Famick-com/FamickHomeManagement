@@ -45,7 +45,7 @@ public class StockService : IStockService
         if (request.Amount > StockAmounts.MaxValue || request.Price > StockAmounts.MaxValue)
         {
             throw new BusinessRuleViolationException("StockAmountTooLarge",
-                "Stock amounts and prices can be at most 99,999,999,999,999.");
+                StockAmounts.TooLargeMessage);
         }
 
         // Validate product exists

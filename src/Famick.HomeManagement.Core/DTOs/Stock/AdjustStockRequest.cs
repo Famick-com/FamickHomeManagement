@@ -13,7 +13,7 @@ namespace Famick.HomeManagement.Core.DTOs.Stock;
 public class AdjustStockRequest : IValidatableObject
 {
     [Required]
-    [Range(0, StockAmounts.Max, ErrorMessage = "Amount must be between 0 and 99,999,999,999,999")]
+    [StockAmountRange(allowZero: true)]
     public decimal Amount { get; set; }
 
     public DateTime? BestBeforeDate { get; set; }

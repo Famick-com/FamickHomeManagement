@@ -11,14 +11,14 @@ public class AddStockRequest
     public Guid ProductId { get; set; }
 
     [Required]
-    [Range(0.0001, StockAmounts.Max, ErrorMessage = "Amount must be greater than 0 and at most 99,999,999,999,999")]
+    [StockAmountRange]
     public decimal Amount { get; set; }
 
     public DateTime? BestBeforeDate { get; set; }
 
     public DateTime? PurchasedDate { get; set; }
 
-    [Range(0, StockAmounts.Max)]
+    [StockAmountRange(allowZero: true)]
     public decimal? Price { get; set; }
 
     public Guid? LocationId { get; set; }

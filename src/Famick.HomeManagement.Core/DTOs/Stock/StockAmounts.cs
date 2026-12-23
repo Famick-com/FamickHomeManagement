@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace Famick.HomeManagement.Core.DTOs.Stock;
 
 /// <summary>
@@ -6,8 +8,27 @@ namespace Famick.HomeManagement.Core.DTOs.Stock;
 /// </summary>
 public static class StockAmounts
 {
-    /// <summary>For <c>[Range]</c>, whose bounds are doubles. This one is exact as a double.</summary>
-    public const double Max = 99_999_999_999_999;
-
     public const decimal MaxValue = 99_999_999_999_999m;
+
+    public const string TooLargeMessage = "Stock amounts and prices can be at most 99,999,999,999,999.";
+
+    internal const string MaxText = "99999999999999";
+}
+
+/// <summary>
+/// An amount or price a stock entry can hold: above 0 (or 0 and up with <c>allowZero</c>), and at most
+/// <see cref="StockAmounts.MaxValue"/>. Compared as decimals, so a fraction over the limit is refused too.
+/// </summary>
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Parameter)]
+public sealed class StockAmountRangeAttribute : RangeAttribute
+{
+    public StockAmountRangeAttribute(bool allowZero = false)
+        : base(typeof(decimal), allowZero ? "0" : "0.0001", StockAmounts.MaxText)
+    {
+        ParseLimitsInInvariantCulture = true;
+        ConvertValueInInvariantCulture = true;
+        ErrorMessage = allowZero
+            ? "{0} must be between 0 and 99,999,999,999,999."
+            : "{0} must be greater than 0 and at most 99,999,999,999,999.";
+    }
 }
