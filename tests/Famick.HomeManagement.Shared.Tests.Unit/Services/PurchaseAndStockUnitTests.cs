@@ -261,6 +261,54 @@ public class PurchaseAndStockUnitTests : IDisposable
     }
 
     [Fact]
+    public async Task A_purchase_too_large_to_stock_in_the_stock_unit_stays_on_the_list()
+    {
+        // Within the limit as bought, 18 times over it in cups (#324).
+        var list = AddList();
+        var huge = AddListItem(list, _flour, 1m);
+        var usual = AddListItem(list, _bobs, 1m);
+        await _context.SaveChangesAsync();
+
+        var response = await Shopping(RealStock()).MoveToInventoryAsync(new MoveToInventoryRequest
+        {
+            ShoppingListId = list.Id,
+            Items =
+            [
+                new() { ShoppingListItemId = huge.Id, ProductId = _flour.Id, Amount = StockAmounts.MaxValue / 10 },
+                new() { ShoppingListItemId = usual.Id, ProductId = _bobs.Id, Amount = 1m }
+            ]
+        });
+
+        response.Errors.Should().ContainSingle().Which.Should().Contain("at most 99,999,999,999,999");
+        response.ItemsAddedToStock.Should().Be(1);
+        (await _context.ShoppingListItems.Select(i => i.Id).ToListAsync()).Should().Equal(huge.Id);
+        (await _context.Stock.SingleAsync()).ProductId.Should().Be(_bobs.Id);
+    }
+
+    [Fact]
+    public async Task No_brand_is_stocked_when_one_bought_against_the_item_is_too_large()
+    {
+        var list = AddList();
+        var item = AddListItem(list, _flour, 2m);
+        item.ChildPurchasesJson = JsonSerializer.Serialize(new List<ChildPurchaseEntry>
+        {
+            new() { ChildProductId = _kingArthur.Id, ChildProductName = _kingArthur.Name, Quantity = 1m },
+            new() { ChildProductId = _bobs.Id, ChildProductName = _bobs.Name, Quantity = StockAmounts.MaxValue / 5 }
+        });
+        await _context.SaveChangesAsync();
+
+        var response = await Shopping(RealStock()).MoveToInventoryAsync(new MoveToInventoryRequest
+        {
+            ShoppingListId = list.Id,
+            Items = [new() { ShoppingListItemId = item.Id, ProductId = _flour.Id, Amount = 2m }]
+        });
+
+        response.Errors.Should().ContainSingle();
+        (await _context.Stock.AnyAsync()).Should().BeFalse("moving the item again would stock King Arthur twice");
+        (await _context.ShoppingListItems.SingleAsync()).Id.Should().Be(item.Id);
+    }
+
+    [Fact]
     public async Task A_brand_bought_against_a_generic_item_is_stocked_as_that_brand()
     {
         var list = AddList();
@@ -515,10 +563,14 @@ public class PurchaseAndStockUnitTests : IDisposable
     private RecipeService Recipes() =>
         new(_context, Mock.Of<IFileStorageService>(), Mock.Of<IFileUrlService>(), NullLogger<RecipeService>.Instance);
 
-    private ShoppingListService Shopping() =>
+    private ShoppingListService Shopping(IStockService? stock = null) =>
         new(_context, NullLogger<ShoppingListService>.Instance, Mock.Of<IStoreIntegrationService>(), Mock.Of<IPluginLoader>(),
-            _stockService.Object, Mock.Of<ITodoItemService>(), Mock.Of<IProductsService>(), Mock.Of<IFileUrlService>(),
+            stock ?? _stockService.Object, Mock.Of<ITodoItemService>(), Mock.Of<IProductsService>(), Mock.Of<IFileUrlService>(),
             Mock.Of<ICatalogChildProductService>());
+
+    private StockService RealStock() =>
+        new(_context, Mock.Of<ITenantProvider>(t => t.TenantId == _tenantId && t.UserId == Guid.NewGuid()), Mock.Of<IFileUrlService>(),
+            Options.Create(new NotificationSettings()));
 
     private ProductsService Products() =>
         new(_context, Mock.Of<IFileStorageService>(), Mock.Of<IFileUrlService>(), Mock.Of<IOutboundHttpFetcher>(),

@@ -40,6 +40,14 @@ public class StockService : IStockService
 
     public async Task<StockEntryDto> AddStockAsync(AddStockRequest request, CancellationToken cancellationToken = default)
     {
+        // Requests are checked against this already; an amount derived here (moving a shopping
+        // purchase to stock multiplies it by the product's unit factor) may not be.
+        if (request.Amount > StockAmounts.MaxValue || request.Price > StockAmounts.MaxValue)
+        {
+            throw new BusinessRuleViolationException("StockAmountTooLarge",
+                StockAmounts.TooLargeMessage);
+        }
+
         // Validate product exists
         var product = await _context.Products
             .Include(p => p.QuantityUnitStock)

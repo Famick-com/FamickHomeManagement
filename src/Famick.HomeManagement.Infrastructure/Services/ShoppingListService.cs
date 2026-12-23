@@ -1359,6 +1359,7 @@ public partial class ShoppingListService : IShoppingListService
                         ? childPurchases.Select(p => (ProductId: p.ChildProductId, Amount: p.Quantity, Price: childPurchases.Count == 1 ? item.Price : null)).ToList()
                         : [(ProductId: productId.Value, Amount: item.Amount, Price: item.Price)];
 
+                    var addStockRequests = new List<AddStockRequest>();
                     foreach (var purchase in purchases)
                     {
                         var factor = await _context.Products
@@ -1368,7 +1369,7 @@ public partial class ShoppingListService : IShoppingListService
                         if (factor <= 0)
                             factor = 1m;
 
-                        var addStockRequest = new AddStockRequest
+                        addStockRequests.Add(new AddStockRequest
                         {
                             ProductId = purchase.ProductId,
                             Amount = purchase.Amount * factor,
@@ -1377,13 +1378,24 @@ public partial class ShoppingListService : IShoppingListService
                             PurchasedDate = DateTime.UtcNow,
                             BestBeforeDate = item.BestBeforeDate,
                             LocationId = item.LocationId
-                        };
+                        });
+                    }
 
+                    // Each purchase is saved as it is stocked, so one too large to stock is found before
+                    // any is: the item then stays on the list whole, and moving it again stocks it once.
+                    if (addStockRequests.Any(r => r.Amount > StockAmounts.MaxValue || r.Price > StockAmounts.MaxValue))
+                    {
+                        throw new BusinessRuleViolationException("StockAmountTooLarge",
+                            StockAmounts.TooLargeMessage);
+                    }
+
+                    foreach (var addStockRequest in addStockRequests)
+                    {
                         var stockEntry = await _stockService.AddStockAsync(addStockRequest, cancellationToken);
                         response.StockEntryIds.Add(stockEntry.Id);
 
                         _logger.LogInformation("Added stock entry {StockEntryId} for product {ProductId}",
-                            stockEntry.Id, purchase.ProductId);
+                            stockEntry.Id, addStockRequest.ProductId);
                     }
                     response.ItemsAddedToStock++;
 

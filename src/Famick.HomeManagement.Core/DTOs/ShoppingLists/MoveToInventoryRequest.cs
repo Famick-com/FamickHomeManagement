@@ -1,3 +1,5 @@
+using Famick.HomeManagement.Core.DTOs.Stock;
+
 namespace Famick.HomeManagement.Core.DTOs.ShoppingLists;
 
 /// <summary>
@@ -39,11 +41,13 @@ public class MoveToInventoryItem
     /// <summary>
     /// Amount purchased
     /// </summary>
+    [StockAmountRange(allowZero: true)]
     public decimal Amount { get; set; }
 
     /// <summary>
     /// Price paid per unit
     /// </summary>
+    [StockAmountRange(allowZero: true)]
     public decimal? Price { get; set; }
 
     /// <summary>

@@ -151,6 +151,10 @@ public class StockController : ApiControllerBase
         {
             return NotFoundResponse(ex.Message);
         }
+        catch (BusinessRuleViolationException ex)
+        {
+            return ErrorResponse(ex.Message);
+        }
     }
 
     /// <summary>
@@ -403,7 +407,7 @@ public class StockController : ApiControllerBase
     [ProducesResponseType(500)]
     public async Task<IActionResult> QuickAdd(
         Guid productId,
-        [FromQuery] decimal amount = 1,
+        [FromQuery, StockAmountRange] decimal amount = 1,
         [FromQuery] DateTime? bestBeforeDate = null,
         [FromQuery] Guid? locationId = null,
         [FromQuery] Guid? productGroupId = null,
