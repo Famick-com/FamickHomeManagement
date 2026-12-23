@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using Famick.HomeManagement.Core.DTOs.Stock;
 using Famick.HomeManagement.Core.Exceptions;
 using Famick.HomeManagement.Core.Interfaces;
@@ -150,6 +151,10 @@ public class StockController : ApiControllerBase
         catch (EntityNotFoundException ex)
         {
             return NotFoundResponse(ex.Message);
+        }
+        catch (BusinessRuleViolationException ex)
+        {
+            return ErrorResponse(ex.Message);
         }
     }
 
@@ -403,7 +408,7 @@ public class StockController : ApiControllerBase
     [ProducesResponseType(500)]
     public async Task<IActionResult> QuickAdd(
         Guid productId,
-        [FromQuery] decimal amount = 1,
+        [FromQuery, Range(0.0001, StockAmounts.Max, ErrorMessage = "Amount must be greater than 0 and at most 99,999,999,999,999")] decimal amount = 1,
         [FromQuery] DateTime? bestBeforeDate = null,
         [FromQuery] Guid? locationId = null,
         [FromQuery] Guid? productGroupId = null,

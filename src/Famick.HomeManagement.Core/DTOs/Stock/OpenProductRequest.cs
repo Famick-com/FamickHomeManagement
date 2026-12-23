@@ -20,6 +20,6 @@ public class OpenProductRequest
     /// For Count mode: literal count remaining (e.g., 8 cookies left)
     /// </summary>
     [Required]
-    [Range(0, double.MaxValue)]
+    [Range(0, StockAmounts.Max)]
     public decimal RemainingAmount { get; set; }
 }

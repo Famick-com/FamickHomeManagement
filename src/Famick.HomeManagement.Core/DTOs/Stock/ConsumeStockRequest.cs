@@ -10,7 +10,7 @@ public class ConsumeStockRequest
     /// <summary>
     /// Amount to consume. If null or equal to current amount, the entire entry is consumed.
     /// </summary>
-    [Range(0.0001, double.MaxValue, ErrorMessage = "Amount must be greater than 0")]
+    [Range(0.0001, StockAmounts.Max, ErrorMessage = "Amount must be greater than 0 and at most 99,999,999,999,999")]
     public decimal? Amount { get; set; }
 
     /// <summary>

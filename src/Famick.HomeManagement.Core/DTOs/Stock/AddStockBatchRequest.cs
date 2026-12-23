@@ -17,7 +17,7 @@ public class AddStockBatchRequest
 
     public DateTime? PurchasedDate { get; set; }
 
-    [Range(0, double.MaxValue)]
+    [Range(0, StockAmounts.Max)]
     public decimal? Price { get; set; }
 
     public string? Note { get; set; }
@@ -34,7 +34,7 @@ public class AddStockBatchRequest
     /// Quantity of items without individual dates (creates single entry).
     /// Mutually exclusive with IndividualItems.
     /// </summary>
-    [Range(0.0001, double.MaxValue, ErrorMessage = "Amount must be greater than 0")]
+    [Range(0.0001, StockAmounts.Max, ErrorMessage = "Amount must be greater than 0 and at most 99,999,999,999,999")]
     public decimal? BulkAmount { get; set; }
 
     /// <summary>
@@ -62,6 +62,6 @@ public class IndividualStockItem
     /// How much this item adds, in the product's stock unit: 1 when not given, so a fractional
     /// amount such as 1.5 kg can be recorded as it is.
     /// </summary>
-    [Range(0.0001, double.MaxValue, ErrorMessage = "Amount must be greater than 0")]
+    [Range(0.0001, StockAmounts.Max, ErrorMessage = "Amount must be greater than 0 and at most 99,999,999,999,999")]
     public decimal? Amount { get; set; }
 }
