@@ -82,6 +82,24 @@ public class UserManagementServiceTests : IDisposable
         _context.SaveChanges();
     }
 
+    private async Task<Guid> AddMemberAsync(string email, Role role, bool active = true)
+    {
+        var request = Request(email);
+        request.Roles = [role];
+        var id = (await Service(mailConfigured: false).CreateUserAsync(request, BaseUrl)).UserId;
+        if (!active)
+        {
+            (await _context.Users.SingleAsync(u => u.Id == id)).IsActive = false;
+            await _context.SaveChangesAsync();
+        }
+        return id;
+    }
+
+    private static UpdateUserRequest Change(params Role[] roles) => new()
+    {
+        FirstName = "Ann", LastName = "Example", Roles = [.. roles], IsActive = true
+    };
+
     private static CreateUserRequest Request(string email, string? password = null) => new()
     {
         Email = email,
@@ -303,6 +321,7 @@ public class UserManagementServiceTests : IDisposable
     [InlineData(Role.Admin, true, true)]
     public async Task A_members_devices_go_when_they_could_no_longer_approve_one(Role role, bool active, bool kept)
     {
+        await AddMemberAsync("boss@example.com", Role.Admin); // so Ann can be demoted again
         var created = await Service(mailConfigured: false).CreateUserAsync(Request("ann@example.com"), BaseUrl);
         var credentials = new List<string> { AddDevice(created.UserId) };
         // And one redeemed after the update saved its removals, before the sessions ended
@@ -638,6 +657,106 @@ public class UserManagementServiceTests : IDisposable
         _messages.Verify(m => m.SendTransactionalAsync(
                 It.IsAny<string>(), It.IsAny<MessageType>(), It.IsAny<IMessageData>(), It.IsAny<CancellationToken>()),
             Times.Never);
+    }
+
+    #endregion
+
+    #region Keeping an Admin
+
+    public static TheoryData<UpdateUserRequest> LosingAdmin => new()
+    {
+        Change(Role.Editor),
+        Change(Role.Viewer),
+        new UpdateUserRequest { FirstName = "Ann", LastName = "Example", Roles = [Role.Admin], IsActive = false }
+    };
+
+    [Theory]
+    [MemberData(nameof(LosingAdmin))]
+    public async Task The_last_admin_keeps_their_standing(UpdateUserRequest change)
+    {
+        var ann = await AddMemberAsync("ann@example.com", Role.Admin);
+
+        var update = () => Service(mailConfigured: false).UpdateUserAsync(ann, change);
+
+        (await update.Should().ThrowAsync<BusinessRuleViolationException>())
+            .Which.Message.Should().Be("A household needs at least one admin.");
+        var stored = await _context.Users.Include(u => u.UserRoles).AsNoTracking().SingleAsync(u => u.Id == ann);
+        stored.IsActive.Should().BeTrue();
+        stored.UserRoles.Select(r => r.Role).Should().Equal(Role.Admin);
+    }
+
+    [Theory]
+    [MemberData(nameof(LosingAdmin))]
+    public async Task An_admin_can_step_down_while_another_remains(UpdateUserRequest change)
+    {
+        var ann = await AddMemberAsync("ann@example.com", Role.Admin);
+        await AddMemberAsync("bob@example.com", Role.Admin);
+
+        var updated = await Service(mailConfigured: false).UpdateUserAsync(ann, change);
+
+        updated.Roles.Should().Equal(change.Roles);
+    }
+
+    [Fact]
+    public async Task An_inactive_admin_does_not_count()
+    {
+        var ann = await AddMemberAsync("ann@example.com", Role.Admin);
+        await AddMemberAsync("bob@example.com", Role.Admin, active: false);
+
+        var update = () => Service(mailConfigured: false).UpdateUserAsync(ann, Change(Role.Editor));
+
+        await update.Should().ThrowAsync<BusinessRuleViolationException>();
+    }
+
+    [Fact]
+    public async Task An_admin_of_another_household_does_not_count()
+    {
+        var ann = await AddMemberAsync("ann@example.com", Role.Admin);
+        _context.Users.Add(new User
+        {
+            Id = Guid.NewGuid(), TenantId = _otherTenantId, Email = "other@example.com", FirstName = "Other",
+            LastName = "Admin", PasswordHash = "x", IsActive = true,
+            UserRoles = [new UserRole { Id = Guid.NewGuid(), TenantId = _otherTenantId, Role = Role.Admin }]
+        });
+        await _context.SaveChangesAsync();
+
+        var update = () => Service(mailConfigured: false).UpdateUserAsync(ann, Change(Role.Editor));
+
+        await update.Should().ThrowAsync<BusinessRuleViolationException>();
+    }
+
+    [Fact]
+    public async Task Other_members_can_change_while_there_is_one_admin()
+    {
+        await AddMemberAsync("ann@example.com", Role.Admin);
+        var bob = await AddMemberAsync("bob@example.com", Role.Editor);
+
+        var updated = await Service(mailConfigured: false).UpdateUserAsync(bob, Change(Role.Viewer));
+
+        updated.Roles.Should().Equal(Role.Viewer);
+    }
+
+    [Fact]
+    public async Task The_last_admin_cannot_be_removed()
+    {
+        var ann = await AddMemberAsync("ann@example.com", Role.Admin);
+
+        var delete = () => Service(mailConfigured: false).DeleteUserAsync(ann, currentUserId: Guid.NewGuid());
+
+        await delete.Should().ThrowAsync<BusinessRuleViolationException>();
+        (await _context.Users.AnyAsync(u => u.Id == ann)).Should().BeTrue();
+        VerifyAccessTokensLeftAlone();
+    }
+
+    [Fact]
+    public async Task A_role_given_twice_is_saved_once()
+    {
+        var ann = await AddMemberAsync("ann@example.com", Role.Editor);
+
+        await Service(mailConfigured: false).UpdateUserAsync(ann, Change(Role.Editor, Role.Editor, Role.Viewer));
+
+        (await _context.UserRoles.Where(r => r.UserId == ann).Select(r => r.Role).ToListAsync())
+            .Should().BeEquivalentTo([Role.Editor, Role.Viewer]);
     }
 
     #endregion

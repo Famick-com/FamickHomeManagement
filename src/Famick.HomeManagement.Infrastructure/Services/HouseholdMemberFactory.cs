@@ -73,7 +73,7 @@ public class HouseholdMemberFactory
 
         await _context.SaveChangesAsync(cancellationToken);
 
-        _logger.LogInformation("User created: {Email}, ID: {UserId}", email, user.Id);
+        _logger.LogInformation("User created: {UserId}", user.Id);
 
         // Link existing contact or create a new one
         try

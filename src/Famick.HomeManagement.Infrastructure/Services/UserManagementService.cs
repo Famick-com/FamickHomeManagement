@@ -165,12 +165,17 @@ public class UserManagementService : IUserManagementService
             throw new EntityNotFoundException("User", userId);
         }
 
+        var roles = request.Roles.Distinct().ToList();
+
+        if (IsActiveAdmin(user) && !(request.IsActive && roles.Contains(Role.Admin)))
+            await EnsureAnotherActiveAdminAsync(user, cancellationToken);
+
         // A token carries the roles it was issued with, so losing access or changing roles has to
         // end the tokens already out there. A rename or a reactivation leaves them alone.
         var deactivated = user.IsActive && !request.IsActive;
-        var rolesChanged = !user.UserRoles.Select(r => r.Role).ToHashSet().SetEquals(request.Roles);
+        var rolesChanged = !user.UserRoles.Select(r => r.Role).ToHashSet().SetEquals(roles);
         // A device can be approved only by an Editor or Admin, and acts on their standing
-        var losesDevices = deactivated || !request.Roles.Any(r => r is Role.Editor or Role.Admin);
+        var losesDevices = deactivated || !roles.Any(r => r is Role.Editor or Role.Admin);
 
         // A member's sign-in email is fixed once their account exists; it is not editable here.
         user.FirstName = request.FirstName.Trim();
@@ -186,7 +191,7 @@ public class UserManagementService : IUserManagementService
         var existingRoles = user.UserRoles.ToList();
         _context.UserRoles.RemoveRange(existingRoles);
 
-        foreach (var role in request.Roles)
+        foreach (var role in roles)
         {
             var userRole = new UserRole
             {
@@ -207,7 +212,7 @@ public class UserManagementService : IUserManagementService
         if (losesDevices)
             await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, cancellationToken);
 
-        _logger.LogInformation("User updated: {Email}, ID: {UserId}", user.Email, user.Id);
+        _logger.LogInformation("User updated: {UserId}", user.Id);
 
         // Reload to get updated roles
         user = await _context.Users
@@ -226,12 +231,16 @@ public class UserManagementService : IUserManagementService
         }
 
         var user = await _context.Users
+            .Include(u => u.UserRoles)
             .FirstOrDefaultAsync(u => u.Id == userId, cancellationToken);
 
         if (user == null)
         {
             throw new EntityNotFoundException("User", userId);
         }
+
+        if (IsActiveAdmin(user))
+            await EnsureAnotherActiveAdminAsync(user, cancellationToken);
 
         // From the delete on, a token is refused because the user is gone. This comes first so that
         // a copy of the value read in between, by a cached store, already refuses older tokens, and
@@ -246,7 +255,7 @@ public class UserManagementService : IUserManagementService
 
         await HouseholdMemberDeparture.RemoveFilesAsync(withdrawnFiles, _storage, _logger, cancellationToken);
 
-        _logger.LogInformation("User deleted: {Email}, ID: {UserId}", user.Email, user.Id);
+        _logger.LogInformation("User deleted: {UserId}", user.Id);
     }
 
     /// <inheritdoc />
@@ -302,7 +311,7 @@ public class UserManagementService : IUserManagementService
 
             if (await _passwordReset.SendAdminResetAsync(user.Id, baseUrl, cancellationToken))
             {
-                _logger.LogInformation("Password reset by admin for user: {Email}, ID: {UserId}; reset link emailed", user.Email, user.Id);
+                _logger.LogInformation("Password reset by admin for user {UserId}; reset link emailed", user.Id);
                 return new AdminResetPasswordResponse { Success = true, ResetEmailSent = true };
             }
 
@@ -330,13 +339,30 @@ public class UserManagementService : IUserManagementService
         await EndAccessTokensAsync(user.Id, cancellationToken);
         await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, cancellationToken);
 
-        _logger.LogInformation("Password reset by admin for user: {Email}, ID: {UserId}", user.Email, user.Id);
+        _logger.LogInformation("Password reset by admin for user {UserId}", user.Id);
 
         return new AdminResetPasswordResponse
         {
             Success = true,
             GeneratedPassword = generatedPassword
         };
+    }
+
+    private static bool IsActiveAdmin(User user) =>
+        user.IsActive && user.UserRoles.Any(r => r.Role == Role.Admin);
+
+    /// <summary>
+    /// A household always keeps an active Admin, who is the only one able to manage its members.
+    /// Called before a change that would leave <paramref name="user"/> without that standing.
+    /// </summary>
+    private async Task EnsureAnotherActiveAdminAsync(User user, CancellationToken cancellationToken)
+    {
+        var another = await _context.UserRoles
+            .AnyAsync(r => r.TenantId == user.TenantId && r.Role == Role.Admin && r.UserId != user.Id && r.User.IsActive,
+                cancellationToken);
+
+        if (!another)
+            throw new BusinessRuleViolationException("LastAdmin", "A household needs at least one admin.");
     }
 
     /// <summary>

@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Famick.HomeManagement.Core.DTOs.Users;
 using Famick.HomeManagement.Core.Exceptions;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Web.Shared.Controllers;
 using Famick.HomeManagement.Web.Shared.Http;
 using FluentValidation;
@@ -140,12 +141,13 @@ public class UsersController : ApiControllerBase
             return BadRequest(new { error_message = "Last name is required" });
         }
 
-        if (request.Roles.Count == 0)
+        if (RolesError(request.Roles) is { } rolesError)
         {
-            return BadRequest(new { error_message = "At least one role is required" });
+            return BadRequest(new { error_message = rolesError });
         }
+        request.Roles = request.Roles.Distinct().ToList();
 
-        _logger.LogInformation("Creating user '{Email}' for tenant {TenantId}", request.Email, TenantId);
+        _logger.LogInformation("Creating user for tenant {TenantId}", TenantId);
 
         try
         {
@@ -184,14 +186,12 @@ public class UsersController : ApiControllerBase
             return BadRequest(new { error_message = "First name is required" });
         }
 
-        if (string.IsNullOrWhiteSpace(request.LastName))
-        {
-            return BadRequest(new { error_message = "Last name is required" });
-        }
+        // No last name is required here: a member given a login from their contact may have none.
+        request.LastName ??= string.Empty;
 
-        if (request.Roles.Count == 0)
+        if (RolesError(request.Roles) is { } rolesError)
         {
-            return BadRequest(new { error_message = "At least one role is required" });
+            return BadRequest(new { error_message = rolesError });
         }
 
         _logger.LogInformation("Updating user {UserId} for tenant {TenantId}", id, TenantId);
@@ -205,7 +205,17 @@ public class UsersController : ApiControllerBase
         {
             return NotFoundResponse($"User with ID {id} not found");
         }
+        catch (BusinessRuleViolationException ex)
+        {
+            return BadRequest(new { error_message = ex.Message });
+        }
     }
+
+    /// <summary>Why a list of roles can't be given to a member, or null when it can.</summary>
+    private static string? RolesError(List<Role>? roles) =>
+        roles is not { Count: > 0 } ? "At least one role is required"
+        : roles.Any(r => !Enum.IsDefined(r)) ? "Unknown role"
+        : null;
 
     /// <summary>
     /// What removing a member can offer on this server.

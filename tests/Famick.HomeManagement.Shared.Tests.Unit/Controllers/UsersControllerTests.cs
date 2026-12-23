@@ -227,6 +227,81 @@ public class UsersControllerTests
         result.Should().BeOfType<BadRequestObjectResult>();
     }
 
+    [Theory]
+    [InlineData(99)]
+    [InlineData(-1)]
+    public async Task Create_WithAnUnknownRole_ReturnsBadRequest(int role)
+    {
+        var request = new CreateUserRequest
+        {
+            Email = "newuser@example.com", FirstName = "John", LastName = "Doe", Roles = [Role.Editor, (Role)role]
+        };
+
+        var result = await _controller.Create(request, CancellationToken.None);
+
+        result.Should().BeOfType<BadRequestObjectResult>();
+        _mockUserManagementService.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task Create_WithARoleGivenTwice_CreatesItOnce()
+    {
+        var request = new CreateUserRequest
+        {
+            Email = "newuser@example.com", FirstName = "John", LastName = "Doe", Roles = [Role.Editor, Role.Editor]
+        };
+        _mockUserManagementService
+            .Setup(s => s.CreateUserAsync(It.IsAny<CreateUserRequest>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CreateUserResponse { UserId = Guid.NewGuid(), Email = request.Email });
+
+        await _controller.Create(request, CancellationToken.None);
+
+        _mockUserManagementService.Verify(s => s.CreateUserAsync(
+            It.Is<CreateUserRequest>(r => r.Roles.SequenceEqual(new[] { Role.Editor })),
+            It.IsAny<string>(), It.IsAny<CancellationToken>()));
+    }
+
+    [Fact]
+    public async Task Update_WithAnUnknownRole_ReturnsBadRequest()
+    {
+        var request = new UpdateUserRequest { FirstName = "John", LastName = "Doe", Roles = [(Role)99], IsActive = true };
+
+        var result = await _controller.Update(Guid.NewGuid(), request, CancellationToken.None);
+
+        result.Should().BeOfType<BadRequestObjectResult>();
+        _mockUserManagementService.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task Update_WithNoLastName_IsSaved()
+    {
+        // A member given a login from their contact may have no last name.
+        var id = Guid.NewGuid();
+        var request = new UpdateUserRequest { FirstName = "Cher", LastName = "", Roles = [Role.Viewer], IsActive = true };
+        _mockUserManagementService
+            .Setup(s => s.UpdateUserAsync(id, request, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ManagedUserDto { Id = id });
+
+        var result = await _controller.Update(id, request, CancellationToken.None);
+
+        result.Should().NotBeOfType<BadRequestObjectResult>();
+    }
+
+    [Fact]
+    public async Task Update_ThatWouldLeaveNoAdmin_ReturnsBadRequestWithTheReason()
+    {
+        var id = Guid.NewGuid();
+        _mockUserManagementService
+            .Setup(s => s.UpdateUserAsync(id, It.IsAny<UpdateUserRequest>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new BusinessRuleViolationException("LastAdmin", "A household needs at least one admin."));
+
+        var result = await _controller.Update(
+            id, new UpdateUserRequest { FirstName = "Ann", LastName = "Example", Roles = [Role.Editor] }, CancellationToken.None);
+
+        result.Should().BeOfType<BadRequestObjectResult>()
+            .Which.Value.Should().BeEquivalentTo(new { error_message = "A household needs at least one admin." });
+    }
+
     [Fact]
     public async Task Create_HttpSchemeIncludedInBaseUrl()
     {
