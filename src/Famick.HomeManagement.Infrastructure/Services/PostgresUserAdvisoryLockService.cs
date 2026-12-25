@@ -22,6 +22,9 @@ namespace Famick.HomeManagement.Infrastructure.Services;
 /// connection (separate from the EF DbContext's connection) for the lock's lifetime
 /// so EF queries inside the critical section don't accidentally release the lock
 /// when the EF connection is returned to the pool.
+///
+/// A tenant lock this instance already holds is handed out again without waiting
+/// (<see cref="HeldLocks"/>). The service is scoped, so that means within one request.
 /// </summary>
 public class PostgresUserAdvisoryLockService : IUserAdvisoryLockService
 {
@@ -30,6 +33,7 @@ public class PostgresUserAdvisoryLockService : IUserAdvisoryLockService
 
     private readonly HomeManagementDbContext _context;
     private readonly ILogger<PostgresUserAdvisoryLockService> _logger;
+    private readonly HeldLocks _heldTenantLocks = new();
 
     public PostgresUserAdvisoryLockService(
         HomeManagementDbContext context,
@@ -49,7 +53,8 @@ public class PostgresUserAdvisoryLockService : IUserAdvisoryLockService
         Guid tenantId,
         TimeSpan timeout,
         CancellationToken ct = default) =>
-        AcquireAsync(TenantLockNamespace, tenantId, timeout, ct);
+        _heldTenantLocks.AcquireAsync(
+            tenantId.ToString("N"), () => AcquireAsync(TenantLockNamespace, tenantId, timeout, ct));
 
     private async Task<IAsyncDisposable> AcquireAsync(
         string lockNamespace,

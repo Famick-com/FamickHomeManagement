@@ -34,6 +34,10 @@ public interface IUserAdvisoryLockService
     /// Takes the lock for a whole tenant, for critical sections that read and
     /// then write a household-wide total — the seat limit being the first.
     /// </summary>
+    /// <remarks>
+    /// Reentrant within the scope: taking a tenant lock this scope already holds returns at once,
+    /// and the lock is released when the last handle on it is disposed. A user lock is not.
+    /// </remarks>
     Task<IAsyncDisposable> AcquireTenantLockAsync(
         Guid tenantId,
         TimeSpan timeout,

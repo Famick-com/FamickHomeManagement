@@ -170,10 +170,15 @@ public class UserManagementService : IUserManagementService
 
         var roles = request.Roles.Distinct().ToList();
 
-        // Held until the change is saved, so two Admins stepping down at once can't both count the other.
-        await using var adminLock = IsActiveAdmin(user) && !(request.IsActive && roles.Contains(Role.Admin))
-            ? await EnsureAnotherActiveAdminAsync(user, cancellationToken)
-            : null;
+        // Held for every update until it is saved, so two Admins stepping down at once can't both count
+        // the other. The member is read again once it is held, rather than taken from the copy above.
+        await using var householdLock =
+            await _advisoryLocks.AcquireTenantLockAsync(user.TenantId, AdminLockTimeout, cancellationToken);
+        user = await ReloadAsync(user, cancellationToken);
+
+        if (IsActiveAdmin(user) && !(request.IsActive && roles.Contains(Role.Admin))
+            && !await AnotherActiveAdminExistsAsync(user, cancellationToken))
+            throw LastAdmin();
 
         // A token carries the roles it was issued with, so losing access or changing roles has to
         // end the tokens already out there. A rename or a reactivation leaves them alone.
@@ -395,35 +400,17 @@ public class UserManagementService : IUserManagementService
         _context.Users.AnyAsync(u => u.Id == userId && u.IsActive && u.UserRoles.Any(r => r.Role == Role.Admin),
             cancellationToken);
 
+    /// <summary>
+    /// How long an update or removal waits for the household lock. The lock is reentrant within a
+    /// request, so a service wrapping this one can hold it around its own check and call in here.
+    /// </summary>
     private static readonly TimeSpan AdminLockTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// A household always keeps an active Admin, who is the only one able to manage its members.
-    /// Called before a change that would leave <paramref name="user"/> without that standing. Returns
-    /// the household's lock, for the caller to hold until the change is saved.
+    /// A household always keeps an active Admin, who is the only one able to manage its members. Asked
+    /// under the household lock before a change that would leave <paramref name="user"/> without that
+    /// standing.
     /// </summary>
-    /// <remarks>
-    /// An update takes the lock only here, for a member who is active now. The cloud's seat check takes
-    /// the same lock around reactivating a member who isn't, and then calls in, so the two never nest.
-    /// A removal always takes it; the seat check doesn't wrap removals.
-    /// </remarks>
-    private async Task<IAsyncDisposable> EnsureAnotherActiveAdminAsync(User user, CancellationToken cancellationToken)
-    {
-        var householdLock = await _advisoryLocks.AcquireTenantLockAsync(user.TenantId, AdminLockTimeout, cancellationToken);
-        try
-        {
-            if (!await AnotherActiveAdminExistsAsync(user, cancellationToken))
-                throw LastAdmin();
-
-            return householdLock;
-        }
-        catch
-        {
-            await householdLock.DisposeAsync();
-            throw;
-        }
-    }
-
     /// <remarks>
     /// A member whose own deletion is pending isn't counted, since the purge will remove them.
     /// </remarks>

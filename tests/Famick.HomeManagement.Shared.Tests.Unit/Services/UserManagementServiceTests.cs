@@ -947,21 +947,68 @@ public class UserManagementServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Other_changes_take_no_household_lock()
+    public async Task Every_update_holds_the_household_lock_and_releases_it()
     {
-        // The cloud's seat check takes it around reactivating a member and then calls in, so this
-        // path must not take it again.
         await AddMemberAsync("ann@example.com", Role.Admin);
-        var bob = await AddMemberAsync("bob@example.com", Role.Editor, active: false);
+        var bob = await AddMemberAsync("bob@example.com", Role.Editor);
 
-        await Service(mailConfigured: false).UpdateUserAsync(bob, new UpdateUserRequest
+        await Service(mailConfigured: false).UpdateUserAsync(bob, Change(Role.Viewer));
+
+        _locks.Verify(l => l.AcquireTenantLockAsync(_tenantId, It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()), Times.Once);
+        _householdLock.Verify(l => l.DisposeAsync(), Times.Once);
+    }
+
+    [Fact]
+    public async Task An_update_reads_the_members_standing_once_it_holds_the_household_lock()
+    {
+        var ann = await AddMemberAsync("ann@example.com", Role.Admin, active: false);
+        var bob = await AddMemberAsync("bob@example.com", Role.Admin);
+
+        // Just before the lock is had, other requests make Ann active again and Bob an Editor.
+        WhileTheLockIsAwaited(async other =>
         {
-            FirstName = "Bob", LastName = "Example", Roles = [Role.Admin], IsActive = true
+            (await other.Users.SingleAsync(u => u.Id == ann)).IsActive = true;
+            await ReplaceRolesAsync(other, bob, Role.Editor);
         });
-        await Service(mailConfigured: false).UpdateUserAsync(bob, Change(Role.Viewer, Role.Admin));
 
-        _locks.Verify(l => l.AcquireTenantLockAsync(It.IsAny<Guid>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()),
-            Times.Never);
+        var update = () => Service(mailConfigured: false).UpdateUserAsync(ann, new UpdateUserRequest
+        {
+            FirstName = "Ann", LastName = "Example", Roles = [Role.Editor], IsActive = false
+        });
+
+        await update.Should().ThrowAsync<BusinessRuleViolationException>();
+        await using var after = OpenContext();
+        (await after.Users.SingleAsync(u => u.Id == ann)).IsActive.Should().BeTrue();
+        (await after.UserRoles.SingleAsync(r => r.UserId == ann)).Role.Should().Be(Role.Admin);
+        _householdLock.Verify(l => l.DisposeAsync(), Times.Once);
+    }
+
+    [Fact]
+    public async Task A_member_whose_roles_were_replaced_meanwhile_is_updated()
+    {
+        await AddMemberAsync("ann@example.com", Role.Admin);
+        var bob = await AddMemberAsync("bob@example.com", Role.Editor);
+        WhileTheLockIsAwaited(other => ReplaceRolesAsync(other, bob, Role.Viewer));
+
+        var updated = await Service(mailConfigured: false).UpdateUserAsync(bob, Change(Role.Editor));
+
+        updated.Roles.Should().Equal(Role.Editor);
+        await using var after = OpenContext();
+        (await after.UserRoles.Where(r => r.UserId == bob).Select(r => r.Role).ToListAsync())
+            .Should().Equal(Role.Editor);
+    }
+
+    [Fact]
+    public async Task A_member_removed_meanwhile_is_not_found_when_updated()
+    {
+        await AddMemberAsync("ann@example.com", Role.Admin);
+        var bob = await AddMemberAsync("bob@example.com", Role.Editor);
+        WhileTheLockIsAwaited(async other => other.Users.Remove(await other.Users.SingleAsync(u => u.Id == bob)));
+
+        var update = () => Service(mailConfigured: false).UpdateUserAsync(bob, Change(Role.Viewer));
+
+        await update.Should().ThrowAsync<EntityNotFoundException>();
+        _householdLock.Verify(l => l.DisposeAsync(), Times.Once);
     }
 
     [Fact]
