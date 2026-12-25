@@ -1,3 +1,5 @@
+using Famick.HomeManagement.Core.DTOs.Users;
+using Famick.HomeManagement.Core.Exceptions;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
@@ -31,6 +33,49 @@ public class MemberDeparturePostgresTests(PostgresContainerFixture fixture)
         }
 
         await AssertDepartedAsync(seed, successorId: seed.AdminId);
+    }
+
+    [Fact]
+    public async Task TwoAdminsSteppingDownAtOnceLeaveOneAdmin()
+    {
+        // Each change is checked and saved under the household's lock, so the second sees the first.
+        var tenantId = Guid.NewGuid();
+        var ann = Guid.NewGuid();
+        var bob = Guid.NewGuid();
+        await using (var db = fixture.CreateDbContext())
+        {
+            db.Tenants.Add(new Tenant { Id = tenantId, Name = "Household" });
+            db.Users.AddRange(NewUser(tenantId, ann, DateTime.UtcNow), NewUser(tenantId, bob, DateTime.UtcNow));
+            db.UserRoles.AddRange(
+                new UserRole { Id = Guid.NewGuid(), TenantId = tenantId, UserId = ann, Role = Role.Admin },
+                new UserRole { Id = Guid.NewGuid(), TenantId = tenantId, UserId = bob, Role = Role.Admin });
+            await db.SaveChangesAsync();
+        }
+
+        async Task<bool> StepDown(Guid userId)
+        {
+            await using var db = fixture.CreateDbContext();
+            try
+            {
+                await UserManagement(db, tenantId).UpdateUserAsync(userId, new UpdateUserRequest
+                {
+                    FirstName = "Admin", LastName = "Example", Roles = [Role.Editor], IsActive = true
+                });
+                return true;
+            }
+            catch (BusinessRuleViolationException)
+            {
+                return false;
+            }
+        }
+
+        var results = await Task.WhenAll(StepDown(ann), StepDown(bob));
+
+        results.Should().ContainSingle(saved => saved);
+        await using (var db = fixture.CreateDbContext())
+        {
+            (await db.UserRoles.CountAsync(r => r.TenantId == tenantId && r.Role == Role.Admin)).Should().Be(1);
+        }
     }
 
     [Fact]
@@ -150,6 +195,7 @@ public class MemberDeparturePostgresTests(PostgresContainerFixture fixture)
             Mock.Of<IPasswordResetService>(),
             new HouseholdMemberFactory(db, Mock.Of<IContactService>(), NullLogger<HouseholdMemberFactory>.Instance),
             jwtMinIat ?? Mock.Of<IJwtMinIatService>(),
+            new PostgresUserAdvisoryLockService(db, NullLogger<PostgresUserAdvisoryLockService>.Instance),
             NullLogger<UserManagementService>.Instance);
     }
 

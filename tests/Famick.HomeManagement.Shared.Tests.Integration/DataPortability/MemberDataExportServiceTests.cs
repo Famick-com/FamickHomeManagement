@@ -235,6 +235,7 @@ public class MemberDataExportServiceTests(PostgresContainerFixture fixture)
             Mock.Of<IPasswordResetService>(),
             new HouseholdMemberFactory(db, Mock.Of<IContactService>(), NullLogger<HouseholdMemberFactory>.Instance),
             Mock.Of<IJwtMinIatService>(),
+            new PostgresUserAdvisoryLockService(db, NullLogger<PostgresUserAdvisoryLockService>.Instance),
             NullLogger<UserManagementService>.Instance,
             storage?.Object);
 
