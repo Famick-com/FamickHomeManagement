@@ -79,6 +79,8 @@ public class StoreIntegrationService : IStoreIntegrationService
 
                 if (token != null)
                 {
+                    var renewalPending = false;
+
                     // If token is expired but we have a refresh token, try to refresh automatically
                     if (!token.RequiresReauth &&
                         !string.IsNullOrEmpty(token.RefreshToken) &&
@@ -89,7 +91,20 @@ public class StoreIntegrationService : IStoreIntegrationService
                             "Token expired for plugin {PluginId}, attempting automatic refresh",
                             plugin.PluginId);
 
-                        var refreshed = await RefreshSharedTokenAsync(plugin.PluginId, ct);
+                        var refreshed = false;
+                        try
+                        {
+                            refreshed = await RefreshSharedTokenAsync(plugin.PluginId, ct);
+                        }
+                        catch (Exception ex) when (IsTransientStoreFailure(ex, ct))
+                        {
+                            // The link is fine; it just couldn't be renewed right now, and the next
+                            // use of the cart renews it. It shows as linked, not as needing a re-link.
+                            _logger.LogWarning(ex,
+                                "Could not renew the token for plugin {PluginId} right now", plugin.PluginId);
+                            renewalPending = true;
+                        }
+
                         if (refreshed)
                         {
                             // Re-fetch the token after refresh
@@ -98,11 +113,11 @@ public class StoreIntegrationService : IStoreIntegrationService
                         }
                     }
 
-                    info.CartLinked = token != null &&
+                    info.CartLinked = renewalPending || (token != null &&
                                       !string.IsNullOrEmpty(token.AccessToken) &&
                                       !token.RequiresReauth &&
                                       token.ExpiresAt.HasValue &&
-                                      token.ExpiresAt.Value > DateTime.UtcNow;
+                                      token.ExpiresAt.Value > DateTime.UtcNow);
                     info.RequiresReauth = token?.RequiresReauth ?? false;
                 }
             }
@@ -486,8 +501,17 @@ public class StoreIntegrationService : IStoreIntegrationService
         string? accessToken = null;
         if (plugin is IOAuthClientAuthentication)
         {
-            // Best-effort: null when the tenant hasn't linked (no throw).
-            accessToken = await GetAccessTokenAsync(pluginId, ct);
+            // Best-effort: null when the tenant hasn't linked, or its token can't be renewed
+            // right now (no throw).
+            try
+            {
+                accessToken = await GetAccessTokenAsync(pluginId, ct);
+            }
+            catch (Exception ex) when (IsTransientStoreFailure(ex, ct))
+            {
+                _logger.LogWarning(ex,
+                    "Could not renew the token for plugin {PluginId}; reading with client credentials", pluginId);
+            }
         }
 
         if (accessToken == null)
@@ -505,13 +529,23 @@ public class StoreIntegrationService : IStoreIntegrationService
                 "User token rejected for plugin {PluginId} (HTTP {StatusCode}); refreshing and retrying, then falling back to client credentials",
                 pluginId, ex.HttpStatusCode);
 
-            if (await ForceRefreshTokenAsync(pluginId, ct))
+            string? refreshed = null;
+            try
             {
-                var refreshed = await GetAccessTokenAsync(pluginId, ct);
-                if (refreshed != null)
+                if (await ForceRefreshTokenAsync(pluginId, ct))
                 {
-                    return await operation(refreshed);
+                    refreshed = await GetAccessTokenAsync(pluginId, ct);
                 }
+            }
+            catch (Exception refreshEx) when (IsTransientStoreFailure(refreshEx, ct))
+            {
+                _logger.LogWarning(refreshEx,
+                    "Could not renew the token for plugin {PluginId}; reading with client credentials", pluginId);
+            }
+
+            if (refreshed != null)
+            {
+                return await operation(refreshed);
             }
 
             // Product reads don't need the user token — fall back to client credentials.
@@ -952,6 +986,15 @@ public class StoreIntegrationService : IStoreIntegrationService
     #endregion
 
     #region Helpers
+
+    /// <summary>
+    /// A store call that failed for now rather than for good: throttled, out of time, or the store
+    /// unreachable or failing on its side. An HttpClient timeout a plugin didn't translate arrives
+    /// as a cancellation nobody asked for.
+    /// </summary>
+    private static bool IsTransientStoreFailure(Exception ex, CancellationToken ct) =>
+        ex is StoreRateLimitException or TimeoutException or HttpRequestException
+        || (ex is OperationCanceledException && !ct.IsCancellationRequested);
 
     private IStoreIntegrationPlugin GetPluginOrThrow(string pluginId)
     {
