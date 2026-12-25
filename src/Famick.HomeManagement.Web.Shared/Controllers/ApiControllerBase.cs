@@ -1,4 +1,6 @@
+using System.Globalization;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Plugin.Abstractions.StoreIntegration;
 using Famick.HomeManagement.Web.Shared.Http;
 using Microsoft.AspNetCore.Mvc;
 
@@ -186,4 +188,39 @@ public abstract class ApiControllerBase : ControllerBase
     {
         return StatusCode(403, new { error_message = message });
     }
+
+    /// <summary>
+    /// The longest Retry-After passed on from a store. The value comes from outside, so it is
+    /// bounded; a caller told to wait longer just asks again and is told again.
+    /// </summary>
+    private const int MaxStoreRetryAfterSeconds = 3600;
+
+    /// <summary>
+    /// A store throttling us is temporary and says nothing about whether the integration is set
+    /// up: 429, with the store's Retry-After rounded up (so a retry never comes early) and bounded.
+    /// </summary>
+    protected IActionResult StoreThrottledResponse(StoreRateLimitException ex)
+    {
+        if (ex.RetryAfter is { } retryAfter)
+        {
+            var seconds = Math.Clamp(Math.Ceiling(retryAfter.TotalSeconds), 1, MaxStoreRetryAfterSeconds);
+            Response.Headers.RetryAfter = ((int)seconds).ToString(CultureInfo.InvariantCulture);
+        }
+
+        return ErrorResponse("The store is busy right now. Try again shortly.", StatusCodes.Status429TooManyRequests);
+    }
+
+    /// <summary>
+    /// A store that didn't answer in time: 504.
+    /// </summary>
+    protected IActionResult StoreTimedOutResponse() =>
+        ErrorResponse("The store did not respond in time. Try again shortly.", StatusCodes.Status504GatewayTimeout);
+
+    /// <summary>
+    /// Whether a store call failed by running out of time. A plugin reports that as a
+    /// <see cref="TimeoutException"/>, but an HttpClient timeout it didn't translate arrives as a
+    /// cancellation nobody asked for: the request's own token is still live.
+    /// </summary>
+    protected static bool IsStoreTimeout(Exception ex, CancellationToken requestToken) =>
+        ex is TimeoutException || (ex is OperationCanceledException && !requestToken.IsCancellationRequested);
 }

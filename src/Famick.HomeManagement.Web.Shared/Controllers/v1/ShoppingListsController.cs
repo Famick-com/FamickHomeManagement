@@ -730,13 +730,18 @@ public class ShoppingListsController : ApiControllerBase
         }
         catch (StoreRateLimitException ex)
         {
-            // Throttling used to arrive here as an InvalidOperationException and land in the
-            // fallback below. It is a distinct type now, so it needs saying explicitly —
-            // otherwise a throttled store turns a working search into a 500. Search has a local
-            // catalog to fall back on, so degrade quietly rather than failing the request.
+            // Search has a local catalog to fall back on, so a throttled store degrades quietly
+            // rather than failing the request.
             _logger.LogWarning(
                 "Store search throttled for list {ListId} (retry after {RetryAfter}); falling back to local + master catalog",
                 id, ex.RetryAfter?.ToString() ?? "unspecified");
+            return ApiResponse(await SearchLocalAndMasterAsync(query, cancellationToken));
+        }
+        catch (Exception ex) when (IsStoreTimeout(ex, cancellationToken))
+        {
+            // A slow store is as temporary as a throttled one, and the local catalog is just as
+            // good a fallback.
+            _logger.LogWarning(ex, "Store search timed out for list {ListId}; falling back to local + master catalog", id);
             return ApiResponse(await SearchLocalAndMasterAsync(query, cancellationToken));
         }
         catch (InvalidOperationException ex)
@@ -928,37 +933,23 @@ public class ShoppingListsController : ApiControllerBase
             _logger.LogWarning(
                 "Store integration throttled looking up barcode for list {ListId} (retry after {RetryAfter})",
                 id, ex.RetryAfter?.ToString() ?? "unspecified");
-
-            if (ex.RetryAfter is { } retryAfter)
-            {
-                Response.Headers.RetryAfter =
-                    ((int)Math.Ceiling(Math.Max(retryAfter.TotalSeconds, 0))).ToString();
-            }
-
-            return StatusCode(StatusCodes.Status429TooManyRequests, new
-            {
-                error_message = "The store is busy right now. Try again shortly."
-            });
+            return StoreThrottledResponse(ex);
         }
         catch (StoreIntegrationUnavailableException ex)
         {
             _logger.LogWarning(ex, "Store integration not configured for list {ListId}", id);
             return NotFound(new { error_message = "Store integration not available" });
         }
-        catch (TimeoutException ex)
+        catch (Exception ex) when (IsStoreTimeout(ex, cancellationToken))
         {
             _logger.LogWarning(ex, "Store integration timed out looking up barcode for list {ListId}", id);
-            return StatusCode(StatusCodes.Status504GatewayTimeout, new
-            {
-                error_message = "The store did not respond in time. Try again shortly."
-            });
+            return StoreTimedOutResponse();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // Anything left is a genuine fault — a malformed store response, an unexpected null,
-            // a bug on the plugin path. It used to be flattened into the same 404 as a missing
-            // integration, which made real failures indistinguishable from an unconfigured store
-            // in the logs. Log it as a fault and answer honestly.
+            // a bug on the plugin path — so it is logged as an error and answered as 502, kept
+            // apart from an unconfigured store.
             _logger.LogError(ex, "Store integration lookup failed unexpectedly for list {ListId}", id);
             return StatusCode(StatusCodes.Status502BadGateway, new
             {

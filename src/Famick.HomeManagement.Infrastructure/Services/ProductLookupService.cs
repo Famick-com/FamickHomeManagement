@@ -417,6 +417,25 @@ public class ProductLookupService : IProductLookupService
             _logger.LogInformation("Plugin {PluginId} returned {Count} results", plugin.PluginId, results.Count);
             return results;
         }
+        catch (StoreRateLimitException ex)
+        {
+            // Throttling and a slow store are expected and pass on their own; the plugin logs
+            // them as warnings too. Errors are for faults.
+            _logger.LogWarning("Plugin {PluginId} was throttled during lookup (retry after {RetryAfter})",
+                plugin.PluginId, ex.RetryAfter?.ToString() ?? "unspecified");
+            return new List<ProductLookupResult>();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The caller has gone; there's no one to answer and nothing went wrong.
+            return new List<ProductLookupResult>();
+        }
+        catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
+        {
+            // A cancellation nobody asked for is an HttpClient timeout the plugin didn't translate.
+            _logger.LogWarning(ex, "Plugin {PluginId} timed out during lookup", plugin.PluginId);
+            return new List<ProductLookupResult>();
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Plugin {PluginId} failed during lookup", plugin.PluginId);
