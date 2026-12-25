@@ -924,6 +924,8 @@ public class AccountDeletionService : IAccountDeletionService
     /// second half, an access token issued moments before the request would still work
     /// for its remaining lifetime — and the cancel-on-return rule reads any authenticated
     /// request as a deliberate return, so a stale token would silently undo the deletion.
+    /// Then unregisters the user's devices from push, which the ended sessions registered:
+    /// a phone can't unregister itself once its session is revoked.
     /// </summary>
     private async Task EndSessionsAsync(Guid userId, CancellationToken ct)
     {
@@ -947,6 +949,23 @@ public class AccountDeletionService : IAccountDeletionService
             await _context.SaveChangesAsync(ct);
 
         await _jwtMinIat.BumpAsync(userId, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1, ct);
+
+        // The sessions have ended, which is what the request depends on, so a failure here is logged
+        // rather than failing it, or the household's other members, still to come. The purge takes
+        // whatever stays registered.
+        try
+        {
+            await SessionDevices.RemoveEndedAsync(_context, userId);
+        }
+        catch (Exception ex)
+        {
+            foreach (var entry in _context.ChangeTracker.Entries<UserDeviceToken>()
+                         .Where(e => e.State == EntityState.Deleted).ToList())
+                entry.State = EntityState.Detached;
+
+            _logger.LogWarning(ex,
+                "Could not unregister user {UserId}'s devices from push after ending their sessions", userId);
+        }
     }
 
     #endregion
