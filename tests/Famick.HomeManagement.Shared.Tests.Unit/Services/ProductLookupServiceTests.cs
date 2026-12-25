@@ -2,6 +2,7 @@ using Famick.HomeManagement.Core.DTOs.ProductLookup;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Core.Interfaces.Plugins;
 using Famick.HomeManagement.Plugin.Abstractions.ProductLookup;
+using Famick.HomeManagement.Plugin.Abstractions.StoreIntegration;
 using Famick.HomeManagement.Infrastructure.Services;
 using FluentAssertions;
 using Microsoft.Extensions.Logging;
@@ -249,6 +250,66 @@ public class ProductLookupServiceTests
         results.Should().HaveCount(1);
         results[0].Name.Should().Be("Local Result");
     }
+
+    public enum PassingFailure { Throttled, TimedOut, HttpClientTimeout }
+
+    private Mock<IProductLookupPlugin> PluginThatThrows(Exception failure)
+    {
+        var mockPlugin = new Mock<IProductLookupPlugin>();
+        mockPlugin.Setup(p => p.PluginId).Returns("kroger");
+        mockPlugin
+            .Setup(p => p.LookupAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<ProductLookupLocation?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(failure);
+        _mockPluginLoader
+            .Setup(l => l.GetAvailablePlugins<IProductLookupPlugin>())
+            .Returns(new List<IProductLookupPlugin> { mockPlugin.Object });
+        _mockSearchService
+            .Setup(s => s.SearchLocalForLookupAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<ProductLookupResult>());
+        return mockPlugin;
+    }
+
+    [Theory]
+    [InlineData(PassingFailure.Throttled)]
+    [InlineData(PassingFailure.TimedOut)]
+    [InlineData(PassingFailure.HttpClientTimeout)]
+    public async Task SearchAsync_PluginThrottledOrSlow_LogsAWarningNotAnError(PassingFailure failure)
+    {
+        PluginThatThrows(failure switch
+        {
+            PassingFailure.Throttled => new StoreRateLimitException("kroger", "throttled", TimeSpan.FromSeconds(30)),
+            PassingFailure.TimedOut => new TimeoutException("Kroger product search did not complete within 10s."),
+            // HttpClient reports its own timeout as a cancellation, with the request still live.
+            _ => new TaskCanceledException("The request was canceled.", new TimeoutException())
+        });
+
+        await CreateService().SearchAsync("milk", 20, ProductSearchMode.AllSources);
+
+        LoggedAt(LogLevel.Warning).Should().Be(1);
+        LoggedAt(LogLevel.Error).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task SearchAsync_CallerCancelled_LogsNothingAboutThePlugin()
+    {
+        using var cancelled = new CancellationTokenSource();
+        var plugin = PluginThatThrows(new OperationCanceledException());
+        plugin
+            .Setup(p => p.LookupAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<ProductLookupLocation?>(), It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                await cancelled.CancelAsync();
+                throw new OperationCanceledException(cancelled.Token);
+            });
+
+        await CreateService().SearchAsync("milk", 20, ProductSearchMode.AllSources, ct: cancelled.Token);
+
+        LoggedAt(LogLevel.Warning).Should().Be(0);
+        LoggedAt(LogLevel.Error).Should().Be(0);
+    }
+
+    private int LoggedAt(LogLevel level) =>
+        _mockLogger.Invocations.Count(i => i.Method.Name == nameof(ILogger.Log) && (LogLevel)i.Arguments[0] == level);
 
     #endregion
 

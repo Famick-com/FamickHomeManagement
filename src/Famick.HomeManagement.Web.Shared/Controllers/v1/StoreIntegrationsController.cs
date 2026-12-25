@@ -318,6 +318,8 @@ public class StoreIntegrationsController : ApiControllerBase
     [HttpGet("stores/search")]
     [ProducesResponseType(typeof(List<StoreLocationResult>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    [ProducesResponseType(StatusCodes.Status504GatewayTimeout)]
     public async Task<IActionResult> SearchStores(
         [FromQuery] StoreSearchRequest request,
         CancellationToken ct)
@@ -330,7 +332,7 @@ public class StoreIntegrationsController : ApiControllerBase
             });
         }
 
-        if (string.IsNullOrWhiteSpace(request.ZipCode) && !request.Latitude.HasValue)
+        if (string.IsNullOrWhiteSpace(request.ZipCode) && !(request.Latitude.HasValue && request.Longitude.HasValue))
         {
             return ValidationErrorResponse(new Dictionary<string, string[]>
             {
@@ -342,6 +344,18 @@ public class StoreIntegrationsController : ApiControllerBase
         {
             var results = await _storeIntegrationService.SearchStoresAsync(request, ct);
             return ApiResponse(results);
+        }
+        catch (StoreRateLimitException ex)
+        {
+            _logger.LogWarning(
+                "Store location search throttled for plugin {PluginId} (retry after {RetryAfter})",
+                request.PluginId, ex.RetryAfter?.ToString() ?? "unspecified");
+            return StoreThrottledResponse(ex);
+        }
+        catch (Exception ex) when (IsStoreTimeout(ex, ct))
+        {
+            _logger.LogWarning(ex, "Store location search timed out for plugin {PluginId}", request.PluginId);
+            return StoreTimedOutResponse();
         }
         catch (InvalidOperationException ex)
         {
@@ -435,6 +449,7 @@ public class StoreIntegrationsController : ApiControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    [ProducesResponseType(StatusCodes.Status504GatewayTimeout)]
     public async Task<IActionResult> SearchProductsAtStore(
         Guid shoppingLocationId,
         [FromQuery] StoreProductSearchRequest request,
@@ -462,24 +477,17 @@ public class StoreIntegrationsController : ApiControllerBase
             _logger.LogWarning(
                 "Store search throttled at store {Id} (retry after {RetryAfter})",
                 shoppingLocationId, ex.RetryAfter?.ToString() ?? "unspecified");
-
-            if (ex.RetryAfter is { } retryAfter)
-            {
-                Response.Headers.RetryAfter =
-                    ((int)Math.Ceiling(Math.Max(retryAfter.TotalSeconds, 0))).ToString();
-            }
-
-            return StatusCode(StatusCodes.Status429TooManyRequests, new
-            {
-                error_message = "The store is busy right now. Try again shortly."
-            });
+            return StoreThrottledResponse(ex);
+        }
+        catch (Exception ex) when (IsStoreTimeout(ex, ct))
+        {
+            _logger.LogWarning(ex, "Store search timed out at store {Id}", shoppingLocationId);
+            return StoreTimedOutResponse();
         }
         catch (StoreIntegrationUnavailableException ex)
         {
             // A store that is not linked, or a plugin that is not configured, is a missing
-            // resource rather than a malformed request — 400 was describing the caller's
-            // request as the problem. This endpoint has always advertised 404; until now
-            // nothing in it could actually return one.
+            // resource rather than a malformed request: 404.
             _logger.LogWarning(ex, "Store integration not configured for store {Id}", shoppingLocationId);
             return NotFoundResponse(ex.Message);
         }
@@ -592,6 +600,8 @@ public class StoreIntegrationsController : ApiControllerBase
     [Authorize(Policy = "RequireEditor")]
     [ProducesResponseType(typeof(ProductStoreMetadataDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    [ProducesResponseType(StatusCodes.Status504GatewayTimeout)]
     public async Task<IActionResult> RefreshProductMetadata(
         Guid productId,
         Guid shoppingLocationId,
@@ -610,6 +620,19 @@ public class StoreIntegrationsController : ApiControllerBase
             }
 
             return ApiResponse(result);
+        }
+        catch (StoreRateLimitException ex)
+        {
+            _logger.LogWarning(
+                "Product {ProductId} refresh throttled at store {LocationId} (retry after {RetryAfter})",
+                productId, shoppingLocationId, ex.RetryAfter?.ToString() ?? "unspecified");
+            return StoreThrottledResponse(ex);
+        }
+        catch (Exception ex) when (IsStoreTimeout(ex, ct))
+        {
+            _logger.LogWarning(ex, "Product {ProductId} refresh timed out at store {LocationId}",
+                productId, shoppingLocationId);
+            return StoreTimedOutResponse();
         }
         catch (InvalidOperationException ex)
         {

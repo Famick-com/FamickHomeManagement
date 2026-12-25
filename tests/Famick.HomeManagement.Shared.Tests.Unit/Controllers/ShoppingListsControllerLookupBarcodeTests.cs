@@ -15,9 +15,8 @@ using Moq;
 namespace Famick.HomeManagement.Shared.Tests.Unit.Controllers;
 
 /// <summary>
-/// FHM-59: lookup-barcode used to answer every failure from the store-integration path with
-/// 404 "Store integration not available" — the same answer for a throttled store, a
-/// genuinely unconfigured one, and a bug in the plugin.
+/// lookup-barcode tells store failures apart: 429 for a throttled store, 404 for an unconfigured
+/// one, 504 for a timeout and 502 for any other fault.
 /// </summary>
 public class ShoppingListsControllerLookupBarcodeTests
 {
@@ -59,8 +58,8 @@ public class ShoppingListsControllerLookupBarcodeTests
                 _locationId, It.IsAny<StoreProductSearchRequest>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(ex);
 
-    private Task<IActionResult> Lookup() =>
-        _controller.LookupBarcode(_listId, "0001111042566", CancellationToken.None);
+    private Task<IActionResult> Lookup(CancellationToken ct = default) =>
+        _controller.LookupBarcode(_listId, "0001111042566", ct);
 
     [Fact]
     public async Task Throttled_Returns429NotNotFound()
@@ -119,8 +118,8 @@ public class ShoppingListsControllerLookupBarcodeTests
     [Fact]
     public async Task PluginFault_IsNoLongerDisguisedAsAnUnconfiguredStore()
     {
-        // A bare InvalidOperationException from the plugin path is a genuine fault. It used to
-        // land in the same 404 as a missing integration, so real failures were invisible.
+        // A bare InvalidOperationException from the plugin path is a genuine fault: 502, not the
+        // 404 of a missing integration.
         StoreSearchThrows(new InvalidOperationException("Unexpected null in the plugin response"));
 
         var result = await Lookup();
@@ -141,11 +140,25 @@ public class ShoppingListsControllerLookupBarcodeTests
     }
 
     [Fact]
+    public async Task UntranslatedHttpClientTimeout_Returns504()
+    {
+        // HttpClient reports its own timeout as a cancellation, with the request still live.
+        StoreSearchThrows(new TaskCanceledException("The request was canceled.", new TimeoutException()));
+
+        var result = await Lookup();
+
+        result.Should().BeOfType<ObjectResult>()
+            .Which.StatusCode.Should().Be(StatusCodes.Status504GatewayTimeout);
+    }
+
+    [Fact]
     public async Task CallerCancellation_IsNotConvertedIntoAResponse()
     {
-        StoreSearchThrows(new OperationCanceledException());
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        StoreSearchThrows(new OperationCanceledException(cancelled.Token));
 
-        var act = Lookup;
+        var act = () => Lookup(cancelled.Token);
 
         // Nobody is waiting for the answer; turning it into a 502 would log a fault that
         // nothing went wrong with.
