@@ -164,6 +164,9 @@ public class UserProfileService : IUserProfileService
 
         await FeedTokens.RevokeAllForUserAsync(_context, userId, cancellationToken);
         await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, userId, cancellationToken);
+        // Every session ends, this one included, so the devices they registered for push go too. The
+        // app registers again once it has signed back in.
+        await SessionDevices.RemoveAllAsync(_context, userId, cancellationToken);
 
         await _context.SaveChangesAsync(cancellationToken);
 

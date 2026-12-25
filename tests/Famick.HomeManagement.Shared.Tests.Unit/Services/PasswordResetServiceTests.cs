@@ -66,6 +66,50 @@ public class PasswordResetServiceTests
     }
 
     [Fact]
+    public async Task ResetPassword_UnregistersAPhoneWhoseSessionHadOnlyExpired()
+    {
+        // A session whose refresh token expired without being signed out still counts as signed in
+        // until the reset ends it, so its phone goes with the rest.
+        await using var db = NewDb();
+        var user = new User
+        {
+            Id = Guid.NewGuid(), TenantId = Guid.NewGuid(), Email = "reset@example.com",
+            Username = "reset@example.com", PasswordHash = "old-hash",
+        };
+        var session = Guid.NewGuid();
+        db.Users.Add(user);
+        db.PasswordResetTokens.Add(new PasswordResetToken
+        {
+            Id = Guid.NewGuid(), UserId = user.Id, TenantId = user.TenantId,
+            TokenHash = Hash("reset-token"), ExpiresAt = DateTime.UtcNow.AddHours(1),
+        });
+        db.RefreshTokens.Add(new RefreshToken
+        {
+            Id = Guid.NewGuid(), UserId = user.Id, TenantId = user.TenantId, TokenHash = "expired",
+            FamilyId = session, AuthTime = DateTime.UtcNow.AddDays(-10), ExpiresAt = DateTime.UtcNow.AddDays(-1),
+        });
+        db.UserDeviceTokens.Add(new UserDeviceToken
+        {
+            Id = Guid.NewGuid(), UserId = user.Id, TenantId = user.TenantId, Token = "a-phone",
+            Platform = Famick.HomeManagement.Domain.Enums.DevicePlatform.iOS, SessionId = session,
+        });
+        await db.SaveChangesAsync();
+
+        var hasher = new Mock<IPasswordHasher>();
+        hasher.Setup(h => h.HashPassword(It.IsAny<string>())).Returns("new-hash");
+        var service = new PasswordResetService(
+            db, Mock.Of<IEmailService>(), Mock.Of<IMessageService>(), hasher.Object,
+            Mock.Of<IJwtMinIatService>(), Options.Create(new EmailSettings()), NullLogger<PasswordResetService>.Instance);
+
+        var response = await service.ResetPasswordAsync(
+            new ResetPasswordRequest { Token = "reset-token", NewPassword = "N3w-Passw0rd!", ConfirmPassword = "N3w-Passw0rd!" },
+            "127.0.0.1");
+
+        response.Success.Should().BeTrue();
+        (await db.UserDeviceTokens.AnyAsync()).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task ResetPassword_RefusesAShortPassword_AndKeepsTheToken()
     {
         await using var db = NewDb();

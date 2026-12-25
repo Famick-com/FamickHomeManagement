@@ -1,5 +1,7 @@
 using Famick.HomeManagement.Core.DTOs.Notifications;
+using Famick.HomeManagement.Core.Exceptions;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Core.Services;
 using Famick.HomeManagement.Web.Shared.Controllers;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -193,6 +195,7 @@ public class NotificationsController : ApiControllerBase
     [ProducesResponseType(typeof(DeviceTokenDto), 201)]
     [ProducesResponseType(400)]
     [ProducesResponseType(401)]
+    [ProducesResponseType(503)]
     public async Task<IActionResult> RegisterDevice(
         [FromBody] RegisterDeviceTokenRequest request,
         CancellationToken cancellationToken)
@@ -200,9 +203,25 @@ public class NotificationsController : ApiControllerBase
         var userId = GetCurrentUserId();
         if (userId is null) return UnauthorizedResponse();
 
-        var result = await _notificationService.RegisterDeviceTokenAsync(
-            userId.Value, request, cancellationToken);
-        return StatusCode(201, result);
+        // A registration belongs to a session, which signing out removes it with. A token that names
+        // none is refused like one whose session has ended; refreshing it issues one that does.
+        if (TokenService.ReadSessionId(User) is not { } sessionId)
+            return Unauthorized(new { error_message = new SessionEndedException().Message });
+
+        try
+        {
+            var result = await _notificationService.RegisterDeviceTokenAsync(
+                userId.Value, sessionId, request, cancellationToken);
+            return StatusCode(201, result);
+        }
+        catch (SessionEndedException ex)
+        {
+            return Unauthorized(new { error_message = ex.Message });
+        }
+        catch (LockAcquisitionTimeoutException)
+        {
+            return StatusCode(503, new { error_message = "Server busy, please retry" });
+        }
     }
 
     /// <summary>

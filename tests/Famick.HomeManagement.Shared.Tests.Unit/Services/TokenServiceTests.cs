@@ -1,4 +1,5 @@
 using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Core.Services;
 using Famick.HomeManagement.Domain.Entities;
@@ -155,4 +156,38 @@ public class TokenServiceTests
         jwt.Claims.Should().Contain(c => c.Type == "permission" && c.Value == "write");
         jwt.Claims.Should().Contain(c => c.Type == "role" && c.Value == "Admin");
     }
+
+    [Fact]
+    public void GenerateAccessToken_names_the_session_it_belongs_to()
+    {
+        var session = Guid.NewGuid();
+
+        var token = _service.GenerateAccessToken(_user, [], sessionId: session);
+
+        var jwt = new JwtSecurityTokenHandler().ReadJwtToken(token);
+        jwt.Claims.Should().ContainSingle(c => c.Type == "sid").Which.Value.Should().Be(session.ToString());
+    }
+
+    [Fact]
+    public void GenerateAccessToken_without_a_session_names_none()
+    {
+        var token = _service.GenerateAccessToken(_user, []);
+
+        new JwtSecurityTokenHandler().ReadJwtToken(token).Claims.Should().NotContain(c => c.Type == "sid");
+    }
+
+    [Theory]
+    [InlineData("sid")]
+    [InlineData(ClaimTypes.Sid)]
+    public void ReadSessionId_reads_the_session_under_either_claim_name(string claimType)
+    {
+        var session = Guid.NewGuid();
+        var user = new ClaimsPrincipal(new ClaimsIdentity([new Claim(claimType, session.ToString())], "test"));
+
+        TokenService.ReadSessionId(user).Should().Be(session);
+    }
+
+    [Fact]
+    public void ReadSessionId_is_null_for_a_token_without_one()
+        => TokenService.ReadSessionId(new ClaimsPrincipal(new ClaimsIdentity())).Should().BeNull();
 }

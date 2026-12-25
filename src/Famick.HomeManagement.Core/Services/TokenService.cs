@@ -14,6 +14,20 @@ namespace Famick.HomeManagement.Core.Services;
 /// </summary>
 public class TokenService : ITokenService
 {
+    /// <summary>
+    /// The claim naming the sign-in session an access token belongs to: its refresh token family.
+    /// </summary>
+    public const string SessionIdClaim = "sid";
+
+    /// <summary>
+    /// The session an authenticated request's access token belongs to, or null for a token that
+    /// carries none. Reads the claim under either name, since inbound claim mapping may rename it.
+    /// </summary>
+    public static Guid? ReadSessionId(ClaimsPrincipal user) =>
+        Guid.TryParse(user.FindFirst(SessionIdClaim)?.Value ?? user.FindFirst(ClaimTypes.Sid)?.Value, out var session)
+            ? session
+            : null;
+
     private readonly IJwtSigningKeyService _signingKeyService;
     private readonly string _issuer;
     private readonly string _audience;
@@ -39,7 +53,8 @@ public class TokenService : ITokenService
         IEnumerable<Role>? roles = null,
         bool mustAcceptTerms = false,
         DateTime? authTime = null,
-        DateTime? iat = null)
+        DateTime? iat = null,
+        Guid? sessionId = null)
     {
         if (user == null)
         {
@@ -71,6 +86,11 @@ public class TokenService : ITokenService
             new("auth_time", authTimeUnixSeconds.ToString(),
                 ClaimValueTypes.Integer64)
         };
+
+        if (sessionId is { } session)
+        {
+            claims.Add(new Claim(SessionIdClaim, session.ToString()));
+        }
 
         // Add must_change_password claim if the user needs to change their password
         if (user.MustChangePassword)

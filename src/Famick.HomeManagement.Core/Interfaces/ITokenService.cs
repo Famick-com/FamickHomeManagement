@@ -26,6 +26,10 @@ public interface ITokenService
     /// to set <c>iat = jwt_min_iat + 1</c> so just-issued tokens survive the bump performed
     /// inside the same critical section. Defaults to <see cref="DateTime.UtcNow"/> when null.
     /// </param>
+    /// <param name="sessionId">
+    /// The sign-in session the token belongs to, the <c>FamilyId</c> of its refresh token, carried as
+    /// the <c>sid</c> claim. Lets a request be tied to a session that has since been signed out.
+    /// </param>
     /// <returns>The signed JWT token string</returns>
     string GenerateAccessToken(
         User user,
@@ -33,7 +37,8 @@ public interface ITokenService
         IEnumerable<Role>? roles = null,
         bool mustAcceptTerms = false,
         DateTime? authTime = null,
-        DateTime? iat = null);
+        DateTime? iat = null,
+        Guid? sessionId = null);
 
     /// <summary>
     /// Generates a cryptographically secure random refresh token

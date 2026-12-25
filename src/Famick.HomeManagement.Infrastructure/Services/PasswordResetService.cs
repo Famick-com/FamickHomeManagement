@@ -229,9 +229,10 @@ public class PasswordResetService : IPasswordResetService
         resetToken.UsedAt = DateTime.UtcNow;
         resetToken.UpdatedAt = DateTime.UtcNow;
 
-        // Revoke all existing refresh tokens for security
+        // Revoke all existing refresh tokens for security. Expired ones too, so their sessions count as
+        // ended and the devices they registered for push are removed below.
         var activeTokens = await _context.RefreshTokens
-            .Where(rt => rt.UserId == user.Id && !rt.IsRevoked && rt.ExpiresAt > DateTime.UtcNow)
+            .Where(rt => rt.UserId == user.Id && !rt.IsRevoked)
             .ToListAsync(cancellationToken);
 
         foreach (var token in activeTokens)
@@ -250,6 +251,8 @@ public class PasswordResetService : IPasswordResetService
         // seconds and only an earlier iat is refused, so this also covers the current second.
         await _jwtMinIat.BumpAsync(user.Id, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1, cancellationToken);
         await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, cancellationToken);
+        // After the sessions end, so a registration racing the reset is removed here or takes itself back.
+        await SessionDevices.RemoveEndedAsync(_context, user.Id);
 
         _logger.LogInformation("Password reset completed for user {UserId}, IP: {IP}", user.Id, ipAddress);
 

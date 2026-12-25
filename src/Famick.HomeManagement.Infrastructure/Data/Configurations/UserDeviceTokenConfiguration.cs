@@ -29,12 +29,25 @@ public class UserDeviceTokenConfiguration : IEntityTypeConfiguration<UserDeviceT
             .HasConversion<string>()
             .HasMaxLength(20);
 
+        // A row is removed only while it still has the session it was read with; a newer session may
+        // have taken it since.
+        builder.Property(t => t.SessionId)
+            .IsConcurrencyToken();
+
         builder.Property(t => t.CreatedAt)
             .IsRequired()
             .HasDefaultValueSql("CURRENT_TIMESTAMP");
 
         builder.HasIndex(t => new { t.TenantId, t.UserId })
             .HasDatabaseName("ix_user_device_tokens_tenant_user");
+
+        // A device belongs to one user at a time, in any household.
+        builder.HasIndex(t => t.Token)
+            .IsUnique()
+            .HasDatabaseName("ix_user_device_tokens_token");
+
+        builder.HasIndex(t => t.SessionId)
+            .HasDatabaseName("ix_user_device_tokens_session");
 
         builder.HasOne(t => t.User)
             .WithMany()

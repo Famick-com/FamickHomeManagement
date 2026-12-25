@@ -52,7 +52,8 @@ public interface IAuthenticationService
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Revokes a specific refresh token (logout)
+    /// Signs out the session a refresh token belongs to (logout): revokes every refresh token in its
+    /// family and removes the devices the session registered for push.
     /// </summary>
     /// <param name="refreshToken">The refresh token to revoke</param>
     /// <param name="cancellationToken">Cancellation token</param>
@@ -61,7 +62,8 @@ public interface IAuthenticationService
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Revokes all refresh tokens for a user (logout from all devices)
+    /// Revokes all refresh tokens for a user (logout from all devices) and removes every device
+    /// registered for push for them.
     /// </summary>
     /// <param name="userId">The ID of the user whose tokens should be revoked</param>
     /// <param name="cancellationToken">Cancellation token</param>

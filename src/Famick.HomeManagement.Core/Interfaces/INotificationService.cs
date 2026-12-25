@@ -105,10 +105,20 @@ public interface INotificationService
     #region Device Tokens
 
     /// <summary>
-    /// Registers a push notification device token
+    /// Registers a push notification device token for <paramref name="userId"/>, taking it from
+    /// anyone else it was registered for, in any household.
     /// </summary>
+    /// <param name="userId">The user signed in on the device.</param>
+    /// <param name="sessionId">
+    /// The sign-in session registering it, from the access token's <c>sid</c> claim. Signing that
+    /// session out removes the registration.
+    /// </param>
+    /// <param name="request">The device token and platform.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <exception cref="Exceptions.SessionEndedException">The session has been signed out.</exception>
     Task<DeviceTokenDto> RegisterDeviceTokenAsync(
         Guid userId,
+        Guid sessionId,
         RegisterDeviceTokenRequest request,
         CancellationToken cancellationToken = default);
 

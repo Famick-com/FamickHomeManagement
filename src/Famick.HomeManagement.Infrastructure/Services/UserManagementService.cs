@@ -323,6 +323,7 @@ public class UserManagementService : IUserManagementService
             await _context.SaveChangesAsync(cancellationToken);
             await EndAccessTokensAsync(user.Id, cancellationToken);
             await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, cancellationToken);
+            await SessionDevices.RemoveEndedAsync(_context, user.Id);
 
             if (await _passwordReset.SendAdminResetAsync(user.Id, baseUrl, cancellationToken))
             {
@@ -353,6 +354,7 @@ public class UserManagementService : IUserManagementService
         await _context.SaveChangesAsync(cancellationToken);
         await EndAccessTokensAsync(user.Id, cancellationToken);
         await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, cancellationToken);
+        await SessionDevices.RemoveEndedAsync(_context, user.Id);
 
         _logger.LogInformation("Password reset by admin for user {UserId}", user.Id);
 
