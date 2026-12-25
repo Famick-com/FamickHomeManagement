@@ -229,9 +229,10 @@ public class PasswordResetService : IPasswordResetService
         resetToken.UsedAt = DateTime.UtcNow;
         resetToken.UpdatedAt = DateTime.UtcNow;
 
-        // Revoke all existing refresh tokens for security
+        // Revoke all existing refresh tokens for security. Expired ones too, so their sessions count as
+        // ended and the devices they registered for push are removed below.
         var activeTokens = await _context.RefreshTokens
-            .Where(rt => rt.UserId == user.Id && !rt.IsRevoked && rt.ExpiresAt > DateTime.UtcNow)
+            .Where(rt => rt.UserId == user.Id && !rt.IsRevoked)
             .ToListAsync(cancellationToken);
 
         foreach (var token in activeTokens)
