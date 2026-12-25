@@ -217,6 +217,12 @@ public abstract class ApiControllerBase : ControllerBase
         ErrorResponse("The store did not respond in time. Try again shortly.", StatusCodes.Status504GatewayTimeout);
 
     /// <summary>
+    /// A store that couldn't be reached, or failed on its side: 502.
+    /// </summary>
+    protected IActionResult StoreUnreachableResponse() =>
+        ErrorResponse("The store couldn't be reached. Try again shortly.", StatusCodes.Status502BadGateway);
+
+    /// <summary>
     /// Whether a store call failed by running out of time. A plugin reports that as a
     /// <see cref="TimeoutException"/>, but an HttpClient timeout it didn't translate arrives as a
     /// cancellation nobody asked for: the request's own token is still live.

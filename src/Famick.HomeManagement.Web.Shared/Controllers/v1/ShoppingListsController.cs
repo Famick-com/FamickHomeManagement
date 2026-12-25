@@ -557,7 +557,10 @@ public class ShoppingListsController : ApiControllerBase
     [ProducesResponseType(400)]
     [ProducesResponseType(401)]
     [ProducesResponseType(404)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     [ProducesResponseType(500)]
+    [ProducesResponseType(StatusCodes.Status502BadGateway)]
+    [ProducesResponseType(StatusCodes.Status504GatewayTimeout)]
     public async Task<IActionResult> SendToCart(
         Guid id,
         [FromBody] SendToCartRequest request,
@@ -566,8 +569,28 @@ public class ShoppingListsController : ApiControllerBase
         _logger.LogInformation("Sending items to cart for list {ListId} for tenant {TenantId}",
             id, TenantId);
 
-        var result = await _shoppingListService.SendToCartAsync(id, request, cancellationToken);
-        return ApiResponse(result);
+        try
+        {
+            var result = await _shoppingListService.SendToCartAsync(id, request, cancellationToken);
+            return ApiResponse(result);
+        }
+        catch (StoreRateLimitException ex)
+        {
+            // Renewing the store link's token was throttled; the cart was never reached.
+            _logger.LogWarning("Store throttled sending list {ListId} to the cart (retry after {RetryAfter})",
+                id, ex.RetryAfter?.ToString() ?? "unspecified");
+            return StoreThrottledResponse(ex);
+        }
+        catch (Exception ex) when (IsStoreTimeout(ex, cancellationToken))
+        {
+            _logger.LogWarning(ex, "Store timed out sending list {ListId} to the cart", id);
+            return StoreTimedOutResponse();
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogWarning(ex, "Store could not be reached sending to the cart ({Id})", id);
+            return StoreUnreachableResponse();
+        }
     }
 
     /// <summary>
@@ -1098,7 +1121,10 @@ public class ShoppingListsController : ApiControllerBase
     [ProducesResponseType(400)]
     [ProducesResponseType(401)]
     [ProducesResponseType(404)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     [ProducesResponseType(500)]
+    [ProducesResponseType(StatusCodes.Status502BadGateway)]
+    [ProducesResponseType(StatusCodes.Status504GatewayTimeout)]
     public async Task<IActionResult> SendChildToCart(
         Guid id,
         Guid itemId,
@@ -1112,6 +1138,22 @@ public class ShoppingListsController : ApiControllerBase
         {
             var result = await _shoppingListService.SendChildToCartAsync(id, itemId, request, cancellationToken);
             return ApiResponse(result);
+        }
+        catch (StoreRateLimitException ex)
+        {
+            _logger.LogWarning("Store throttled sending a child of item {ItemId} to the cart (retry after {RetryAfter})",
+                itemId, ex.RetryAfter?.ToString() ?? "unspecified");
+            return StoreThrottledResponse(ex);
+        }
+        catch (Exception ex) when (IsStoreTimeout(ex, cancellationToken))
+        {
+            _logger.LogWarning(ex, "Store timed out sending a child of item {ItemId} to the cart", itemId);
+            return StoreTimedOutResponse();
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogWarning(ex, "Store could not be reached sending to the cart ({Id})", itemId);
+            return StoreUnreachableResponse();
         }
         catch (EntityNotFoundException)
         {
