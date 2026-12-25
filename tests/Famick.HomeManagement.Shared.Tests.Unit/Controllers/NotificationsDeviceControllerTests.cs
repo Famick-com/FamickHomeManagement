@@ -63,6 +63,19 @@ public class NotificationsDeviceControllerTests
     }
 
     [Fact]
+    public async Task A_token_that_names_no_session_is_told_to_sign_in_again()
+    {
+        _controller.ControllerContext.HttpContext.User =
+            new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", _userId.ToString())], "test"));
+
+        var result = await _controller.RegisterDevice(Phone, CancellationToken.None);
+
+        result.Should().BeOfType<UnauthorizedObjectResult>();
+        _notifications.Verify(n => n.RegisterDeviceTokenAsync(
+            It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<RegisterDeviceTokenRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
     public async Task A_busy_lock_asks_the_device_to_retry()
     {
         _notifications.Setup(n => n.RegisterDeviceTokenAsync(_userId, _session, Phone, It.IsAny<CancellationToken>()))

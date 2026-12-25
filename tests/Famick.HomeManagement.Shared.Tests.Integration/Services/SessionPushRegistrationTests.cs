@@ -240,18 +240,77 @@ public class SessionPushRegistrationTests(PostgresContainerFixture fixture) : IC
         var bob = Guid.NewGuid();
         await SeedUserAsync(bob, $"push-{bob:N}@example.com");
         var phone = Device();
+        var annSession = SessionOf((await SignInAsync()).AccessToken);
+        var bobSession = SessionOf((await Auth().LoginAsync(
+            new LoginRequest { Email = $"push-{bob:N}@example.com", Password = Password }, "127.0.0.1", "test", default)).AccessToken);
         var pause = new BeforeSaving(() => new NotificationService(fixture.CreateDbContext(),
                 NullLogger<NotificationService>.Instance)
-            .RegisterDeviceTokenAsync(bob, null, new RegisterDeviceTokenRequest { Token = phone, Platform = DevicePlatform.iOS }));
+            .RegisterDeviceTokenAsync(bob, bobSession, new RegisterDeviceTokenRequest { Token = phone, Platform = DevicePlatform.iOS }));
         var db = new HomeManagementDbContext(new DbContextOptionsBuilder<HomeManagementDbContext>()
             .UseNpgsql(fixture.ConnectionString).AddInterceptors(pause).Options);
 
         await new NotificationService(db, NullLogger<NotificationService>.Instance)
-            .RegisterDeviceTokenAsync(_userId, null, new RegisterDeviceTokenRequest { Token = phone, Platform = DevicePlatform.iOS });
+            .RegisterDeviceTokenAsync(_userId, annSession, new RegisterDeviceTokenRequest { Token = phone, Platform = DevicePlatform.iOS });
 
         await using var after = fixture.CreateDbContext();
         (await after.UserDeviceTokens.IgnoreQueryFilters().Where(t => t.Token == phone).Select(t => t.UserId).ToListAsync())
             .Should().Equal(_userId);
+    }
+
+    [Fact]
+    public async Task A_registration_whose_session_signs_out_as_it_saves_takes_itself_back()
+    {
+        // A sign-out that went ahead without the lock revokes the session while the registration
+        // saves, and deletes its devices before that save lands.
+        await SeedUserAsync();
+        var signIn = await SignInAsync();
+        var session = SessionOf(signIn.AccessToken);
+        var device = Device();
+
+        await FluentActions.Awaiting(() => RegisterWhileSavingAsync(session, device, async () =>
+            {
+                await using var db = fixture.CreateDbContext();
+                await db.RefreshTokens.IgnoreQueryFilters().Where(rt => rt.FamilyId == session)
+                    .ExecuteUpdateAsync(u => u.SetProperty(rt => rt.IsRevoked, true));
+            }))
+            .Should().ThrowAsync<SessionEndedException>();
+
+        (await DevicesAsync()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Taking_a_registration_back_leaves_one_a_newer_session_made()
+    {
+        // The session signs out as its registration saves, and the user, signed in again, registers the
+        // same device before the first registration checks again.
+        await SeedUserAsync();
+        var first = SessionOf((await SignInAsync()).AccessToken);
+        var second = SessionOf((await SignInAsync()).AccessToken);
+        var device = Device();
+
+        await FluentActions.Awaiting(() => RegisterWhileSavingAsync(first, device, after: async () =>
+            {
+                await using var db = fixture.CreateDbContext();
+                await db.RefreshTokens.IgnoreQueryFilters().Where(rt => rt.FamilyId == first)
+                    .ExecuteUpdateAsync(u => u.SetProperty(rt => rt.IsRevoked, true));
+                await db.UserDeviceTokens.IgnoreQueryFilters().Where(t => t.Token == device)
+                    .ExecuteUpdateAsync(u => u.SetProperty(t => t.SessionId, second));
+            }))
+            .Should().ThrowAsync<SessionEndedException>();
+
+        await using var after = fixture.CreateDbContext();
+        (await after.UserDeviceTokens.IgnoreQueryFilters().SingleAsync(t => t.Token == device))
+            .SessionId.Should().Be(second);
+    }
+
+    // Registers with a context that runs `before` as its first save starts, or `after` once it has.
+    private async Task RegisterWhileSavingAsync(Guid session, string device, Func<Task>? before = null, Func<Task>? after = null)
+    {
+        var db = new HomeManagementDbContext(new DbContextOptionsBuilder<HomeManagementDbContext>()
+            .UseNpgsql(fixture.ConnectionString)
+            .AddInterceptors(new BeforeSaving(before ?? (() => Task.CompletedTask), after)).Options);
+        await new NotificationService(db, NullLogger<NotificationService>.Instance)
+            .RegisterDeviceTokenAsync(_userId, session, new RegisterDeviceTokenRequest { Token = device, Platform = DevicePlatform.iOS });
     }
 
     /// <summary>Runs <paramref name="first"/> once, before the first lock is asked for.</summary>
@@ -270,16 +329,25 @@ public class SessionPushRegistrationTests(PostgresContainerFixture fixture) : IC
             inner.AcquireTenantLockAsync(tenantId, timeout, ct);
     }
 
-    /// <summary>Runs <paramref name="pause"/> once, as the first save begins.</summary>
-    private sealed class BeforeSaving(Func<Task> pause) : SaveChangesInterceptor
+    /// <summary>Runs <paramref name="pause"/> once, as the first save begins, and <paramref name="saved"/> once it has.</summary>
+    private sealed class BeforeSaving(Func<Task> pause, Func<Task>? saved = null) : SaveChangesInterceptor
     {
         private int _ran;
+        private int _savedRan;
 
         public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
             DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
         {
             if (Interlocked.Exchange(ref _ran, 1) == 0)
                 await pause();
+            return result;
+        }
+
+        public override async ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            if (saved != null && Interlocked.Exchange(ref _savedRan, 1) == 0)
+                await saved();
             return result;
         }
     }

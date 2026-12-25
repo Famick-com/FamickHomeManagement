@@ -243,7 +243,6 @@ public class PasswordResetService : IPasswordResetService
         await FeedTokens.RevokeAllForUserAsync(_context, user.Id, cancellationToken);
         await PasswordResetLinks.RevokeAllForUserAsync(_context, user.Id, cancellationToken);
         await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, user.Id, cancellationToken);
-        await SessionDevices.RemoveAllAsync(_context, user.Id, cancellationToken);
 
         await _context.SaveChangesAsync(cancellationToken);
 
@@ -251,6 +250,8 @@ public class PasswordResetService : IPasswordResetService
         // seconds and only an earlier iat is refused, so this also covers the current second.
         await _jwtMinIat.BumpAsync(user.Id, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1, cancellationToken);
         await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, cancellationToken);
+        // After the sessions end, so a registration racing the reset is removed here or takes itself back.
+        await SessionDevices.RemoveAllAfterSessionsEndAsync(_context, user.Id, cancellationToken);
 
         _logger.LogInformation("Password reset completed for user {UserId}, IP: {IP}", user.Id, ipAddress);
 

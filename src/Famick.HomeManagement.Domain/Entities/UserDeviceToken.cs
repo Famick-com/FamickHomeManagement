@@ -16,8 +16,8 @@ public class UserDeviceToken : BaseEntity, ITenantEntity
 
     /// <summary>
     /// The sign-in session that registered the device: the <see cref="RefreshToken.FamilyId"/> its access
-    /// token carried. Signing that session out removes the registration. Null for a registration made
-    /// before sessions were recorded, or with a token that carries none.
+    /// token carried. Signing that session out removes the registration. Null only for a registration
+    /// made before sessions were recorded.
     /// </summary>
     public Guid? SessionId { get; set; }
 

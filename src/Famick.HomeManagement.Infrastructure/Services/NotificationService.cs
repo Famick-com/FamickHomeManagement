@@ -307,7 +307,7 @@ public class NotificationService : INotificationService
 
     public async Task<DeviceTokenDto> RegisterDeviceTokenAsync(
         Guid userId,
-        Guid? sessionId,
+        Guid sessionId,
         RegisterDeviceTokenRequest request,
         CancellationToken cancellationToken = default)
     {
@@ -316,12 +316,13 @@ public class NotificationService : INotificationService
             ? null
             : await _userLocks.AcquireAsync(userId, UserLockTimeout, cancellationToken);
 
-        if (sessionId is { } session && !await SessionDevices.IsSignedInAsync(_db, userId, session, cancellationToken))
+        if (!await SessionDevices.IsSignedInAsync(_db, userId, sessionId, cancellationToken))
             throw new SessionEndedException();
 
+        UserDeviceToken token;
         try
         {
-            return await SaveDeviceTokenAsync(userId, sessionId, request, cancellationToken);
+            token = await SaveDeviceTokenAsync(userId, sessionId, request, cancellationToken);
         }
         catch (DbUpdateException)
         {
@@ -329,13 +330,30 @@ public class NotificationService : INotificationService
             // between. Read it again: one device has one registration (ix_user_device_tokens_token).
             foreach (var entry in _db.ChangeTracker.Entries<UserDeviceToken>().ToList())
                 entry.State = EntityState.Detached;
-            return await SaveDeviceTokenAsync(userId, sessionId, request, cancellationToken);
+            token = await SaveDeviceTokenAsync(userId, sessionId, request, cancellationToken);
         }
+
+        // Checked again once saved. A sign-out that ends the session after this either sees the row and
+        // removes it, or saved its revocation before this check, which then takes the row back. This
+        // does not depend on the sign-out holding the lock.
+        if (!await SessionDevices.IsSignedInAsync(_db, userId, sessionId, cancellationToken))
+        {
+            await SessionDevices.DeleteDeviceAsync(_db, token.Id, sessionId, cancellationToken);
+            throw new SessionEndedException();
+        }
+
+        return new DeviceTokenDto
+        {
+            Id = token.Id,
+            Platform = token.Platform,
+            CreatedAt = token.CreatedAt,
+            LastUsedAt = token.LastUsedAt
+        };
     }
 
-    private async Task<DeviceTokenDto> SaveDeviceTokenAsync(
+    private async Task<UserDeviceToken> SaveDeviceTokenAsync(
         Guid userId,
-        Guid? sessionId,
+        Guid sessionId,
         RegisterDeviceTokenRequest request,
         CancellationToken cancellationToken)
     {
@@ -359,14 +377,7 @@ public class NotificationService : INotificationService
         token.LastUsedAt = DateTime.UtcNow;
         token.SessionId = sessionId;
         await _db.SaveChangesAsync(cancellationToken);
-
-        return new DeviceTokenDto
-        {
-            Id = token.Id,
-            Platform = token.Platform,
-            CreatedAt = token.CreatedAt,
-            LastUsedAt = token.LastUsedAt
-        };
+        return token;
     }
 
     public async Task UnregisterDeviceTokenAsync(

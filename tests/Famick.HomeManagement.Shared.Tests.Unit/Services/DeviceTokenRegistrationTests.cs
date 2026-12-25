@@ -91,7 +91,7 @@ public class DeviceTokenRegistrationTests : IDisposable
         await RegisteredAsync(_otherHousehold, Guid.NewGuid());
         var bob = Guid.NewGuid();
 
-        await Service().RegisterDeviceTokenAsync(bob, null, Request());
+        await Service().RegisterDeviceTokenAsync(bob, await SignedInAsync(bob), Request());
 
         var registrations = await PhoneRegistrationsAsync();
         registrations.Should().ContainSingle();
@@ -105,7 +105,7 @@ public class DeviceTokenRegistrationTests : IDisposable
         await RegisteredAsync(_household, Guid.NewGuid());
         var bob = Guid.NewGuid();
 
-        await Service().RegisterDeviceTokenAsync(bob, null, Request());
+        await Service().RegisterDeviceTokenAsync(bob, await SignedInAsync(bob), Request());
 
         (await PhoneRegistrationsAsync()).Should().ContainSingle().Which.UserId.Should().Be(bob);
     }
@@ -131,7 +131,7 @@ public class DeviceTokenRegistrationTests : IDisposable
         await RegisteredAsync(_otherHousehold, Guid.NewGuid());
         var ann = Guid.NewGuid();
 
-        await Service().RegisterDeviceTokenAsync(ann, null, Request("another-phone"));
+        await Service().RegisterDeviceTokenAsync(ann, await SignedInAsync(ann), Request("another-phone"));
 
         (await PhoneRegistrationsAsync()).Should().ContainSingle();
     }
@@ -190,7 +190,7 @@ public class DeviceTokenRegistrationTests : IDisposable
             .Callback(() => savedWhileHeld = OpenContext(null).UserDeviceTokens.Any(t => t.Token == Phone))
             .Returns(ValueTask.CompletedTask);
 
-        await Service().RegisterDeviceTokenAsync(ann, null, Request());
+        await Service().RegisterDeviceTokenAsync(ann, await SignedInAsync(ann), Request());
 
         _locks.Verify(l => l.AcquireAsync(ann, It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()), Times.Once);
         savedWhileHeld.Should().BeTrue();

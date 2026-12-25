@@ -203,10 +203,15 @@ public class NotificationsController : ApiControllerBase
         var userId = GetCurrentUserId();
         if (userId is null) return UnauthorizedResponse();
 
+        // A registration belongs to a session, which signing out removes it with. A token that names
+        // none is refused like one whose session has ended; refreshing it issues one that does.
+        if (TokenService.ReadSessionId(User) is not { } sessionId)
+            return Unauthorized(new { error_message = new SessionEndedException().Message });
+
         try
         {
             var result = await _notificationService.RegisterDeviceTokenAsync(
-                userId.Value, TokenService.ReadSessionId(User), request, cancellationToken);
+                userId.Value, sessionId, request, cancellationToken);
             return StatusCode(201, result);
         }
         catch (SessionEndedException ex)

@@ -312,7 +312,6 @@ public class UserManagementService : IUserManagementService
         await FeedTokens.RevokeAllForUserAsync(_context, userId, cancellationToken);
         await PasswordResetLinks.RevokeAllForUserAsync(_context, userId, cancellationToken);
         await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, userId, cancellationToken);
-        await SessionDevices.RemoveAllAsync(_context, userId, cancellationToken);
 
         if (mailEnabled)
         {
@@ -324,6 +323,7 @@ public class UserManagementService : IUserManagementService
             await _context.SaveChangesAsync(cancellationToken);
             await EndAccessTokensAsync(user.Id, cancellationToken);
             await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, cancellationToken);
+            await SessionDevices.RemoveAllAfterSessionsEndAsync(_context, user.Id, cancellationToken);
 
             if (await _passwordReset.SendAdminResetAsync(user.Id, baseUrl, cancellationToken))
             {
@@ -354,6 +354,7 @@ public class UserManagementService : IUserManagementService
         await _context.SaveChangesAsync(cancellationToken);
         await EndAccessTokensAsync(user.Id, cancellationToken);
         await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, cancellationToken);
+        await SessionDevices.RemoveAllAfterSessionsEndAsync(_context, user.Id, cancellationToken);
 
         _logger.LogInformation("Password reset by admin for user {UserId}", user.Id);
 
