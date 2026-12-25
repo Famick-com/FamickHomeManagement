@@ -454,9 +454,6 @@ public class RegistrationService : IRegistrationService
         // New user is Admin of their household
         var roles = new List<Domain.Enums.Role> { Domain.Enums.Role.Admin };
         var authTime = DateTime.UtcNow;
-        var accessToken = _tokenService.GenerateAccessToken(
-            user, new List<string>(), roles, authTime: authTime);
-        var accessTokenExpiration = _tokenService.GetTokenExpiration();
         var refreshTokenString = _tokenService.GenerateRefreshToken();
         var refreshTokenHash = HashToken(refreshTokenString);
 
@@ -467,6 +464,9 @@ public class RegistrationService : IRegistrationService
             expiresAt: DateTime.UtcNow.AddDays(refreshTokenExpirationDays),
             authTime,
             deviceInfo, ipAddress, rememberMe: false);
+        var accessToken = _tokenService.GenerateAccessToken(
+            user, new List<string>(), roles, authTime: authTime, sessionId: refreshToken.FamilyId);
+        var accessTokenExpiration = _tokenService.GetTokenExpiration();
 
         _context.RefreshTokens.Add(refreshToken);
         await _context.SaveChangesAsync(cancellationToken);

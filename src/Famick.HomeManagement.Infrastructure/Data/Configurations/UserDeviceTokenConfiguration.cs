@@ -36,6 +36,14 @@ public class UserDeviceTokenConfiguration : IEntityTypeConfiguration<UserDeviceT
         builder.HasIndex(t => new { t.TenantId, t.UserId })
             .HasDatabaseName("ix_user_device_tokens_tenant_user");
 
+        // A device belongs to one user at a time, in any household.
+        builder.HasIndex(t => t.Token)
+            .IsUnique()
+            .HasDatabaseName("ix_user_device_tokens_token");
+
+        builder.HasIndex(t => t.SessionId)
+            .HasDatabaseName("ix_user_device_tokens_session");
+
         builder.HasOne(t => t.User)
             .WithMany()
             .HasForeignKey(t => t.UserId)

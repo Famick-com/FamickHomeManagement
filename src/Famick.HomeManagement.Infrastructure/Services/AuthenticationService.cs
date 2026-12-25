@@ -292,13 +292,6 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
         // set once here; rotation copies them forward.
         var loginTime = DateTime.UtcNow;
 
-        // Generate access token. authTime = now (fresh first-factor auth).
-        var accessToken = _tokenService.GenerateAccessToken(
-            user, permissions, roles, mustAcceptTerms,
-            authTime: loginTime,
-            iat: loginTime);
-        var accessTokenExpiration = _tokenService.GetTokenExpiration();
-
         // Generate refresh token
         var refreshTokenString = _tokenService.GenerateRefreshToken();
         var refreshTokenHash = HashToken(refreshTokenString);
@@ -315,6 +308,14 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
             expiresAt: DateTime.UtcNow.AddDays(refreshTokenExpirationDays),
             authTime: loginTime,
             deviceInfo, ipAddress, rememberMe);
+
+        // Generate access token. authTime = now (fresh first-factor auth); the session is the new family.
+        var accessToken = _tokenService.GenerateAccessToken(
+            user, permissions, roles, mustAcceptTerms,
+            authTime: loginTime,
+            iat: loginTime,
+            sessionId: refreshToken.FamilyId);
+        var accessTokenExpiration = _tokenService.GetTokenExpiration();
 
         _context.RefreshTokens.Add(refreshToken);
 
@@ -487,6 +488,7 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
             // tokens anyway.
             var familyId = refreshToken.FamilyId;
             var userId = refreshToken.UserId;
+            await using var poisonLock = await SignOutLockAsync(userId, cancellationToken);
             await _context.RefreshTokens
                 .IgnoreQueryFilters()
                 .Where(rt => rt.UserId == userId && !rt.IsRevoked)
@@ -494,6 +496,10 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
                 .ExecuteUpdateAsync(s => s
                     .SetProperty(rt => rt.IsRevoked, true)
                     .SetProperty(rt => rt.RevokedAt, DateTime.UtcNow), cancellationToken);
+
+            // The sessions are over, so the devices they registered for push go too.
+            await SessionDevices.DeleteAsync(
+                _context, userId, familyId == Guid.Empty ? null : familyId, cancellationToken);
 
             var nowSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             await _jwtMinIatService.BumpAsync(refreshToken.UserId, nowSeconds, cancellationToken);
@@ -506,6 +512,21 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
         // against the rotation. Acquire after the cheap reads / before the writes.
         await using var userLock = await _userLockService.AcquireAsync(
             refreshToken.UserId, TimeSpan.FromSeconds(5), cancellationToken);
+
+        // The session is confirmed signed in again now the lock is held, so a refresh whose session was
+        // signed out while it waited is refused.
+        var sessionFamily = refreshToken.FamilyId;
+        var presentedId = refreshToken.Id;
+        if (!await _context.RefreshTokens
+                .IgnoreQueryFilters()
+                .AnyAsync(rt => rt.UserId == refreshToken.UserId && !rt.IsRevoked && rt.ExpiresAt > DateTime.UtcNow
+                                && (sessionFamily == Guid.Empty ? rt.Id == presentedId : rt.FamilyId == sessionFamily),
+                    cancellationToken))
+        {
+            _logger.LogInformation(
+                "Refresh for user {UserId}, family {FamilyId} found the session signed out", refreshToken.UserId, sessionFamily);
+            throw new InvalidCredentialsException("Invalid or expired refresh token");
+        }
 
         // Load user's permissions and roles separately with filter bypass
         await _context.Entry(refreshToken.User)
@@ -548,7 +569,8 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
         // would silently grant a fresh step-up window.
         var newAccessToken = _tokenService.GenerateAccessToken(
             refreshToken.User, permissions, roles, mustAcceptTerms,
-            authTime: refreshToken.AuthTime);
+            authTime: refreshToken.AuthTime,
+            sessionId: refreshToken.FamilyId == Guid.Empty ? null : refreshToken.FamilyId);
         var newAccessTokenExpiration = _tokenService.GetTokenExpiration();
 
         // Generate new refresh token (rotation)
@@ -626,14 +648,43 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
         var token = await _context.RefreshTokens
             .FirstOrDefaultAsync(rt => rt.TokenHash == tokenHash, cancellationToken);
 
-        if (token != null && !token.IsRevoked)
-        {
-            token.IsRevoked = true;
-            token.RevokedAt = DateTime.UtcNow;
-            await _context.SaveChangesAsync(cancellationToken);
+        if (token == null)
+            return;
 
-            _logger.LogInformation("Refresh token revoked for user: {UserId}", token.UserId);
+        await using var userLock = await SignOutLockAsync(token.UserId, cancellationToken);
+
+        // The whole session goes: the token presented and any sibling a concurrent refresh made.
+        // A token from before sessions were recorded has no family and is a session of its own.
+        var familyId = token.FamilyId;
+        var session = await _context.RefreshTokens
+            .IgnoreQueryFilters()
+            .Where(rt => rt.UserId == token.UserId && !rt.IsRevoked
+                         && (familyId == Guid.Empty ? rt.Id == token.Id : rt.FamilyId == familyId))
+            .ToListAsync(cancellationToken);
+
+        // A token refreshed away already, outside the window a concurrent refresh is allowed, is the
+        // shape a replay takes. Signing out ends the session all the same; this only says so.
+        if (token.IsRevoked && token.ReplacedByTokenId != null
+            && token.RevokedAt < DateTime.UtcNow - RotationGracePeriod)
+        {
+            _logger.LogWarning(
+                "Sign-out for user {UserId}, family {FamilyId} presented a refresh token rotated earlier",
+                token.UserId, familyId);
         }
+
+        var now = DateTime.UtcNow;
+        foreach (var revoked in session)
+        {
+            revoked.IsRevoked = true;
+            revoked.RevokedAt = now;
+        }
+
+        await _context.SaveChangesAsync(cancellationToken);
+
+        if (familyId != Guid.Empty)
+            await SessionDevices.DeleteAsync(_context, token.UserId, familyId, cancellationToken);
+
+        _logger.LogInformation("Session signed out for user: {UserId}", token.UserId);
     }
 
     /// <inheritdoc />
@@ -641,6 +692,8 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
         Guid userId,
         CancellationToken cancellationToken = default)
     {
+        await using var userLock = await SignOutLockAsync(userId, cancellationToken);
+
         var activeTokens = await _context.RefreshTokens
             .Where(rt => rt.UserId == userId && !rt.IsRevoked && rt.ExpiresAt > DateTime.UtcNow)
             .ToListAsync(cancellationToken);
@@ -651,9 +704,13 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
             token.RevokedAt = DateTime.UtcNow;
         }
 
+        await _context.SaveChangesAsync(cancellationToken);
+
+        // Every session is signed out, so every device registered for push goes with them.
+        await SessionDevices.DeleteAsync(_context, userId, sessionId: null, cancellationToken);
+
         if (activeTokens.Any())
         {
-            await _context.SaveChangesAsync(cancellationToken);
             _logger.LogInformation("All refresh tokens revoked for user: {UserId}, Count: {Count}",
                 userId, activeTokens.Count);
         }
@@ -665,6 +722,23 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
         // force sign-out and similar paths may want the bump even with no active tokens.
         var nowSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         await _jwtMinIatService.BumpAsync(userId, nowSeconds, cancellationToken);
+    }
+
+    /// <summary>
+    /// The user's lock, for a sign-out. Signing out has to happen even when the lock can't be had in
+    /// time, so it then goes ahead without it.
+    /// </summary>
+    private async Task<IAsyncDisposable?> SignOutLockAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _userLockService.AcquireAsync(userId, TimeSpan.FromSeconds(5), cancellationToken);
+        }
+        catch (LockAcquisitionTimeoutException)
+        {
+            _logger.LogWarning("Signing out user {UserId} without their lock, which stayed busy", userId);
+            return null;
+        }
     }
 
     /// <summary>

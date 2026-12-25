@@ -1383,9 +1383,6 @@ public class ExternalAuthService : IExternalAuthService
         // First-factor authentication completed now; the refresh token's family
         // records the same auth_time the access token carries.
         var authTime = DateTime.UtcNow;
-        var accessToken = _tokenService.GenerateAccessToken(
-            loadedUser, permissions, roles, mustAcceptTerms, authTime: authTime);
-        var accessTokenExpiration = _tokenService.GetTokenExpiration();
         var refreshTokenString = _tokenService.GenerateRefreshToken();
         var refreshTokenHash = HashToken(refreshTokenString);
 
@@ -1398,6 +1395,9 @@ public class ExternalAuthService : IExternalAuthService
             expiresAt: DateTime.UtcNow.AddDays(refreshTokenExpirationDays),
             authTime,
             deviceInfo, ipAddress, rememberMe);
+        var accessToken = _tokenService.GenerateAccessToken(
+            loadedUser, permissions, roles, mustAcceptTerms, authTime: authTime, sessionId: refreshToken.FamilyId);
+        var accessTokenExpiration = _tokenService.GetTokenExpiration();
 
         _context.RefreshTokens.Add(refreshToken);
 

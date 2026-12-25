@@ -378,6 +378,29 @@ public class UserManagementServiceTests : IDisposable
         (await _context.HouseholdDevices.AnyAsync()).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_reset_unregisters_the_members_phones_from_push(bool mailConfigured)
+    {
+        var user = await MemberWithASessionAsync();
+        AddPushPhone(user.Id);
+
+        await Service(mailConfigured).AdminResetPasswordAsync(user.Id, new AdminResetPasswordRequest(), BaseUrl);
+
+        (await _context.UserDeviceTokens.AnyAsync()).Should().BeFalse();
+    }
+
+    private void AddPushPhone(Guid userId)
+    {
+        _context.UserDeviceTokens.Add(new UserDeviceToken
+        {
+            Id = Guid.NewGuid(), TenantId = _tenantId, UserId = userId, Token = Guid.NewGuid().ToString("N"),
+            Platform = DevicePlatform.iOS, SessionId = Guid.NewGuid()
+        });
+        _context.SaveChanges();
+    }
+
     /// <summary>A signed-in device <paramref name="approvedBy"/> approved, and its credential.</summary>
     private string AddDevice(Guid approvedBy)
     {
@@ -538,6 +561,8 @@ public class UserManagementServiceTests : IDisposable
         await Service(mailConfigured: true)
             .AdminResetPasswordAsync(user.Id, new AdminResetPasswordRequest(), BaseUrl);
         var token = Uri.UnescapeDataString(sent!.ResetLink[(sent.ResetLink.IndexOf("token=") + "token=".Length)..]);
+        // Registered after the admin's reset, so it is the member's own reset that removes it.
+        AddPushPhone(user.Id);
 
         var passwordReset = new PasswordResetService(
             _context,
@@ -559,6 +584,7 @@ public class UserManagementServiceTests : IDisposable
         stored.PasswordHash.Should().Be("hashed:MyNewSecurePassword1!");
         stored.MustChangePassword.Should().BeFalse();
         (await _context.PasswordResetTokens.SingleAsync()).UsedAt.Should().NotBeNull();
+        (await _context.UserDeviceTokens.AnyAsync()).Should().BeFalse("a reset ends every session");
     }
 
     [Fact]

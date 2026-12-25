@@ -6405,6 +6405,9 @@ namespace Famick.HomeManagement.Infrastructure.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<Guid?>("SessionId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("TenantId")
                         .HasColumnType("uuid");
 
@@ -6421,7 +6424,14 @@ namespace Famick.HomeManagement.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("SessionId")
+                        .HasDatabaseName("ix_user_device_tokens_session");
+
                     b.HasIndex("TenantId");
+
+                    b.HasIndex("Token")
+                        .IsUnique()
+                        .HasDatabaseName("ix_user_device_tokens_token");
 
                     b.HasIndex("UserId");
 

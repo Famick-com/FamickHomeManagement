@@ -261,7 +261,7 @@ public class ExternalAuthServiceStateTests
         tokenService
             .Setup(t => t.GenerateAccessToken(
                 It.IsAny<User>(), It.IsAny<IEnumerable<string>>(), It.IsAny<IEnumerable<Role>?>(),
-                It.IsAny<bool>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>()))
+                It.IsAny<bool>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<Guid?>()))
             .Returns("access-token");
         tokenService.Setup(t => t.GenerateRefreshToken()).Returns(() => Guid.NewGuid().ToString());
         tokenService.Setup(t => t.GetTokenExpiration()).Returns(DateTime.UtcNow.AddHours(1));

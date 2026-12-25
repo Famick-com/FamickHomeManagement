@@ -178,6 +178,40 @@ public class UserProfileServiceChangePasswordTests : IClassFixture<PostgresConta
     }
 
     [Fact]
+    public async Task ChangePasswordAsync_unregisters_the_members_phones_from_push()
+    {
+        // Every session ends with the change, so nothing they registered keeps receiving the member's
+        // notifications.
+        var harness = await SeedAsync();
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            seed.UserDeviceTokens.Add(new UserDeviceToken
+            {
+                Id = Guid.NewGuid(),
+                TenantId = (await seed.Users.FindAsync(harness.UserId))!.TenantId,
+                UserId = harness.UserId,
+                Token = Guid.NewGuid().ToString("N"),
+                Platform = Famick.HomeManagement.Domain.Enums.DevicePlatform.iOS,
+                SessionId = Guid.NewGuid()
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        await harness.Service.ChangePasswordAsync(
+            harness.UserId,
+            new ChangePasswordRequest
+            {
+                CurrentPassword = harness.OldPassword,
+                NewPassword = harness.NewPassword,
+                ConfirmPassword = harness.NewPassword
+            });
+
+        await using var verify = _fixture.CreateDbContext();
+        (await verify.UserDeviceTokens.IgnoreQueryFilters().AnyAsync(t => t.UserId == harness.UserId))
+            .Should().BeFalse();
+    }
+
+    [Fact]
     public async Task ChangePasswordAsync_removes_a_device_redeemed_while_the_change_was_saving()
     {
         // A device redeemed after the change saved its removals, but before the sessions ended,

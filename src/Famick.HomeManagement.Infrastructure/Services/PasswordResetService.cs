@@ -243,6 +243,7 @@ public class PasswordResetService : IPasswordResetService
         await FeedTokens.RevokeAllForUserAsync(_context, user.Id, cancellationToken);
         await PasswordResetLinks.RevokeAllForUserAsync(_context, user.Id, cancellationToken);
         await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, user.Id, cancellationToken);
+        await SessionDevices.RemoveAllAsync(_context, user.Id, cancellationToken);
 
         await _context.SaveChangesAsync(cancellationToken);
 

@@ -169,8 +169,8 @@ public class ExternalAuthServiceLoginResponseTests
         tokenService
             .Setup(t => t.GenerateAccessToken(
                 It.IsAny<User>(), It.IsAny<IEnumerable<string>>(), It.IsAny<IEnumerable<Role>?>(),
-                It.IsAny<bool>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>()))
-            .Callback((User _, IEnumerable<string> _, IEnumerable<Role>? _, bool mustAcceptTerms, DateTime? _, DateTime? _) =>
+                It.IsAny<bool>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<Guid?>()))
+            .Callback((User _, IEnumerable<string> _, IEnumerable<Role>? _, bool mustAcceptTerms, DateTime? _, DateTime? _, Guid? _) =>
                 _tokenMustAcceptTerms = mustAcceptTerms)
             .Returns("access-token");
         tokenService.Setup(t => t.GenerateRefreshToken()).Returns("refresh-token");

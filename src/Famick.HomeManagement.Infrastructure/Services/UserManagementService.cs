@@ -312,6 +312,7 @@ public class UserManagementService : IUserManagementService
         await FeedTokens.RevokeAllForUserAsync(_context, userId, cancellationToken);
         await PasswordResetLinks.RevokeAllForUserAsync(_context, userId, cancellationToken);
         await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, userId, cancellationToken);
+        await SessionDevices.RemoveAllAsync(_context, userId, cancellationToken);
 
         if (mailEnabled)
         {

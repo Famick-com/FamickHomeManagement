@@ -4,6 +4,7 @@ using Famick.HomeManagement.Core.DTOs.Authentication;
 using Famick.HomeManagement.Core.DTOs.ExternalAuth;
 using Famick.HomeManagement.Core.Exceptions;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Core.Services;
 using Famick.HomeManagement.Core.Validators.Common;
 using Famick.HomeManagement.Infrastructure.Configuration;
 using Famick.HomeManagement.Infrastructure.Data;
@@ -869,10 +870,6 @@ public class AuthApiController : ControllerBase
                 ? DateTimeOffset.FromUnixTimeSeconds(authTimeSeconds).UtcDateTime
                 : DateTime.UnixEpoch;
 
-            var accessToken = _tokenService.GenerateAccessToken(
-                user, permissions, roles, mustAcceptTerms: false, authTime: authTime);
-            var accessTokenExpiration = _tokenService.GetTokenExpiration();
-
             var refreshTokenString = _tokenService.GenerateRefreshToken();
 
             var ipAddress = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
@@ -884,6 +881,11 @@ public class AuthApiController : ControllerBase
                 expiresAt: DateTime.UtcNow.AddDays(refreshTokenExpirationDays),
                 authTime,
                 deviceInfo, ipAddress, rememberMe: false);
+
+            var accessToken = _tokenService.GenerateAccessToken(
+                user, permissions, roles, mustAcceptTerms: false, authTime: authTime,
+                sessionId: refreshToken.FamilyId);
+            var accessTokenExpiration = _tokenService.GetTokenExpiration();
 
             _context.RefreshTokens.Add(refreshToken);
             await _context.SaveChangesAsync(cancellationToken);
@@ -1008,7 +1010,8 @@ public class AuthApiController : ControllerBase
             var accessToken = _tokenService.GenerateAccessToken(
                 user, permissions, roles, mustAcceptTerms,
                 authTime: now,
-                iat: now);
+                iat: now,
+                sessionId: CurrentSessionId());
 
             _logger.LogInformation("User reauth succeeded: {UserId}", userId);
 
@@ -1103,7 +1106,8 @@ public class AuthApiController : ControllerBase
             var accessToken = _tokenService.GenerateAccessToken(
                 user, permissions, roles, mustAcceptTerms,
                 authTime: now,
-                iat: now);
+                iat: now,
+                sessionId: CurrentSessionId());
 
             _logger.LogInformation("User passkey reauth succeeded: {UserId}", userId);
 
@@ -1128,6 +1132,9 @@ public class AuthApiController : ControllerBase
             return StatusCode(500, new { error_message = "Reauth failed. Please try again." });
         }
     }
+
+    /// <summary>The caller's sign-in session, carried forward into a token issued for it.</summary>
+    private Guid? CurrentSessionId() => TokenService.ReadSessionId(User);
 
     /// <summary>
     /// Gets the current user ID from the JWT claims

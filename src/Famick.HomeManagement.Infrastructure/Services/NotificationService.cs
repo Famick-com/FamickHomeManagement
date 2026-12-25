@@ -1,4 +1,5 @@
 using Famick.HomeManagement.Core.DTOs.Notifications;
+using Famick.HomeManagement.Core.Exceptions;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Core.Validators.Common;
 using Famick.HomeManagement.Domain.Entities;
@@ -15,6 +16,9 @@ public class NotificationService : INotificationService
     private readonly HomeManagementDbContext _db;
     private readonly ILogger<NotificationService> _logger;
     private readonly bool _householdLinksEnabled;
+    private readonly IUserAdvisoryLockService? _userLocks;
+
+    private static readonly TimeSpan UserLockTimeout = TimeSpan.FromSeconds(5);
 
     private static readonly Dictionary<MessageType, string> DisplayNames = new()
     {
@@ -43,11 +47,13 @@ public class NotificationService : INotificationService
     public NotificationService(
         HomeManagementDbContext db,
         ILogger<NotificationService> logger,
-        IMultiTenancyOptions? multiTenancy = null)
+        IMultiTenancyOptions? multiTenancy = null,
+        IUserAdvisoryLockService? userLocks = null)
     {
         _db = db;
         _logger = logger;
         _householdLinksEnabled = multiTenancy?.IsMultiTenantEnabled ?? false;
+        _userLocks = userLocks;
     }
 
     #region Notifications
@@ -301,38 +307,57 @@ public class NotificationService : INotificationService
 
     public async Task<DeviceTokenDto> RegisterDeviceTokenAsync(
         Guid userId,
+        Guid? sessionId,
         RegisterDeviceTokenRequest request,
         CancellationToken cancellationToken = default)
     {
-        // Remove any existing token with the same value (re-registration)
-        var existingToken = await _db.UserDeviceTokens
-            .FirstOrDefaultAsync(t => t.Token == request.Token, cancellationToken);
+        // Under the user's lock, which signing out takes too (SessionDevices).
+        await using var userLock = _userLocks is null
+            ? null
+            : await _userLocks.AcquireAsync(userId, UserLockTimeout, cancellationToken);
 
-        if (existingToken is not null)
+        if (sessionId is { } session && !await SessionDevices.IsSignedInAsync(_db, userId, session, cancellationToken))
+            throw new SessionEndedException();
+
+        try
         {
-            existingToken.UserId = userId;
-            existingToken.Platform = request.Platform;
-            existingToken.LastUsedAt = DateTime.UtcNow;
-            await _db.SaveChangesAsync(cancellationToken);
+            return await SaveDeviceTokenAsync(userId, sessionId, request, cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            // Another user's registration of the same device, or a sign-out, changed its row in
+            // between. Read it again: one device has one registration (ix_user_device_tokens_token).
+            foreach (var entry in _db.ChangeTracker.Entries<UserDeviceToken>().ToList())
+                entry.State = EntityState.Detached;
+            return await SaveDeviceTokenAsync(userId, sessionId, request, cancellationToken);
+        }
+    }
 
-            return new DeviceTokenDto
-            {
-                Id = existingToken.Id,
-                Platform = existingToken.Platform,
-                CreatedAt = existingToken.CreatedAt,
-                LastUsedAt = existingToken.LastUsedAt
-            };
+    private async Task<DeviceTokenDto> SaveDeviceTokenAsync(
+        Guid userId,
+        Guid? sessionId,
+        RegisterDeviceTokenRequest request,
+        CancellationToken cancellationToken)
+    {
+        // A device belongs to one user at a time, whichever household they are in, so the same token
+        // held for anyone else goes and the device stops receiving their notifications.
+        var registered = await _db.UserDeviceTokens
+            .IgnoreQueryFilters()
+            .Where(t => t.Token == request.Token)
+            .ToListAsync(cancellationToken);
+
+        var token = registered.FirstOrDefault(t => t.UserId == userId);
+        _db.UserDeviceTokens.RemoveRange(registered.Where(t => t != token));
+
+        if (token is null)
+        {
+            token = new UserDeviceToken { UserId = userId, Token = request.Token };
+            _db.UserDeviceTokens.Add(token);
         }
 
-        var token = new UserDeviceToken
-        {
-            UserId = userId,
-            Token = request.Token,
-            Platform = request.Platform,
-            LastUsedAt = DateTime.UtcNow
-        };
-
-        _db.UserDeviceTokens.Add(token);
+        token.Platform = request.Platform;
+        token.LastUsedAt = DateTime.UtcNow;
+        token.SessionId = sessionId;
         await _db.SaveChangesAsync(cancellationToken);
 
         return new DeviceTokenDto
