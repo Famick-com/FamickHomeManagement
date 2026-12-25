@@ -40,27 +40,37 @@ internal static class SessionDevices
     }
 
     /// <summary>
-    /// Removes every device registered for the user, for a change that ended all their sessions. Called
-    /// once the revocations are saved, so a registration saved before this is removed here, and one
-    /// saved after it finds its session ended and takes itself back.
+    /// Removes the user's devices whose sessions have ended, for a change that ended all their sessions.
+    /// Called once the revocations are saved, so a registration saved before this is removed here, and
+    /// one saved after it finds its session ended and takes itself back. A device a session started since
+    /// then has registered is left alone.
     /// </summary>
-    public static async Task RemoveAllAfterSessionsEndAsync(HomeManagementDbContext db, Guid userId, CancellationToken ct)
+    /// <remarks>
+    /// One device at a time, each removed only while it still has the session it was read with
+    /// (<see cref="Domain.Entities.UserDeviceToken.SessionId"/> is a concurrency token), so a device that
+    /// has gone, or that a newer session has taken, is skipped rather than failing the rest. Not
+    /// cancelled: the sessions have already ended by now.
+    /// </remarks>
+    public static async Task RemoveEndedAsync(HomeManagementDbContext db, Guid userId)
     {
-        // A device that goes in the meantime (its registration took itself back, or a sign-out removed
-        // it) fails the save; whatever is left is read and removed again. The sessions have already
-        // ended by now, so this never fails the change that ended them.
-        for (var attempt = 0; attempt < 3; attempt++)
+        var ended = await db.UserDeviceTokens
+            .IgnoreQueryFilters()
+            .Where(t => t.UserId == userId
+                        && (t.SessionId == null
+                            || !db.RefreshTokens.IgnoreQueryFilters()
+                                .Any(rt => rt.UserId == userId && rt.FamilyId == t.SessionId && !rt.IsRevoked)))
+            .ToListAsync();
+
+        foreach (var device in ended)
         {
-            await RemoveAllAsync(db, userId, ct);
+            db.UserDeviceTokens.Remove(device);
             try
             {
-                await db.SaveChangesAsync(ct);
-                return;
+                await db.SaveChangesAsync();
             }
             catch (DbUpdateConcurrencyException)
             {
-                foreach (var entry in db.ChangeTracker.Entries<Domain.Entities.UserDeviceToken>().ToList())
-                    entry.State = EntityState.Detached;
+                db.Entry(device).State = EntityState.Detached;
             }
         }
     }

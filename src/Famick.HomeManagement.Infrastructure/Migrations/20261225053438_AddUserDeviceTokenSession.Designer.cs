@@ -12,7 +12,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace Famick.HomeManagement.Infrastructure.Migrations
 {
     [DbContext(typeof(HomeManagementDbContext))]
-    [Migration("20261225044322_AddUserDeviceTokenSession")]
+    [Migration("20261225053438_AddUserDeviceTokenSession")]
     partial class AddUserDeviceTokenSession
     {
         /// <inheritdoc />
@@ -6409,6 +6409,7 @@ namespace Famick.HomeManagement.Infrastructure.Migrations
                         .HasColumnType("character varying(20)");
 
                     b.Property<Guid?>("SessionId")
+                        .IsConcurrencyToken()
                         .HasColumnType("uuid");
 
                     b.Property<Guid>("TenantId")

@@ -335,10 +335,11 @@ public class NotificationService : INotificationService
 
         // Checked again once saved. A sign-out that ends the session after this either sees the row and
         // removes it, or saved its revocation before this check, which then takes the row back. This
-        // does not depend on the sign-out holding the lock.
-        if (!await SessionDevices.IsSignedInAsync(_db, userId, sessionId, cancellationToken))
+        // does not depend on the sign-out holding the lock. Not cancelled once the row is saved, so a
+        // request given up on can't leave it behind.
+        if (!await SessionDevices.IsSignedInAsync(_db, userId, sessionId, CancellationToken.None))
         {
-            await SessionDevices.DeleteDeviceAsync(_db, token.Id, sessionId, cancellationToken);
+            await SessionDevices.DeleteDeviceAsync(_db, token.Id, sessionId, CancellationToken.None);
             throw new SessionEndedException();
         }
 
@@ -391,7 +392,15 @@ public class NotificationService : INotificationService
         if (token is not null)
         {
             _db.UserDeviceTokens.Remove(token);
-            await _db.SaveChangesAsync(cancellationToken);
+            try
+            {
+                await _db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                // Gone already, or registered again by a newer session, which keeps it.
+                _db.Entry(token).State = EntityState.Detached;
+            }
         }
     }
 

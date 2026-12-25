@@ -251,7 +251,7 @@ public class PasswordResetService : IPasswordResetService
         await _jwtMinIat.BumpAsync(user.Id, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1, cancellationToken);
         await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, cancellationToken);
         // After the sessions end, so a registration racing the reset is removed here or takes itself back.
-        await SessionDevices.RemoveAllAfterSessionsEndAsync(_context, user.Id, cancellationToken);
+        await SessionDevices.RemoveEndedAsync(_context, user.Id);
 
         _logger.LogInformation("Password reset completed for user {UserId}, IP: {IP}", user.Id, ipAddress);
 

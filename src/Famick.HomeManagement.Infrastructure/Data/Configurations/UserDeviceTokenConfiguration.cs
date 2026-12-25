@@ -29,6 +29,11 @@ public class UserDeviceTokenConfiguration : IEntityTypeConfiguration<UserDeviceT
             .HasConversion<string>()
             .HasMaxLength(20);
 
+        // A row is removed only while it still has the session it was read with; a newer session may
+        // have taken it since.
+        builder.Property(t => t.SessionId)
+            .IsConcurrencyToken();
+
         builder.Property(t => t.CreatedAt)
             .IsRequired()
             .HasDefaultValueSql("CURRENT_TIMESTAMP");

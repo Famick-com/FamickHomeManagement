@@ -6406,6 +6406,7 @@ namespace Famick.HomeManagement.Infrastructure.Migrations
                         .HasColumnType("character varying(20)");
 
                     b.Property<Guid?>("SessionId")
+                        .IsConcurrencyToken()
                         .HasColumnType("uuid");
 
                     b.Property<Guid>("TenantId")
