@@ -79,6 +79,40 @@ public class MemberDeparturePostgresTests(PostgresContainerFixture fixture)
     }
 
     [Fact]
+    public async Task AnUpdateGoesThroughWhileTheRequestAlreadyHoldsTheHouseholdLock()
+    {
+        // As a service wrapping this one does: it holds the household lock around its own check and calls in.
+        var tenantId = Guid.NewGuid();
+        var ann = Guid.NewGuid();
+        var bob = Guid.NewGuid();
+        await using (var db = fixture.CreateDbContext())
+        {
+            db.Tenants.Add(new Tenant { Id = tenantId, Name = "Household" });
+            var inactive = NewUser(tenantId, ann, DateTime.UtcNow);
+            inactive.IsActive = false;
+            db.Users.AddRange(inactive, NewUser(tenantId, bob, DateTime.UtcNow));
+            db.UserRoles.AddRange(
+                new UserRole { Id = Guid.NewGuid(), TenantId = tenantId, UserId = ann, Role = Role.Admin },
+                new UserRole { Id = Guid.NewGuid(), TenantId = tenantId, UserId = bob, Role = Role.Admin });
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = fixture.CreateDbContext())
+        {
+            var locks = new PostgresUserAdvisoryLockService(db, NullLogger<PostgresUserAdvisoryLockService>.Instance);
+            await using var seatCheck = await locks.AcquireTenantLockAsync(tenantId, TimeSpan.FromSeconds(2));
+
+            var updated = await UserManagement(db, tenantId, locks: locks).UpdateUserAsync(ann, new UpdateUserRequest
+            {
+                FirstName = "Admin", LastName = "Example", Roles = [Role.Editor], IsActive = true
+            });
+
+            updated.IsActive.Should().BeTrue();
+            updated.Roles.Should().Equal(Role.Editor);
+        }
+    }
+
+    [Fact]
     public async Task ARemovedMembersTokensAreRefusedFromThenOn()
     {
         var seed = await SeedAsync();
@@ -182,7 +216,8 @@ public class MemberDeparturePostgresTests(PostgresContainerFixture fixture)
     }
 
     private static UserManagementService UserManagement(
-        HomeManagementDbContext db, Guid tenantId, IJwtMinIatService? jwtMinIat = null)
+        HomeManagementDbContext db, Guid tenantId, IJwtMinIatService? jwtMinIat = null,
+        IUserAdvisoryLockService? locks = null)
     {
         var tenantProvider = new Mock<ITenantProvider>();
         tenantProvider.SetupGet(p => p.TenantId).Returns(tenantId);
@@ -195,7 +230,7 @@ public class MemberDeparturePostgresTests(PostgresContainerFixture fixture)
             Mock.Of<IPasswordResetService>(),
             new HouseholdMemberFactory(db, Mock.Of<IContactService>(), NullLogger<HouseholdMemberFactory>.Instance),
             jwtMinIat ?? Mock.Of<IJwtMinIatService>(),
-            new PostgresUserAdvisoryLockService(db, NullLogger<PostgresUserAdvisoryLockService>.Instance),
+            locks ?? new PostgresUserAdvisoryLockService(db, NullLogger<PostgresUserAdvisoryLockService>.Instance),
             NullLogger<UserManagementService>.Instance);
     }
 

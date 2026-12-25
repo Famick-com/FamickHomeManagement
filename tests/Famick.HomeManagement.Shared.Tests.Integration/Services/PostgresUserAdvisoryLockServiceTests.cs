@@ -117,4 +117,48 @@ public class PostgresUserAdvisoryLockServiceTests : IClassFixture<PostgresContai
         await using var secondLock = await service.AcquireAsync(userId, TimeSpan.FromSeconds(2));
         secondLock.Should().NotBeNull();
     }
+
+    [Fact]
+    public async Task A_tenant_lock_is_taken_again_within_the_same_scope_without_waiting()
+    {
+        var tenantId = Guid.NewGuid();
+        var service = CreateService();
+        var otherRequest = CreateService();
+
+        await using var outer = await service.AcquireTenantLockAsync(tenantId, TimeSpan.FromSeconds(2));
+        await using (await service.AcquireTenantLockAsync(tenantId, TimeSpan.FromMilliseconds(200)))
+        {
+        }
+
+        // Letting go of the inner handle didn't release it: another request still waits.
+        var other = () => otherRequest.AcquireTenantLockAsync(tenantId, TimeSpan.FromMilliseconds(200));
+        await other.Should().ThrowAsync<LockAcquisitionTimeoutException>();
+    }
+
+    [Fact]
+    public async Task A_tenant_lock_taken_twice_is_free_once_both_are_let_go()
+    {
+        var tenantId = Guid.NewGuid();
+        var service = CreateService();
+
+        var outer = await service.AcquireTenantLockAsync(tenantId, TimeSpan.FromSeconds(2));
+        var inner = await service.AcquireTenantLockAsync(tenantId, TimeSpan.FromSeconds(2));
+        await inner.DisposeAsync();
+        await outer.DisposeAsync();
+
+        await using var next = await CreateService().AcquireTenantLockAsync(tenantId, TimeSpan.FromSeconds(2));
+        next.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task A_user_lock_is_not_taken_again_within_the_same_scope()
+    {
+        var userId = Guid.NewGuid();
+        var service = CreateService();
+
+        await using var held = await service.AcquireAsync(userId, TimeSpan.FromSeconds(2));
+        var again = () => service.AcquireAsync(userId, TimeSpan.FromMilliseconds(200));
+
+        await again.Should().ThrowAsync<LockAcquisitionTimeoutException>();
+    }
 }
