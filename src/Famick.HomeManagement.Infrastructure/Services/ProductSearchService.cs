@@ -357,6 +357,9 @@ public class ProductSearchService : IProductSearchService
             .Include(p => p.Images)
             .Include(p => p.ShoppingLocation)
             .Include(p => p.StoreMetadata)
+            // A product added from the catalog has no pictures of its own; it shows the catalog's.
+            .Include(p => p.MasterProduct)
+                .ThenInclude(mp => mp!.Images)
             .Where(p => p.IsActive);
 
         List<Product> tenantProducts;
