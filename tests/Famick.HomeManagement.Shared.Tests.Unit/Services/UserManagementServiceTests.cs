@@ -42,10 +42,7 @@ public class UserManagementServiceTests : IDisposable
         _tenantProvider.Setup(t => t.TenantId).Returns(_tenantId);
         _locks.Setup(l => l.AcquireTenantLockAsync(_tenantId, It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(_householdLock.Object);
-        _context = new HomeManagementDbContext(
-            new DbContextOptionsBuilder<HomeManagementDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options,
-            _tenantProvider.Object,
-            new MultiTenancyOptions { IsMultiTenantEnabled = true });
+        _context = OpenContext();
 
         _context.Tenants.AddRange(
             new Tenant { Id = _tenantId, Name = "Test Household" },
@@ -54,6 +51,14 @@ public class UserManagementServiceTests : IDisposable
     }
 
     public void Dispose() => _context.Dispose();
+
+    private readonly string _databaseName = Guid.NewGuid().ToString();
+
+    // A context of its own is another request: it shares the database, not what this one has loaded.
+    private HomeManagementDbContext OpenContext() => new(
+        new DbContextOptionsBuilder<HomeManagementDbContext>().UseInMemoryDatabase(_databaseName).Options,
+        _tenantProvider.Object,
+        new MultiTenancyOptions { IsMultiTenantEnabled = true });
 
     private readonly Mock<IUserAdvisoryLockService> _locks = new();
     private readonly Mock<IAsyncDisposable> _householdLock = new();
@@ -790,6 +795,91 @@ public class UserManagementServiceTests : IDisposable
         await delete.Should().ThrowAsync<BusinessRuleViolationException>();
         (await _context.Users.AnyAsync(u => u.Id == ann)).Should().BeTrue();
         VerifyAccessTokensLeftAlone();
+    }
+
+    [Fact]
+    public async Task A_removal_reads_the_members_standing_once_it_holds_the_household_lock()
+    {
+        var ann = await AddMemberAsync("ann@example.com", Role.Admin, active: false);
+        var bob = await AddMemberAsync("bob@example.com", Role.Admin);
+        var service = Service(mailConfigured: false);
+        await service.EnsureCanDeleteUserAsync(ann, currentUserId: bob);
+
+        // Just before the lock is had, other requests make Ann active again and Bob an Editor.
+        WhileTheLockIsAwaited(async other =>
+        {
+            (await other.Users.SingleAsync(u => u.Id == ann)).IsActive = true;
+            await ReplaceRolesAsync(other, bob, Role.Editor);
+        });
+
+        var delete = () => service.DeleteUserAsync(ann, currentUserId: bob);
+
+        await delete.Should().ThrowAsync<BusinessRuleViolationException>();
+        (await OpenContext().Users.AnyAsync(u => u.Id == ann)).Should().BeTrue();
+        _householdLock.Verify(l => l.DisposeAsync(), Times.Once);
+    }
+
+    [Fact]
+    public async Task A_member_whose_roles_were_replaced_meanwhile_is_removed()
+    {
+        var ann = await AddMemberAsync("ann@example.com", Role.Editor);
+        var bob = await AddMemberAsync("bob@example.com", Role.Admin);
+        var service = Service(mailConfigured: false);
+        await service.EnsureCanDeleteUserAsync(ann, currentUserId: bob);
+
+        WhileTheLockIsAwaited(other => ReplaceRolesAsync(other, ann, Role.Viewer));
+
+        await service.DeleteUserAsync(ann, currentUserId: bob);
+
+        await using var after = OpenContext();
+        (await after.Users.AnyAsync(u => u.Id == ann)).Should().BeFalse();
+        (await after.UserRoles.AnyAsync(r => r.UserId == ann)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_member_removed_meanwhile_is_not_found()
+    {
+        await AddMemberAsync("ann@example.com", Role.Admin);
+        var bob = await AddMemberAsync("bob@example.com", Role.Editor);
+        WhileTheLockIsAwaited(async other => other.Users.Remove(await other.Users.SingleAsync(u => u.Id == bob)));
+
+        var delete = () => Service(mailConfigured: false).DeleteUserAsync(bob, currentUserId: Guid.NewGuid());
+
+        await delete.Should().ThrowAsync<EntityNotFoundException>();
+        _householdLock.Verify(l => l.DisposeAsync(), Times.Once);
+        VerifyAccessTokensLeftAlone();
+    }
+
+    [Fact]
+    public async Task Every_removal_holds_the_household_lock_and_releases_it()
+    {
+        await AddMemberAsync("ann@example.com", Role.Admin);
+        var bob = await AddMemberAsync("bob@example.com", Role.Editor);
+
+        await Service(mailConfigured: false).DeleteUserAsync(bob, currentUserId: Guid.NewGuid());
+
+        _locks.Verify(l => l.AcquireTenantLockAsync(_tenantId, It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()), Times.Once);
+        _householdLock.Verify(l => l.DisposeAsync(), Times.Once);
+    }
+
+    // Runs a change from another request when the service asks for the household lock, so it lands
+    // after anything read before the lock and before anything read under it.
+    private void WhileTheLockIsAwaited(Func<HomeManagementDbContext, Task> change) =>
+        _locks.Setup(l => l.AcquireTenantLockAsync(_tenantId, It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                await using var other = OpenContext();
+                await change(other);
+                await other.SaveChangesAsync();
+                return _householdLock.Object;
+            });
+
+    // The way UpdateUserAsync changes roles: the old rows go and new ones take their place.
+    private static async Task ReplaceRolesAsync(HomeManagementDbContext db, Guid userId, params Role[] roles)
+    {
+        var user = await db.Users.Include(u => u.UserRoles).SingleAsync(u => u.Id == userId);
+        db.UserRoles.RemoveRange(user.UserRoles);
+        db.UserRoles.AddRange(roles.Select(r => new UserRole { Id = Guid.NewGuid(), TenantId = user.TenantId, UserId = userId, Role = r }));
     }
 
     [Fact]

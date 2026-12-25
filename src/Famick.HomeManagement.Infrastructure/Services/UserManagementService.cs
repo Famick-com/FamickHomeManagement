@@ -232,7 +232,7 @@ public class UserManagementService : IUserManagementService
     {
         var user = await LoadUserToDeleteAsync(userId, currentUserId, cancellationToken);
 
-        if (IsActiveAdmin(user) && !await AnotherActiveAdminExistsAsync(user, cancellationToken))
+        if (await IsActiveAdminNowAsync(user.Id, cancellationToken) && !await AnotherActiveAdminExistsAsync(user, cancellationToken))
             throw LastAdmin();
     }
 
@@ -242,9 +242,15 @@ public class UserManagementService : IUserManagementService
         var user = await LoadUserToDeleteAsync(userId, currentUserId, cancellationToken);
 
         HouseholdMemberDeparture.WithdrawnFiles withdrawnFiles;
-        // Held until the removal is saved, not through the file cleanup after it.
-        await using (IsActiveAdmin(user) ? await EnsureAnotherActiveAdminAsync(user, cancellationToken) : null)
+        // Held for every removal, until it is saved and not through the file cleanup after it. The member
+        // is read again once it is held, rather than taken from the copy loaded above.
+        await using (await _advisoryLocks.AcquireTenantLockAsync(user.TenantId, AdminLockTimeout, cancellationToken))
         {
+            user = await ReloadAsync(user, cancellationToken);
+
+            if (IsActiveAdmin(user) && !await AnotherActiveAdminExistsAsync(user, cancellationToken))
+                throw LastAdmin();
+
             // From the delete on, a token is refused because the user is gone. This comes first so that
             // a copy of the value read in between, by a cached store, already refuses older tokens, and
             // before the staging below because it saves the context.
@@ -365,8 +371,29 @@ public class UserManagementService : IUserManagementService
             ?? throw new EntityNotFoundException("User", userId);
     }
 
+    /// <summary>
+    /// <paramref name="user"/> and their roles as stored now. A query alone would hand back the copies
+    /// this request is already tracking, so those are let go first.
+    /// </summary>
+    private async Task<User> ReloadAsync(User user, CancellationToken cancellationToken)
+    {
+        foreach (var role in _context.ChangeTracker.Entries<UserRole>().Where(e => e.Entity.UserId == user.Id).ToList())
+            role.State = EntityState.Detached;
+        _context.Entry(user).State = EntityState.Detached;
+
+        return await _context.Users
+            .Include(u => u.UserRoles)
+            .FirstOrDefaultAsync(u => u.Id == user.Id, cancellationToken)
+            ?? throw new EntityNotFoundException("User", user.Id);
+    }
+
     private static bool IsActiveAdmin(User user) =>
         user.IsActive && user.UserRoles.Any(r => r.Role == Role.Admin);
+
+    /// <summary>From the database, not from a copy this request has already loaded.</summary>
+    private Task<bool> IsActiveAdminNowAsync(Guid userId, CancellationToken cancellationToken) =>
+        _context.Users.AnyAsync(u => u.Id == userId && u.IsActive && u.UserRoles.Any(r => r.Role == Role.Admin),
+            cancellationToken);
 
     private static readonly TimeSpan AdminLockTimeout = TimeSpan.FromSeconds(5);
 
@@ -376,8 +403,9 @@ public class UserManagementService : IUserManagementService
     /// the household's lock, for the caller to hold until the change is saved.
     /// </summary>
     /// <remarks>
-    /// Only this path takes the lock: a member who is active now. The cloud's seat check takes the
-    /// same lock around reactivating a member who isn't, and then calls in here, so the two never nest.
+    /// An update takes the lock only here, for a member who is active now. The cloud's seat check takes
+    /// the same lock around reactivating a member who isn't, and then calls in, so the two never nest.
+    /// A removal always takes it; the seat check doesn't wrap removals.
     /// </remarks>
     private async Task<IAsyncDisposable> EnsureAnotherActiveAdminAsync(User user, CancellationToken cancellationToken)
     {
