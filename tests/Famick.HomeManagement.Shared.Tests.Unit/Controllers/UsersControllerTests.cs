@@ -365,6 +365,8 @@ public class UsersControllerTests
         var memberId = Guid.NewGuid();
         var calls = new List<string>();
 
+        _mockUserManagementService.Setup(s => s.EnsureCanDeleteUserAsync(memberId, adminId, It.IsAny<CancellationToken>()))
+            .Callback(() => calls.Add("check")).Returns(Task.CompletedTask);
         _memberExports.Setup(e => e.SendToMemberAsync(memberId, adminId, It.IsAny<CancellationToken>()))
             .Callback(() => calls.Add("export")).Returns(Task.CompletedTask);
         _mockUserManagementService.Setup(s => s.DeleteUserAsync(memberId, adminId, It.IsAny<CancellationToken>()))
@@ -373,7 +375,7 @@ public class UsersControllerTests
         var result = await _controller.Delete(memberId, sendDataExport: true, CancellationToken.None);
 
         result.Should().BeOfType<NoContentResult>();
-        calls.Should().Equal("export", "delete");
+        calls.Should().Equal("check", "export", "delete");
     }
 
     [Fact]
@@ -393,13 +395,34 @@ public class UsersControllerTests
     }
 
     [Fact]
-    public async Task Delete_Self_IsRefusedBeforeAnythingIsEmailed()
+    public async Task Delete_ThatWouldBeRefused_EmailsNothing()
     {
         var adminId = SignIn();
+        var memberId = Guid.NewGuid();
+        _mockUserManagementService.Setup(s => s.EnsureCanDeleteUserAsync(memberId, adminId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new BusinessRuleViolationException("LastAdmin", "A household needs at least one admin."));
 
-        var result = await _controller.Delete(adminId, sendDataExport: true, CancellationToken.None);
+        var result = await _controller.Delete(memberId, sendDataExport: true, CancellationToken.None);
 
-        result.Should().BeOfType<BadRequestObjectResult>();
+        result.Should().BeOfType<BadRequestObjectResult>()
+            .Which.Value.Should().BeEquivalentTo(new { error_message = "A household needs at least one admin." });
+        _memberExports.Verify(
+            e => e.SendToMemberAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        _mockUserManagementService.Verify(
+            s => s.DeleteUserAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Delete_OfAMemberWhoIsGone_EmailsNothing()
+    {
+        var adminId = SignIn();
+        var memberId = Guid.NewGuid();
+        _mockUserManagementService.Setup(s => s.EnsureCanDeleteUserAsync(memberId, adminId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new EntityNotFoundException("User", memberId));
+
+        var result = await _controller.Delete(memberId, sendDataExport: true, CancellationToken.None);
+
+        result.Should().BeOfType<NotFoundObjectResult>();
         _memberExports.Verify(
             e => e.SendToMemberAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
     }
@@ -415,6 +438,9 @@ public class UsersControllerTests
         _memberExports.Verify(
             e => e.SendToMemberAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
         _mockUserManagementService.Verify(s => s.DeleteUserAsync(memberId, adminId, It.IsAny<CancellationToken>()), Times.Once);
+        // The delete makes the same checks; the early one only guards the email.
+        _mockUserManagementService.Verify(
+            s => s.EnsureCanDeleteUserAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     #endregion

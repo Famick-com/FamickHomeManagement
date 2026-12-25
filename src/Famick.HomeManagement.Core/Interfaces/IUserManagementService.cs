@@ -32,6 +32,13 @@ public interface IUserManagementService
     Task<ManagedUserDto> UpdateUserAsync(Guid userId, UpdateUserRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Throws as <see cref="DeleteUserAsync"/> would if <paramref name="currentUserId"/> could not remove
+    /// <paramref name="userId"/> now, without removing them. For work that has to come before the removal,
+    /// such as emailing the member their data, so a refused removal does not do it first.
+    /// </summary>
+    Task EnsureCanDeleteUserAsync(Guid userId, Guid currentUserId, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Delete a user. Cannot delete the current user.
     /// </summary>
     /// <param name="userId">ID of user to delete</param>

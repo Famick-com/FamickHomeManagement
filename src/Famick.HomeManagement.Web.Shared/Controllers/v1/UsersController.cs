@@ -256,13 +256,13 @@ public class UsersController : ApiControllerBase
 
         try
         {
-            // Checked here as well as by the delete, so a refused removal does not first email
-            // somebody their data as though they had been removed.
-            if (id == CurrentUserId)
-                throw new BusinessRuleViolationException("CannotDeleteSelf", "You cannot delete your own account");
-
             if (sendDataExport)
+            {
+                // Checked first as well as by the delete, so a refused removal does not first email
+                // somebody their data as though they had been removed.
+                await _userManagementService.EnsureCanDeleteUserAsync(id, CurrentUserId, cancellationToken);
                 await _memberExports.SendToMemberAsync(id, CurrentUserId, cancellationToken);
+            }
 
             await _userManagementService.DeleteUserAsync(id, CurrentUserId, cancellationToken);
             return NoContent();

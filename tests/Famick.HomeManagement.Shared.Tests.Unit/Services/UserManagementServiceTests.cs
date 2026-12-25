@@ -701,6 +701,8 @@ public class UserManagementServiceTests : IDisposable
         var updated = await Service(mailConfigured: false).UpdateUserAsync(ann, change);
 
         updated.Roles.Should().Equal(change.Roles);
+        updated.IsActive.Should().Be(change.IsActive);
+        (await _context.Users.AsNoTracking().SingleAsync(u => u.Id == ann)).IsActive.Should().Be(change.IsActive);
     }
 
     [Fact]
@@ -712,6 +714,42 @@ public class UserManagementServiceTests : IDisposable
         var update = () => Service(mailConfigured: false).UpdateUserAsync(ann, Change(Role.Editor));
 
         await update.Should().ThrowAsync<BusinessRuleViolationException>();
+    }
+
+    [Fact]
+    public async Task An_admin_whose_deletion_is_pending_does_not_count()
+    {
+        // The purge will remove them.
+        var ann = await AddMemberAsync("ann@example.com", Role.Admin);
+        var bob = await AddMemberAsync("bob@example.com", Role.Admin);
+        await RequestDeletionAsync(bob);
+
+        var update = () => Service(mailConfigured: false).UpdateUserAsync(ann, Change(Role.Editor));
+        var check = () => Service(mailConfigured: false).EnsureCanDeleteUserAsync(ann, currentUserId: bob);
+        var delete = () => Service(mailConfigured: false).DeleteUserAsync(ann, currentUserId: bob);
+
+        await update.Should().ThrowAsync<BusinessRuleViolationException>();
+        await check.Should().ThrowAsync<BusinessRuleViolationException>();
+        await delete.Should().ThrowAsync<BusinessRuleViolationException>();
+    }
+
+    [Fact]
+    public async Task An_admin_can_step_down_while_another_who_is_staying_remains()
+    {
+        var ann = await AddMemberAsync("ann@example.com", Role.Admin);
+        var bob = await AddMemberAsync("bob@example.com", Role.Admin);
+        await AddMemberAsync("cat@example.com", Role.Admin);
+        await RequestDeletionAsync(bob);
+
+        var updated = await Service(mailConfigured: false).UpdateUserAsync(ann, Change(Role.Editor));
+
+        updated.Roles.Should().Equal(Role.Editor);
+    }
+
+    private async Task RequestDeletionAsync(Guid userId)
+    {
+        (await _context.Users.SingleAsync(u => u.Id == userId)).DeletionRequestedAt = DateTime.UtcNow;
+        await _context.SaveChangesAsync();
     }
 
     [Fact]
@@ -752,6 +790,43 @@ public class UserManagementServiceTests : IDisposable
         await delete.Should().ThrowAsync<BusinessRuleViolationException>();
         (await _context.Users.AnyAsync(u => u.Id == ann)).Should().BeTrue();
         VerifyAccessTokensLeftAlone();
+    }
+
+    [Fact]
+    public async Task Removing_the_last_admin_is_refused_before_it_is_tried()
+    {
+        var ann = await AddMemberAsync("ann@example.com", Role.Admin);
+
+        var check = () => Service(mailConfigured: false).EnsureCanDeleteUserAsync(ann, currentUserId: Guid.NewGuid());
+
+        (await check.Should().ThrowAsync<BusinessRuleViolationException>())
+            .Which.Message.Should().Be("A household needs at least one admin.");
+    }
+
+    [Fact]
+    public async Task Checking_an_allowed_removal_changes_nothing()
+    {
+        var ann = await AddMemberAsync("ann@example.com", Role.Admin);
+        var bob = await AddMemberAsync("bob@example.com", Role.Admin);
+
+        await Service(mailConfigured: false).EnsureCanDeleteUserAsync(bob, currentUserId: ann);
+
+        (await _context.Users.AnyAsync(u => u.Id == bob)).Should().BeTrue();
+        VerifyAccessTokensLeftAlone();
+        _locks.Verify(l => l.AcquireTenantLockAsync(It.IsAny<Guid>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task Removing_yourself_or_nobody_is_refused_before_it_is_tried()
+    {
+        var ann = await AddMemberAsync("ann@example.com", Role.Admin);
+
+        var self = () => Service(mailConfigured: false).EnsureCanDeleteUserAsync(ann, currentUserId: ann);
+        var nobody = () => Service(mailConfigured: false).EnsureCanDeleteUserAsync(Guid.NewGuid(), currentUserId: ann);
+
+        await self.Should().ThrowAsync<BusinessRuleViolationException>();
+        await nobody.Should().ThrowAsync<EntityNotFoundException>();
     }
 
     [Fact]

@@ -228,21 +228,18 @@ public class UserManagementService : IUserManagementService
     }
 
     /// <inheritdoc />
+    public async Task EnsureCanDeleteUserAsync(Guid userId, Guid currentUserId, CancellationToken cancellationToken = default)
+    {
+        var user = await LoadUserToDeleteAsync(userId, currentUserId, cancellationToken);
+
+        if (IsActiveAdmin(user) && !await AnotherActiveAdminExistsAsync(user, cancellationToken))
+            throw LastAdmin();
+    }
+
+    /// <inheritdoc />
     public async Task DeleteUserAsync(Guid userId, Guid currentUserId, CancellationToken cancellationToken = default)
     {
-        if (userId == currentUserId)
-        {
-            throw new BusinessRuleViolationException("CannotDeleteSelf", "You cannot delete your own account");
-        }
-
-        var user = await _context.Users
-            .Include(u => u.UserRoles)
-            .FirstOrDefaultAsync(u => u.Id == userId, cancellationToken);
-
-        if (user == null)
-        {
-            throw new EntityNotFoundException("User", userId);
-        }
+        var user = await LoadUserToDeleteAsync(userId, currentUserId, cancellationToken);
 
         HouseholdMemberDeparture.WithdrawnFiles withdrawnFiles;
         // Held until the removal is saved, not through the file cleanup after it.
@@ -355,6 +352,19 @@ public class UserManagementService : IUserManagementService
         };
     }
 
+    private async Task<User> LoadUserToDeleteAsync(Guid userId, Guid currentUserId, CancellationToken cancellationToken)
+    {
+        if (userId == currentUserId)
+        {
+            throw new BusinessRuleViolationException("CannotDeleteSelf", "You cannot delete your own account");
+        }
+
+        return await _context.Users
+            .Include(u => u.UserRoles)
+            .FirstOrDefaultAsync(u => u.Id == userId, cancellationToken)
+            ?? throw new EntityNotFoundException("User", userId);
+    }
+
     private static bool IsActiveAdmin(User user) =>
         user.IsActive && user.UserRoles.Any(r => r.Role == Role.Admin);
 
@@ -374,12 +384,8 @@ public class UserManagementService : IUserManagementService
         var householdLock = await _advisoryLocks.AcquireTenantLockAsync(user.TenantId, AdminLockTimeout, cancellationToken);
         try
         {
-            var another = await _context.UserRoles
-                .AnyAsync(r => r.TenantId == user.TenantId && r.Role == Role.Admin && r.UserId != user.Id && r.User.IsActive,
-                    cancellationToken);
-
-            if (!another)
-                throw new BusinessRuleViolationException("LastAdmin", "A household needs at least one admin.");
+            if (!await AnotherActiveAdminExistsAsync(user, cancellationToken))
+                throw LastAdmin();
 
             return householdLock;
         }
@@ -389,6 +395,18 @@ public class UserManagementService : IUserManagementService
             throw;
         }
     }
+
+    /// <remarks>
+    /// A member whose own deletion is pending isn't counted, since the purge will remove them.
+    /// </remarks>
+    private Task<bool> AnotherActiveAdminExistsAsync(User user, CancellationToken cancellationToken) =>
+        _context.UserRoles.AnyAsync(
+            r => r.TenantId == user.TenantId && r.Role == Role.Admin && r.UserId != user.Id
+                 && r.User.IsActive && r.User.DeletionRequestedAt == null,
+            cancellationToken);
+
+    private static BusinessRuleViolationException LastAdmin() =>
+        new("LastAdmin", "A household needs at least one admin.");
 
     /// <summary>
     /// Refuses the access tokens already issued to <paramref name="userId"/>. One second ahead because
