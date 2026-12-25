@@ -9,6 +9,7 @@ using Famick.HomeManagement.Messaging.DTOs;
 using Famick.HomeManagement.Messaging.Interfaces;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.Logging;
 using Moq;
@@ -27,6 +28,7 @@ public class AccountDeletionServiceTests : IDisposable
     private readonly HomeManagementDbContext _context;
     private readonly Mock<IJwtMinIatService> _jwtMinIat = new();
     private readonly Mock<IMessageService> _messages = new();
+    private readonly FailingDeviceRemovals _deviceRemovals = new();
     private readonly AccountDeletionService _service;
 
     private readonly Guid _tenantId = Guid.NewGuid();
@@ -37,6 +39,7 @@ public class AccountDeletionServiceTests : IDisposable
     {
         var options = new DbContextOptionsBuilder<HomeManagementDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .AddInterceptors(_deviceRemovals)
             .Options;
 
         _context = new HomeManagementDbContext(options);
@@ -155,6 +158,76 @@ public class AccountDeletionServiceTests : IDisposable
 
         _jwtMinIat.Verify(s => s.BumpAsync(_adminId, It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Once);
         _jwtMinIat.Verify(s => s.BumpAsync(_memberId, It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    private async Task<UserDeviceToken> PhoneAsync(Guid userId)
+    {
+        var session = Guid.NewGuid();
+        _context.RefreshTokens.Add(new RefreshToken
+        {
+            Id = Guid.NewGuid(), TenantId = _tenantId, UserId = userId, TokenHash = $"hash-{session}",
+            FamilyId = session, ExpiresAt = DateTime.UtcNow.AddDays(7)
+        });
+        var phone = new UserDeviceToken
+        {
+            Id = Guid.NewGuid(), TenantId = _tenantId, UserId = userId, Token = $"apns-{session}",
+            Platform = DevicePlatform.iOS, SessionId = session
+        };
+        _context.UserDeviceTokens.Add(phone);
+        await _context.SaveChangesAsync();
+        return phone;
+    }
+
+    [Fact]
+    public async Task RequestingUnregistersTheMembersPhonesFromPush()
+    {
+        // The phone can't do it itself: its session is revoked before it gets the chance.
+        await PhoneAsync(_memberId);
+        var adminsPhone = await PhoneAsync(_adminId);
+
+        await _service.RequestAsync(_memberId);
+
+        (await _context.UserDeviceTokens.ToListAsync())
+            .Should().ContainSingle().Which.Id.Should().Be(adminsPhone.Id, "the other member is untouched");
+    }
+
+    /// <summary>Fails a save that removes a device, once <see cref="Fail"/> is set.</summary>
+    private sealed class FailingDeviceRemovals : SaveChangesInterceptor
+    {
+        public bool Fail { get; set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (Fail && eventData.Context!.ChangeTracker.Entries<UserDeviceToken>().Any(e => e.State == EntityState.Deleted))
+                throw new DbUpdateException("device removal failed");
+            return base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task APhoneThatWontUnregisterDoesNotStopTheRequest()
+    {
+        // Whichever member comes first, the one after still loses their session.
+        await PhoneAsync(_adminId);
+        await PhoneAsync(_memberId);
+        _deviceRemovals.Fail = true;
+
+        await _service.RequestAsync(_adminId);
+
+        (await _context.RefreshTokens.AnyAsync(t => !t.IsRevoked)).Should().BeFalse();
+        SentMessages().Select(m => m.Email).Should().Contain("member@example.com");
+    }
+
+    [Fact]
+    public async Task AdminRequestUnregistersEveryMembersPhones()
+    {
+        await PhoneAsync(_adminId);
+        await PhoneAsync(_memberId);
+
+        await _service.RequestAsync(_adminId);
+
+        (await _context.UserDeviceTokens.ToListAsync()).Should().BeEmpty();
     }
 
     // ---------- cancelling ----------
