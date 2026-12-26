@@ -11,6 +11,6 @@ This link stops working on {{ExpiresOn}}, after which the archive is deleted fro
 {{#HasMissingFiles}}
 {{MissingFileCount}} referenced {{#HasOneMissingFile}}file{{/HasOneMissingFile}}{{^HasOneMissingFile}}files{{/HasOneMissingFile}} could not be included. They are listed by name in the archive's manifest.json, under "missingFiles", with the reason for each. Everything else is present.
 {{/HasMissingFiles}}
-The archive is a zip file. Your records are in data/ as one JSON object per line{{#FileCount}}, your photos and documents are in files/{{/FileCount}}, and readable/ holds copies of your contacts and calendar in formats other apps can open.
+The archive is a zip file. manifest.json lists what's inside, and your records are in data/ as one JSON object per line{{#FileCount}}, with your photos and documents in files/{{/FileCount}}.
 
 For your own security, the archive does not contain passwords, sign-in credentials, or the tokens that link your account to other services.

@@ -16,6 +16,6 @@
 <p><strong>{{MissingFileCount}} referenced {{#HasOneMissingFile}}file{{/HasOneMissingFile}}{{^HasOneMissingFile}}files{{/HasOneMissingFile}} could not be included.</strong> They are listed by name in the archive's <code>manifest.json</code>, under <code>missingFiles</code>, with the reason for each. Everything else is present.</p>
 {{/HasMissingFiles}}
 
-<p>The archive is a zip file. Your records are in <code>data/</code> as one JSON object per line{{#FileCount}}, your photos and documents are in <code>files/</code>{{/FileCount}}, and <code>readable/</code> holds copies of your contacts and calendar in formats other apps can open.</p>
+<p>The archive is a zip file. <code>manifest.json</code> lists what's inside, and your records are in <code>data/</code> as one JSON object per line{{#FileCount}}, with your photos and documents in <code>files/</code>{{/FileCount}}.</p>
 
 <p>For your own security, the archive does not contain passwords, sign-in credentials, or the tokens that link your account to other services.</p>
