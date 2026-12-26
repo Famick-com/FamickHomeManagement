@@ -1,4 +1,5 @@
 @page "/shares/add/{Token}"
+@using Famick.HomeManagement.Core.Helpers
 @attribute [Authorize]
 @inject IApiClient ApiClient
 @inject ISnackbar Snackbar
@@ -35,7 +36,7 @@
                     </MudChip>
                     <MudText Typo="Typo.h5">@_preview.Item.Name</MudText>
                     <MudText Typo="Typo.body2" Color="Color.Secondary">
-                        @L["sharing.add.sharedBy", _preview.Item.SharedByHouseholdName]
+                        @L["sharing.add.sharedBy", HouseholdNames.TheHousehold(_preview.Item.SharedByHouseholdName)]
                     </MudText>
                     @if (_preview.SingleUse)
                     {
