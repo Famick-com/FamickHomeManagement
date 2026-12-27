@@ -38,6 +38,9 @@ public sealed class SharedLinkItem
 
     /// <summary>For a contact, a name for a new household to add them to: their last name, or their company.</summary>
     public string? SuggestedHouseholdName { get; set; }
+
+    /// <summary>A contact that is a business: it is added as a business of its own, in no household.</summary>
+    public bool IsBusiness { get; set; }
 }
 
 /// <summary>
