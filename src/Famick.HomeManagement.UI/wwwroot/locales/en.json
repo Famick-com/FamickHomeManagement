@@ -226,7 +226,7 @@
       "deleteHousehold": "Delete household",
       "confirmUserTitle": "Delete your account?",
       "confirmHouseholdTitle": "Delete this household?",
-      "whatHappens": "Everything in the household goes: inventory, shopping lists, recipes, contacts, calendar, equipment, vehicles and documents.",
+      "whatHappens": "Everything in the household goes: inventory, shopping lists, recipes, contacts, calendar, equipment and documents.",
       "graceExplained": "Nothing is deleted straight away. You have 30 days to change your mind, and simply signing back in during that time cancels the deletion.",
       "typeToConfirm": "Type {0} to confirm",
       "scheduled": "Deletion scheduled for {0}. Sign in again before then to cancel it.",
@@ -1644,7 +1644,23 @@
     "emails": "Emails",
     "socialMedia": "Social Media",
     "relationships": "Relationships",
+    "placement": {
+      "title": "Add a contact",
+      "prompt": "Where does this person go?",
+      "myHousehold": "In my household, as one of its members",
+      "existing": "In a household or business I already have",
+      "new": "In a new household or business",
+      "search": "Search households and businesses",
+      "householdName": "Household name",
+      "businessName": "Business name",
+      "continue": "Continue",
+      "intoNewHousehold": "Goes in a new household: {0}",
+      "intoNewBusiness": "Goes in a new business: {0}",
+      "intoGroup": "Goes in {0}",
+      "invalid": "This link names a household or business that can't be created. Go back to Contacts and use Add Contact."
+    },
     "auditLog": {
+      "title": "History",
       "none": "No history available",
       "by": "by",
       "viewChanges": "View Changes",
@@ -2900,6 +2916,7 @@
       "product": "Product",
       "meal": "Meal",
       "contact": "Contact",
+      "connect": "Household link",
       "item": "Item"
     },
     "add": {
@@ -2940,6 +2957,7 @@
       "rateLimited": "Too many requests. Please try again shortly.",
       "stepUpRequired": "Confirm it's you to continue.",
       "managedElsewhere": "Another household keeps this contact up to date, so only they can share it.",
+      "editAccessRequired": "You need edit access to add items to your household.",
       "failed": "Something went wrong. Please try again."
     },
     "send": {
@@ -2970,7 +2988,8 @@
         "planRequiredNamed": "Sharing this kind of item needs the {0} plan.",
         "planExpired": "Your subscription has expired. Renew it to send links.",
         "tooLarge": "This item is too large to share.",
-        "managedElsewhere": "Another household keeps this contact up to date, so only they can share it."
+        "managedElsewhere": "Another household keeps this contact up to date, so only they can share it.",
+        "editAccessRequired": "You need edit access to share items."
       }
     },
     "status": {
@@ -3011,7 +3030,7 @@
   "dataPortability": {
     "export": {
       "title": "Download your data",
-      "description": "Build a copy of your household's records — inventory, lists, recipes, contacts, calendar, chores, equipment and vehicles — along with your photos and documents.",
+      "description": "Build a copy of your household's records — inventory, lists, recipes, contacts, calendar, chores and equipment — along with your photos and documents.",
       "start": "Build my archive",
       "rebuild": "Build a fresh one",
       "building": "Building your archive…",

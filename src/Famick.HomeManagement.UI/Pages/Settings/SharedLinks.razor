@@ -44,7 +44,16 @@
             </HeaderContent>
             <RowTemplate>
                 <MudTd DataLabel="@L["sharing.myLinks.item"]">
-                    <MudLink Href="@SharedItemLinks.ItemRoute(context.Kind, context.ItemId)">@context.ItemName</MudLink>
+                    @if (context.Kind == SharedItemKind.Connect)
+                    {
+                        @* Served by the server rather than this app: a target keeps the router out of it, so
+                           the page is loaded, and it stays a real link for the keyboard. *@
+                        <MudLink Href="@LinkedHouseholds.SettingsRoute" Target="_top">@context.ItemName</MudLink>
+                    }
+                    else
+                    {
+                        <MudLink Href="@SharedItemLinks.ItemRoute(context.Kind, context.ItemId)">@context.ItemName</MudLink>
+                    }
                 </MudTd>
                 <MudTd DataLabel="@L["sharing.myLinks.kind"]">@L[SharedItemLinks.KindKey(context.Kind)]</MudTd>
                 <MudTd DataLabel="@L["sharing.myLinks.status"]">

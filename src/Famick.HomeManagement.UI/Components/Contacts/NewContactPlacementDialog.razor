@@ -1,0 +1,145 @@
+@inject IApiClient ApiClient
+@inject ILocalizer L
+@using Famick.HomeManagement.Core.DTOs.Contacts
+@using Famick.HomeManagement.Core.Interfaces
+@using Famick.HomeManagement.Domain.Enums
+
+@* Where a new contact goes, asked before the form opens. Every person sits in a household or a
+   business, and one saved with neither lands in this household as a member, so nothing is chosen
+   for them. A new household or business is only named here: the contact page creates it when the
+   person is saved, so backing out here or on the form creates nothing. *@
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">@L["contacts.placement.title"]</MudText>
+    </TitleContent>
+    <DialogContent>
+        @if (_isLoading)
+        {
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+        }
+        else
+        {
+            <MudStack Spacing="2">
+                <MudText Typo="Typo.body2">@L["contacts.placement.prompt"]</MudText>
+                <MudRadioGroup T="PlacementChoice?" @bind-Value="_choice">
+                    @if (_household != null)
+                    {
+                        <MudRadio T="PlacementChoice?" Value="@PlacementChoice.MyHousehold" Color="Color.Primary">
+                            @L["contacts.placement.myHousehold"]
+                        </MudRadio>
+                    }
+                    <MudRadio T="PlacementChoice?" Value="@PlacementChoice.Existing" Color="Color.Primary">
+                        @L["contacts.placement.existing"]
+                    </MudRadio>
+                    <MudRadio T="PlacementChoice?" Value="@PlacementChoice.New" Color="Color.Primary">
+                        @L["contacts.placement.new"]
+                    </MudRadio>
+                </MudRadioGroup>
+
+                @if (_choice == PlacementChoice.Existing)
+                {
+                    <MudAutocomplete T="ContactGroupSummaryDto" @bind-Value="_existing"
+                                     Label="@L["contacts.placement.search"]"
+                                     SearchFunc="SearchAsync"
+                                     ToStringFunc="@(g => g?.GroupName ?? string.Empty)"
+                                     Variant="Variant.Outlined"
+                                     Margin="Margin.Dense"
+                                     ResetValueOnEmptyText="true" />
+                }
+                else if (_choice == PlacementChoice.New)
+                {
+                    <MudChipSet T="ContactType" @bind-SelectedValue="_newType" SelectionMode="SelectionMode.SingleSelection" CheckMark="true" Mandatory="true">
+                        <MudChip T="ContactType" Value="@ContactType.Household">@L["contact.groups.household"]</MudChip>
+                        <MudChip T="ContactType" Value="@ContactType.Business">@L["contact.groups.business"]</MudChip>
+                    </MudChipSet>
+                    <MudTextField @bind-Value="_newName"
+                                  Label="@(_newType == ContactType.Business ? L["contacts.placement.businessName"] : L["contacts.placement.householdName"])"
+                                  Variant="Variant.Outlined"
+                                  Margin="Margin.Dense"
+                                  Immediate="true"
+                                  MaxLength="@NewContactPlacement.MaxNameLength" />
+                }
+            </MudStack>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">@L["common.cancel"]</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit" Disabled="@(!CanContinue)">
+            @L["contacts.placement.continue"]
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = null!;
+
+    private enum PlacementChoice { MyHousehold, Existing, New }
+
+    private bool _isLoading = true;
+    private PlacementChoice? _choice;
+    private ContactDto? _household;
+    private ContactGroupSummaryDto? _existing;
+    private ContactType _newType = ContactType.Household;
+    private string _newName = string.Empty;
+
+    private bool CanContinue => _choice switch
+    {
+        PlacementChoice.MyHousehold => _household != null,
+        PlacementChoice.Existing => _existing != null,
+        PlacementChoice.New => !string.IsNullOrWhiteSpace(_newName),
+        _ => false
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Without it the other two choices still work; the household's own card is simply not offered.
+        try
+        {
+            var result = await ApiClient.GetAsync<ContactDto>("api/v1/contacts/groups/my-household");
+            _household = result.IsSuccess ? result.Data : null;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException)
+        {
+            _household = null;
+        }
+        finally
+        {
+            _isLoading = false;
+        }
+    }
+
+    // Searched on the server: a household can have more households and businesses than one page holds.
+    private async Task<IEnumerable<ContactGroupSummaryDto>> SearchAsync(string? text, CancellationToken ct)
+    {
+        var query = "isActive=true&pageSize=20";
+        if (!string.IsNullOrWhiteSpace(text))
+            query += $"&searchTerm={Uri.EscapeDataString(text.Trim())}";
+        try
+        {
+            var result = await ApiClient.GetAsync<PagedResult<ContactGroupSummaryDto>>($"{SharedItemLinks.HouseholdsEndpoint}?{query}");
+            return result.IsSuccess && result.Data != null
+                ? result.Data.Items.Where(g => !g.IsTenantHousehold)
+                : [];
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException)
+        {
+            return [];
+        }
+    }
+
+    private void Submit()
+    {
+        if (!CanContinue) return;
+
+        var placement = _choice switch
+        {
+            PlacementChoice.MyHousehold => NewContactPlacement.In(_household!.Id),
+            PlacementChoice.Existing => NewContactPlacement.In(_existing!.Id),
+            _ => NewContactPlacement.InNew(_newType, _newName.Trim())
+        };
+        MudDialog.Close(DialogResult.Ok(placement));
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+}

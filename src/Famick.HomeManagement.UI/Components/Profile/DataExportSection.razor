@@ -272,7 +272,7 @@ else if (_capabilities is { ExportSupported: true })
     }
 
     private string FormatDate(DateTime? value) =>
-        value?.ToLocalTime().ToString("d MMMM yyyy") ?? string.Empty;
+        value?.ToLocalTime().ToString("MMMM d, yyyy") ?? string.Empty;
 
     private static string DescribeSize(long bytes) => bytes switch
     {

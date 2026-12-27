@@ -120,6 +120,12 @@
                                    Variant="Variant.Outlined"
                                    OnClick="OpenExportAddressesDialog" />
                 </MudTooltip>
+                <MudTooltip Text="@(CanEdit ? L["contacts.manageTags"] : L["common.viewerNoPermission"])">
+                    <MudIconButton Icon="@Icons.Material.Filled.Label"
+                                   Variant="Variant.Outlined"
+                                   OnClick="NavigateToTags"
+                                   Disabled="@(!CanEdit)" />
+                </MudTooltip>
                 @if (_viewMode == "groups" && CanEdit)
                 {
                     <MudIconButton Icon="@Icons.Material.Filled.GroupAdd"
@@ -573,9 +579,18 @@
             new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
     }
 
-    private void NavigateToNewContact()
+    // Every person sits in a household or a business; one saved with neither would land in this
+    // household as a member, so ask where they go first.
+    private async Task NavigateToNewContact()
     {
-        Navigation.NavTo("/contacts/new");
+        var dialog = await DialogService.ShowAsync<NewContactPlacementDialog>(
+            L["contacts.placement.title"],
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: NewContactPlacement placement })
+        {
+            Navigation.NavTo(placement.Route);
+        }
     }
 
     private void NavigateToContact(Guid id)

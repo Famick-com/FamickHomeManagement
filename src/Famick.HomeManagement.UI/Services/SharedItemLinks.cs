@@ -10,7 +10,9 @@ public enum SharedItemKind
     Recipe = 0,
     Product = 1,
     Meal = 2,
-    Contact = 3
+    Contact = 3,
+    /// <summary>A link that asks another household to link with this one. Listed with the rest, as that's where it's revoked.</summary>
+    Connect = 4
 }
 
 /// <summary>A share link's item, as anyone holding the link sees it.</summary>
@@ -146,6 +148,8 @@ public enum SharedLinkProblem
     StepUpRequired,
     /// <summary>A contact that a linked household keeps up to date, which only that household shares.</summary>
     ManagedElsewhere,
+    /// <summary>The member is a Viewer, who can't add to the household.</summary>
+    EditAccessRequired,
     Failed
 }
 
@@ -319,6 +323,8 @@ public static class SharedItemLinks
         "SHARE_CONTACT_MANAGED_ELSEWHERE" => SharedLinkProblem.ManagedElsewhere,
         // A server without share links has no such route.
         _ when result.StatusCode == 404 => SharedLinkProblem.NotFound,
+        // A Viewer: the editor-only routes refuse by policy, with an empty body. Other 403s carry a code.
+        _ when result.StatusCode == 403 && string.IsNullOrEmpty(result.ErrorCode) => SharedLinkProblem.EditAccessRequired,
         _ when result.StatusCode == 429 => SharedLinkProblem.RateLimited,
         _ => SharedLinkProblem.Failed
     };
@@ -341,6 +347,7 @@ public static class SharedItemLinks
         SharedItemKind.Product => $"/products/{itemId}",
         SharedItemKind.Meal => $"/meals/{itemId}",
         SharedItemKind.Contact => $"/contacts/{itemId}",
+        SharedItemKind.Connect => LinkedHouseholds.SettingsRoute,
         _ => "/"
     };
 
@@ -351,6 +358,7 @@ public static class SharedItemLinks
         SharedItemKind.Product => "sharing.kinds.product",
         SharedItemKind.Meal => "sharing.kinds.meal",
         SharedItemKind.Contact => "sharing.kinds.contact",
+        SharedItemKind.Connect => "sharing.kinds.connect",
         _ => "sharing.kinds.item"
     };
 
@@ -370,6 +378,7 @@ public static class SharedItemLinks
         SharedLinkProblem.ManagedElsewhere => "sharing.send.problems.managedElsewhere",
         SharedLinkProblem.RateLimited => "sharing.problems.rateLimited",
         SharedLinkProblem.StepUpRequired => "sharing.problems.stepUpRequired",
+        SharedLinkProblem.EditAccessRequired => "sharing.send.problems.editAccessRequired",
         _ => "sharing.problems.failed"
     };
 
