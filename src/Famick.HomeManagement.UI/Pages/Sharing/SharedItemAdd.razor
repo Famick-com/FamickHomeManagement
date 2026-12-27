@@ -45,7 +45,7 @@
                     <MudText Typo="Typo.body2">@L["sharing.add.explain"]</MudText>
                 </MudStack>
             </MudCardContent>
-            @if (IsContact)
+            @if (AsksWhere)
             {
                 <MudCardContent Class="pt-0">
                     <MudText Typo="Typo.subtitle2" Class="mb-1">@L["sharing.add.placement.title", _preview.Item.Name]</MudText>
@@ -150,8 +150,11 @@
 
     private bool IsContact => _preview?.Item.Kind == SharedItemKind.Contact;
 
-    /// <summary>Whether a contact has somewhere to go; anything else always does.</summary>
-    private bool Chosen => !IsContact || _destination switch
+    /// <summary>A person, who goes in a household. A business is one of its own, and nothing else has one.</summary>
+    private bool AsksWhere => IsContact && !_preview!.Item.IsBusiness;
+
+    /// <summary>Whether a person has somewhere to go; anything else always does.</summary>
+    private bool Chosen => !AsksWhere || _destination switch
     {
         // As the server has it: a name needs something to read, not just spaces or symbols.
         Destination.NewHousehold => _newHouseholdName.Any(char.IsLetterOrDigit),
@@ -159,7 +162,7 @@
         _ => true
     };
 
-    private SharedContactPlacement? Placement => !IsContact ? null : _destination switch
+    private SharedContactPlacement? Placement => !AsksWhere ? null : _destination switch
     {
         Destination.NewHousehold => new SharedContactPlacement(NewHouseholdName: _newHouseholdName.Trim()),
         Destination.ExistingHousehold when _household != null => new SharedContactPlacement(HouseholdId: _household.Id),
@@ -194,7 +197,7 @@
         if (read != _latestRead)
             return;
 
-        if (loaded.Preview is { Item.Kind: SharedItemKind.Contact } contact)
+        if (loaded.Preview is { Item: { Kind: SharedItemKind.Contact, IsBusiness: false } } contact)
         {
             _newHouseholdName = contact.Item.SuggestedHouseholdName ?? contact.Item.Name;
 
