@@ -1655,7 +1655,9 @@
       "businessName": "Business name",
       "continue": "Continue",
       "intoNewHousehold": "Goes in a new household: {0}",
-      "intoNewBusiness": "Goes in a new business: {0}"
+      "intoNewBusiness": "Goes in a new business: {0}",
+      "intoGroup": "Goes in {0}",
+      "invalid": "This link names a household or business that can't be created. Go back to Contacts and use Add Contact."
     },
     "auditLog": {
       "title": "History",
