@@ -4,6 +4,7 @@
 @inject ISnackbar Snackbar
 @inject ILocalizer L
 @inject IDialogService DialogService
+@inject NavigationManager Navigation
 
 @* The links the member has sent. Only their own: a link to a private contact names it. The URLs
    themselves can't be shown again, since the server keeps only a hash of each. *@
@@ -44,7 +45,15 @@
             </HeaderContent>
             <RowTemplate>
                 <MudTd DataLabel="@L["sharing.myLinks.item"]">
-                    <MudLink Href="@SharedItemLinks.ItemRoute(context.Kind, context.ItemId)">@context.ItemName</MudLink>
+                    @if (context.Kind == SharedItemKind.Connect)
+                    {
+                        @* Served by the server rather than this app, so it is loaded rather than routed. *@
+                        <MudLink OnClick="@(() => Navigation.NavTo(LinkedHouseholds.SettingsRoute, forceLoad: true))">@context.ItemName</MudLink>
+                    }
+                    else
+                    {
+                        <MudLink Href="@SharedItemLinks.ItemRoute(context.Kind, context.ItemId)">@context.ItemName</MudLink>
+                    }
                 </MudTd>
                 <MudTd DataLabel="@L["sharing.myLinks.kind"]">@L[SharedItemLinks.KindKey(context.Kind)]</MudTd>
                 <MudTd DataLabel="@L["sharing.myLinks.status"]">

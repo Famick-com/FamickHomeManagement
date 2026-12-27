@@ -1,3 +1,4 @@
+using System.Globalization;
 using Famick.HomeManagement.Core.Configuration;
 using Famick.HomeManagement.Core.Exceptions;
 using Famick.HomeManagement.Core.Interfaces;
@@ -75,7 +76,7 @@ public sealed class MemberDataExportService(
             UserName = member.FirstName,
             HouseholdName = householdName,
             DownloadLink = storage.GetExportArchiveUrl(transfer.Id, token),
-            ExpiresOn = transfer.ExpiresAt?.ToString("d MMMM yyyy") ?? string.Empty,
+            ExpiresOn = transfer.ExpiresAt?.ToString("MMMM d, yyyy", CultureInfo.InvariantCulture) ?? string.Empty,
             ContactCount = summary.ContactCount,
         }, ct);
 

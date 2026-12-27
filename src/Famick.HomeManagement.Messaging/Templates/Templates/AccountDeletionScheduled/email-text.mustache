@@ -4,12 +4,12 @@ Hi {{UserName}},
 
 {{#IsHousehold}}{{#IsBystander}}An admin of {{HouseholdName}} has asked for the household to be deleted. This was requested on {{RequestedOn}}.
 
-On {{DeletedOn}} everything in the household will be permanently deleted - inventory, shopping lists, recipes, contacts, calendar, equipment, vehicles and documents - and you will lose access.
+On {{DeletedOn}} everything in the household will be permanently deleted - inventory, shopping lists, recipes, contacts, calendar, equipment and documents - and you will lose access.
 
 If this is not what you expected, speak to an admin of your household. Only an admin can call it off.
 {{/IsBystander}}{{^IsBystander}}You asked on {{RequestedOn}} for {{HouseholdName}} to be deleted.
 
-On {{DeletedOn}} everything in the household will be permanently deleted - inventory, shopping lists, recipes, contacts, calendar, equipment, vehicles and documents. Every member will lose access.
+On {{DeletedOn}} everything in the household will be permanently deleted - inventory, shopping lists, recipes, contacts, calendar, equipment and documents. Every member will lose access.
 
 CHANGED YOUR MIND? Signing in before {{DeletedOn}} cancels the deletion. You do not need to do anything else.
 {{/IsBystander}}{{/IsHousehold}}{{^IsHousehold}}You asked on {{RequestedOn}} for your account to be deleted.

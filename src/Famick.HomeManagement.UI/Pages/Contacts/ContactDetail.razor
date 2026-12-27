@@ -33,6 +33,13 @@
         {
             <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Filled">@L["contacts.linkedUser"]</MudChip>
         }
+        @if (IsNew && GroupIdFromQuery == null && NewGroup is { } newGroup)
+        {
+            @* Where the person goes, as Add Contact chose it, so a link can't put them somewhere unseen. *@
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.GroupAdd">
+                @string.Format(L[newGroup.Type == ContactType.Business ? "contacts.placement.intoNewBusiness" : "contacts.placement.intoNewHousehold"], newGroup.Name)
+            </MudChip>
+        }
     }
     @if (CanSendLink || CanOfferHousehold)
     {
@@ -223,7 +230,7 @@ else if (_contact is { IsGroup: true })
         </MudTabPanel>
 
         @* Audit Log Tab *@
-        <MudTabPanel Text="@L["contacts.auditLog"]" Icon="@Icons.Material.Filled.History">
+        <MudTabPanel Text="@L["contacts.auditLog.title"]" Icon="@Icons.Material.Filled.History">
             <ContactAuditLog ContactId="@(Id ?? Guid.Empty)" />
         </MudTabPanel>
     </MudTabs>
@@ -489,7 +496,7 @@ else
         </MudTabPanel>
 
         @* Audit Log Tab (Admin only) *@
-        <MudTabPanel Text="@L["contacts.auditLog"]" Icon="@Icons.Material.Filled.History" Disabled="@IsNew">
+        <MudTabPanel Text="@L["contacts.auditLog.title"]" Icon="@Icons.Material.Filled.History" Disabled="@IsNew">
             <ContactAuditLog ContactId="@(Id ?? Guid.Empty)" />
         </MudTabPanel>
     </MudTabs>
@@ -503,6 +510,19 @@ else
 
     [SupplyParameterFromQuery(Name = "groupId")]
     private Guid? GroupIdFromQuery { get; set; }
+
+    // A household or business to create for the person, named on the Contacts page's Add Contact.
+    [SupplyParameterFromQuery(Name = NewContactPlacement.NewGroupQuery)]
+    private string? NewGroupName { get; set; }
+
+    [SupplyParameterFromQuery(Name = NewContactPlacement.NewGroupTypeQuery)]
+    private string? NewGroupType { get; set; }
+
+    private (ContactType Type, string Name)? NewGroup => NewContactPlacement.NewGroupFrom(NewGroupName, NewGroupType);
+
+    // The household or business a first Save made before its contact failed, so a second Save of the
+    // same one doesn't make another. Kept with what it was made from, and cleared on every load.
+    private (Guid Id, ContactType Type, string Name)? _createdGroup;
 
     private bool IsNew => Id == null;
 
@@ -576,6 +596,7 @@ else
         _groupModel = new();
         _selectedTagIds = new();
         _linkInfo = null;
+        _createdGroup = null;
         _isLoading = true;
         try
         {
@@ -676,6 +697,27 @@ else
         {
             if (IsNew)
             {
+                var groupId = GroupIdFromQuery;
+                if (groupId == null && NewGroup is { } newGroup)
+                {
+                    if (_createdGroup is { } made && made.Type == newGroup.Type && made.Name == newGroup.Name)
+                    {
+                        groupId = made.Id;
+                    }
+                    else
+                    {
+                        var group = await ApiClient.PostAsync<CreateContactGroupRequest, ContactGroupSummaryDto>(SharedItemLinks.HouseholdsEndpoint,
+                            new CreateContactGroupRequest { ContactType = newGroup.Type, GroupName = newGroup.Name });
+                        if (!group.IsSuccess || group.Data == null)
+                        {
+                            Snackbar.Add(group.ErrorMessage ?? L["common.error"], Severity.Error);
+                            return;
+                        }
+                        _createdGroup = (group.Data.Id, newGroup.Type, newGroup.Name);
+                        groupId = group.Data.Id;
+                    }
+                }
+
                 var request = new CreateContactRequest
                 {
                     FirstName = _model.FirstName,
@@ -695,17 +737,18 @@ else
                     DeathDatePrecision = _model.DeathDatePrecision,
                     Notes = _model.Notes,
                     UseGravatar = _model.UseGravatar,
-                    ParentContactId = GroupIdFromQuery,
+                    ParentContactId = groupId,
                     Visibility = _model.Visibility
                 };
 
                 var result = await ApiClient.PostAsync<CreateContactRequest, ContactDto>("api/v1/contacts", request);
                 if (result.IsSuccess && result.Data != null)
                 {
+                    _createdGroup = null;
                     Snackbar.Add(L["contacts.created"], Severity.Success);
                     // A contact for specific people stays open, so its creator can choose them next
-                    var returnUrl = GroupIdFromQuery.HasValue && result.Data.Visibility != ContactVisibilityLevel.SharedWithUsers
-                        ? $"/contacts/{GroupIdFromQuery.Value}"
+                    var returnUrl = groupId.HasValue && result.Data.Visibility != ContactVisibilityLevel.SharedWithUsers
+                        ? $"/contacts/{groupId.Value}"
                         : $"/contacts/{result.Data.Id}";
                     Navigation.NavTo(returnUrl);
                 }

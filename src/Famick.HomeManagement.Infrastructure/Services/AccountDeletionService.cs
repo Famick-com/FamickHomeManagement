@@ -842,7 +842,7 @@ public class AccountDeletionService : IAccountDeletionService
     /// data dies, and a numeric date is read differently on either side of the Atlantic.
     /// </summary>
     private static string FormatDate(DateTime value)
-        => value.ToUniversalTime().ToString("d MMMM yyyy", CultureInfo.InvariantCulture);
+        => value.ToUniversalTime().ToString("MMMM d, yyyy", CultureInfo.InvariantCulture);
 
     /// <summary>
     /// Sends one email, treating failure as non-fatal.

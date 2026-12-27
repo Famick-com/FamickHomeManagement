@@ -30,6 +30,8 @@ public class SharedItemLinksTests
     [InlineData("SHARE_CONTACT_MANAGED_ELSEWHERE", 409, SharedLinkProblem.ManagedElsewhere)]
     [InlineData(null, 404, SharedLinkProblem.NotFound)]
     [InlineData(null, 429, SharedLinkProblem.RateLimited)]
+    [InlineData(null, 403, SharedLinkProblem.EditAccessRequired)]
+    [InlineData("TENANT_NOT_RESOLVED", 403, SharedLinkProblem.Failed)]
     [InlineData(null, 500, SharedLinkProblem.Failed)]
     public void A_refusal_is_read_from_its_code(string? code, int status, SharedLinkProblem expected)
     {
@@ -314,6 +316,14 @@ public class SharedItemLinksTests
         var id = Guid.NewGuid();
 
         SharedItemLinks.ItemRoute(kind, id).Should().Be(prefix + id);
+    }
+
+    [Fact]
+    public void A_household_link_is_named_and_leads_to_linked_households()
+    {
+        // Listed with the rest, as My shared links is where it's revoked (#350).
+        SharedItemLinks.KindKey(SharedItemKind.Connect).Should().Be("sharing.kinds.connect");
+        SharedItemLinks.ItemRoute(SharedItemKind.Connect, Guid.NewGuid()).Should().Be(LinkedHouseholds.SettingsRoute);
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Data;
 using Npgsql;
 using System.Text.Json;
@@ -402,7 +403,7 @@ public sealed class HouseholdDataPortabilityService(
                 UserName = user.FirstName,
                 HouseholdName = manifest.Household.Name,
                 DownloadLink = downloadLink,
-                ExpiresOn = transfer.ExpiresAt?.ToString("d MMMM yyyy") ?? string.Empty,
+                ExpiresOn = transfer.ExpiresAt?.ToString("MMMM d, yyyy", CultureInfo.InvariantCulture) ?? string.Empty,
                 SizeDescription = DescribeSize(transfer.ArchiveBytes ?? 0),
                 RowCount = manifest.Counts.Rows,
                 FileCount = manifest.Counts.Files,

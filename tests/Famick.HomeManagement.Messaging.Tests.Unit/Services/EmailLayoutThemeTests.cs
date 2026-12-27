@@ -63,8 +63,8 @@ public class EmailLayoutThemeTests
                 UserName = "Mike",
                 IsHousehold = true,
                 HouseholdName = "The Therien Family",
-                RequestedOn = "30 August 2026",
-                DeletedOn = "29 September 2026"
+                RequestedOn = "August 30, 2026",
+                DeletedOn = "September 29, 2026"
             });
     }
 
