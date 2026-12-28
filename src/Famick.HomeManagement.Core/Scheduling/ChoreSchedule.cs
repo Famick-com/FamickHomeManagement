@@ -149,10 +149,14 @@ public static class ChoreSchedule
         DateOnly? due;
         if (lastCompletionUtc is not { } last)
         {
-            due = startDate ?? chore.PeriodType switch
+            // The first occurrence is the first chosen weekday or day of the month on or after the
+            // start date, not the start date itself: the phone saves today as the start date.
+            var from = startDate ?? today;
+            due = chore.PeriodType switch
             {
-                "weekly" when weekday.HasValue => OnOrAfter(today, weekday.Value),
-                "monthly" when dayOfMonth.HasValue => MonthlyOnOrAfter(today, dayOfMonth.Value),
+                "weekly" when weekday.HasValue => OnOrAfter(from, weekday.Value),
+                "monthly" when dayOfMonth.HasValue => MonthlyOnOrAfter(from, dayOfMonth.Value),
+                _ when startDate.HasValue => startDate,
                 "daily" or "weekly" or "monthly" or "dynamic-regular" => today,
                 _ => null
             };

@@ -5,6 +5,8 @@ using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Core.Scheduling;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Infrastructure.Data;
+using FluentValidation;
+using FluentValidation.Results;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -44,12 +46,17 @@ public class ChoreService : IChoreService
             }
         }
 
+        var (assignmentType, assignmentConfig) = NormaliseAssignment(request.AssignmentType, request.AssignmentConfig);
+        await EnsureAssignmentUsersAsync(
+            assignmentType, assignmentConfig, _context.EffectiveTenantId, [], cancellationToken);
+
         var chore = ChoreMapper.FromCreateRequest(request);
         chore.Id = Guid.NewGuid();
+        (chore.AssignmentType, chore.AssignmentConfig) = (assignmentType, assignmentConfig);
         await AlignStartDateAndDueTimeAsync(chore, _context.EffectiveTenantId, cancellationToken);
 
         // Set initial assignment based on assignment type
-        SetInitialAssignment(chore, request.AssignmentType, request.AssignmentConfig);
+        SetInitialAssignment(chore, assignmentType, assignmentConfig);
 
         _context.Chores.Add(chore);
         await _context.SaveChangesAsync(cancellationToken);
@@ -169,11 +176,25 @@ public class ChoreService : IChoreService
             }
         }
 
+        // Who the chore is already assigned to stays valid, so a chore whose rotation names a
+        // since-deleted user can still be saved. That's only who its assignment has actually put
+        // there, read as it reads them.
+        var (assignmentType, assignmentConfig) = NormaliseAssignment(request.AssignmentType, request.AssignmentConfig);
+        var previousIds = AssignmentUserIds(chore.AssignmentType, chore.AssignmentConfig);
+        if (chore.NextExecutionAssignedToUserId is { } assignee)
+            previousIds.Add(assignee);
+        await EnsureAssignmentUsersAsync(
+            assignmentType, assignmentConfig, chore.TenantId, previousIds, cancellationToken);
+
+        var previousType = chore.AssignmentType;
+        var previousRotation = ParseAssignmentConfig(chore.AssignmentConfig);
         ChoreMapper.Update(request, chore);
+        (chore.AssignmentType, chore.AssignmentConfig) = (assignmentType, assignmentConfig);
         await AlignStartDateAndDueTimeAsync(chore, chore.TenantId, cancellationToken);
 
-        // Update assignment based on assignment type
-        SetInitialAssignment(chore, request.AssignmentType, request.AssignmentConfig);
+        // Editing a chore leaves the turn where it is, unless what it's assigned by has changed.
+        if (!KeepsAssignee(chore, previousType, previousRotation))
+            SetInitialAssignment(chore, assignmentType, assignmentConfig);
 
         await _context.SaveChangesAsync(cancellationToken);
 
@@ -225,6 +246,13 @@ public class ChoreService : IChoreService
         if (chore == null)
         {
             throw new EntityNotFoundException(nameof(Chore), choreId);
+        }
+
+        if (request.DoneByUserId is { } namedDoer)
+        {
+            await EnsureHouseholdUsersAsync(
+                [namedDoer], chore.TenantId, nameof(ExecuteChoreRequest.DoneByUserId),
+                "DoneByUserId must be a household member", cancellationToken);
         }
 
         var trackedTime = request.TrackedTime ?? DateTime.UtcNow;
@@ -400,6 +428,9 @@ public class ChoreService : IChoreService
         // If userId provided, use it directly
         if (userId.HasValue)
         {
+            await EnsureHouseholdUsersAsync(
+                [userId.Value], chore.TenantId, nameof(userId), "Assignment ids must be household members",
+                cancellationToken);
             chore.NextExecutionAssignedToUserId = userId.Value;
             await _context.SaveChangesAsync(cancellationToken);
             return;
@@ -649,6 +680,97 @@ public class ChoreService : IChoreService
             .Where(g => g.HasValue)
             .Select(g => g!.Value)
             .ToList();
+    }
+
+    /// <summary>
+    /// An assignment as it's saved: one of the known types in its usual spelling, with no config
+    /// when there's no type. Any other type is saved as none, which the request validators refuse
+    /// before it gets here.
+    /// </summary>
+    private static (string? Type, string? Config) NormaliseAssignment(string? assignmentType, string? assignmentConfig)
+    {
+        var type = assignmentType?.Trim().ToLowerInvariant() switch
+        {
+            "specific-user" => "specific-user",
+            "round-robin" => "round-robin",
+            _ => null
+        };
+        return (type, type is null ? null : assignmentConfig);
+    }
+
+    /// <summary>
+    /// The users an assignment names, read as <see cref="SetInitialAssignment"/> reads them.
+    /// </summary>
+    private List<Guid> AssignmentUserIds(string? assignmentType, string? assignmentConfig)
+    {
+        if (assignmentType == "specific-user" && !string.IsNullOrWhiteSpace(assignmentConfig))
+        {
+            return Guid.TryParse(assignmentConfig.Trim('"'), out var userId)
+                ? new List<Guid> { userId }
+                : new List<Guid>();
+        }
+
+        return assignmentType == "round-robin"
+            ? ParseAssignmentConfig(assignmentConfig)
+            : new List<Guid>();
+    }
+
+    /// <summary>
+    /// Refuses an assignment that names anyone other than the household's users, active or not.
+    /// Users in <paramref name="alreadyAssigned"/> are accepted as they are, since the chore
+    /// already names them.
+    /// </summary>
+    private async Task EnsureAssignmentUsersAsync(
+        string? assignmentType,
+        string? assignmentConfig,
+        Guid? tenantId,
+        ICollection<Guid> alreadyAssigned,
+        CancellationToken cancellationToken)
+    {
+        var ids = AssignmentUserIds(assignmentType, assignmentConfig)
+            .Where(id => !alreadyAssigned.Contains(id));
+        await EnsureHouseholdUsersAsync(
+            ids, tenantId, nameof(CreateChoreRequest.AssignmentConfig), "Assignment ids must be household members",
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Refuses <paramref name="userIds"/> unless each is one of the household's users, active or not.
+    /// </summary>
+    private async Task EnsureHouseholdUsersAsync(
+        IEnumerable<Guid> userIds,
+        Guid? tenantId,
+        string propertyName,
+        string message,
+        CancellationToken cancellationToken)
+    {
+        var ids = userIds.Distinct().ToList();
+        if (ids.Count == 0)
+            return;
+
+        var known = await _context.Users
+            .Where(u => u.TenantId == tenantId && ids.Contains(u.Id))
+            .CountAsync(cancellationToken);
+        if (known == ids.Count)
+            return;
+
+        throw new ValidationException(new[] { new ValidationFailure(propertyName, message) });
+    }
+
+    /// <summary>
+    /// Whether an edit leaves a round-robin chore's turn with whoever has it: the rotation is
+    /// unchanged, or it changed and they're still in it. Changing the assignment type, or a
+    /// rotation that no longer includes them, starts it again from its first person.
+    /// </summary>
+    private bool KeepsAssignee(Chore chore, string? previousType, List<Guid> previousRotation)
+    {
+        if (chore.AssignmentType != "round-robin" || previousType != chore.AssignmentType)
+            return false;
+        if (chore.NextExecutionAssignedToUserId is not { } current)
+            return false;
+
+        var rotation = ParseAssignmentConfig(chore.AssignmentConfig);
+        return rotation.SequenceEqual(previousRotation) || rotation.Contains(current);
     }
 
     private void SetInitialAssignment(Chore chore, string? assignmentType, string? assignmentConfig)

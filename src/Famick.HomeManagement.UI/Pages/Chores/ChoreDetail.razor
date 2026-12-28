@@ -280,7 +280,7 @@ else
                                                 }
                                             </MudStack>
                                             <MudText Typo="Typo.caption" Color="Color.Secondary">
-                                                @(log.TrackedTime?.ToString("g") ?? log.CreatedAt.ToString("g"))
+                                                @HistoryTime(log, TimeZoneInfo.Local)
                                             </MudText>
                                         </MudStack>
                                     </ItemContent>
@@ -686,6 +686,19 @@ else
                     : L["chores.formerMemberNamed", name]
             });
         }
+    }
+
+    /// <summary>
+    /// When a history entry happened, in <paramref name="zone"/>: the page passes the browser's,
+    /// as the rest of the web shows times. The server's times are UTC, and a time read back
+    /// without a kind is taken as UTC too.
+    /// </summary>
+    public static string HistoryTime(ChoreLogDto log, TimeZoneInfo zone)
+    {
+        var time = log.TrackedTime ?? log.CreatedAt;
+        if (time.Kind == DateTimeKind.Unspecified)
+            time = DateTime.SpecifyKind(time, DateTimeKind.Utc);
+        return TimeZoneInfo.ConvertTime(time, zone).ToString("g");
     }
 
     public class MemberItem

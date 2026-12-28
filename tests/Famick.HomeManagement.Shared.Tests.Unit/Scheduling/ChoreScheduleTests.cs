@@ -291,6 +291,90 @@ public class ChoreScheduleTests
         due.IsOverdue(NewYorkTime(12, 9, 10)).Should().BeFalse();
     }
 
+    // How each app saves a new chore: the phone fills the start date with today, the web leaves it empty.
+    public static TheoryData<string> NewChoreShapes => new() { "phone", "web" };
+
+    private static DateTime? StartAsSavedBy(string app, DateTime nowUtc) => app == "phone" ? nowUtc : null;
+
+    [Theory]
+    [MemberData(nameof(NewChoreShapes))]
+    public void A_new_weekly_chore_is_first_due_on_its_weekday_not_its_start_date(string app)
+    {
+        // Made on Sunday 6 December for Saturdays.
+        var now = NewYorkTime(12, 6, 10);
+        var chore = Chore("weekly", (int)DayOfWeek.Saturday, startUtc: StartAsSavedBy(app, now));
+
+        var due = Next(chore, null, now)!;
+
+        due.DueDate.Should().Be(new DateOnly(2026, 12, 12));
+        due.IsOverdue(now).Should().BeFalse();
+    }
+
+    [Theory]
+    [MemberData(nameof(NewChoreShapes))]
+    public void A_new_monthly_chore_is_first_due_on_its_day_of_the_month_not_its_start_date(string app)
+    {
+        var before = NewYorkTime(12, 9, 10);
+        Next(Chore("monthly", 15, startUtc: StartAsSavedBy(app, before)), null, before)!
+            .DueDate.Should().Be(new DateOnly(2026, 12, 15));
+
+        var after = NewYorkTime(12, 20, 10);
+        Next(Chore("monthly", 15, startUtc: StartAsSavedBy(app, after)), null, after)!
+            .DueDate.Should().Be(new DateOnly(2027, 1, 15));
+    }
+
+    [Theory]
+    [MemberData(nameof(NewChoreShapes))]
+    public void A_new_chore_on_its_chosen_day_is_due_that_day(string app)
+    {
+        var wednesday = NewYorkTime(12, 9, 10);
+        Next(Chore("weekly", (int)DayOfWeek.Wednesday, startUtc: StartAsSavedBy(app, wednesday)), null, wednesday)!
+            .DueDate.Should().Be(new DateOnly(2026, 12, 9));
+
+        Next(Chore("monthly", 9, startUtc: StartAsSavedBy(app, wednesday)), null, wednesday)!
+            .DueDate.Should().Be(new DateOnly(2026, 12, 9));
+    }
+
+    [Fact]
+    public void A_new_monthly_chore_on_the_31st_is_first_due_on_the_last_day_of_a_shorter_month()
+    {
+        var now = NewYorkTime(2, 5, 10, year: 2027);
+
+        Next(Chore("monthly", 31, startUtc: now), null, now)!.DueDate.Should().Be(new DateOnly(2027, 2, 28));
+    }
+
+    [Fact]
+    public void A_future_start_date_is_followed_to_the_first_chosen_day_on_or_after_it()
+    {
+        // Saturdays from Monday the 14th, and the 1st of the month from 2 January.
+        Next(Chore("weekly", (int)DayOfWeek.Saturday, startUtc: NewYorkTime(12, 14, 0)), null, NewYorkTime(12, 9, 10))!
+            .DueDate.Should().Be(new DateOnly(2026, 12, 19));
+        Next(Chore("monthly", 1, startUtc: NewYorkTime(1, 2, 0, year: 2027)), null, NewYorkTime(12, 9, 10))!
+            .DueDate.Should().Be(new DateOnly(2027, 2, 1));
+    }
+
+    [Fact]
+    public void A_new_rollover_chore_waits_for_its_weekday_rather_than_rolling_to_today()
+    {
+        // Saturdays, saved on Sunday by the phone and looked at on Wednesday.
+        var chore = Chore("weekly", (int)DayOfWeek.Saturday, startUtc: NewYorkTime(12, 6, 10), rollover: true);
+
+        Next(chore, null, NewYorkTime(12, 9, 10))!.DueDate.Should().Be(new DateOnly(2026, 12, 12));
+    }
+
+    [Fact]
+    public void A_never_done_chore_whose_first_occurrence_has_passed_is_overdue_on_it()
+    {
+        // Saturdays from Sunday the 6th, not done by the following Monday.
+        var chore = Chore("weekly", (int)DayOfWeek.Saturday, startUtc: NewYorkTime(12, 6, 0));
+        var now = NewYorkTime(12, 14, 10);
+
+        var due = Next(chore, null, now)!;
+
+        due.DueDate.Should().Be(new DateOnly(2026, 12, 12));
+        due.IsOverdue(now).Should().BeTrue();
+    }
+
     [Fact]
     public void A_chore_is_never_due_before_its_start_date()
     {
