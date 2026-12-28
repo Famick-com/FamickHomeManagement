@@ -51,7 +51,7 @@ public class ChoreServiceReferencedUsersTests : IDisposable
         var alice = AddUser("Alice", "Smith");
         var dave = AddUser("Dave", "Jones", active: false);
         var erin = AddUser("Erin", "Brown", active: false);
-        var deleted = Guid.NewGuid();
+        var deleted = AddUser("Gone", "Away");
         var created = await _service.CreateAsync(new CreateChoreRequest
         {
             Name = "Dishes",
@@ -59,6 +59,8 @@ public class ChoreServiceReferencedUsersTests : IDisposable
             AssignmentType = "round-robin",
             AssignmentConfig = JsonSerializer.Serialize(new[] { alice, dave, erin, deleted })
         });
+        _db.Users.Remove(await _db.Users.SingleAsync(u => u.Id == deleted));
+        await _db.SaveChangesAsync();
 
         var chore = (await _service.GetByIdAsync(created.Id))!;
 
@@ -91,15 +93,21 @@ public class ChoreServiceReferencedUsersTests : IDisposable
     {
         var alice = AddUser("Alice", "Smith");
         var stranger = AddUser("Sam", "Stranger", tenantId: OtherTenantId);
-        var created = await _service.CreateAsync(new CreateChoreRequest
+        // A chore that already names a user outside its household.
+        var chore = new Chore
         {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
             Name = "Dishes",
             PeriodType = "daily",
             AssignmentType = "round-robin",
-            AssignmentConfig = JsonSerializer.Serialize(new[] { alice, stranger })
-        });
+            AssignmentConfig = JsonSerializer.Serialize(new[] { alice, stranger }),
+            NextExecutionAssignedToUserId = alice
+        };
+        _db.Chores.Add(chore);
+        await _db.SaveChangesAsync();
 
-        (await _service.GetByIdAsync(created.Id))!.ReferencedUsers
+        (await _service.GetByIdAsync(chore.Id))!.ReferencedUsers
             .Should().ContainSingle().Which.UserId.Should().Be(alice);
     }
 }

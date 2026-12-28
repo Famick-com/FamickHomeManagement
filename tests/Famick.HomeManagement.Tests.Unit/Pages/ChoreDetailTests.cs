@@ -144,6 +144,30 @@ public class ChoreDetailTests
         users.Single(u => u.Id == deleted).DisplayName.Should().Be("chores.formerMember");
     }
 
+    private static readonly TimeZoneInfo Chicago = TimeZoneInfo.FindSystemTimeZoneById("America/Chicago");
+
+    [Fact]
+    public void History_times_are_shown_in_local_time_not_UTC()
+    {
+        // 4 PM UTC is 10 AM in Chicago. The server's times are UTC, and come back without a kind
+        // from some providers.
+        var doneUtc = new DateTime(2026, 12, 27, 16, 0, 0, DateTimeKind.Utc);
+        var tenInChicago = new DateTime(2026, 12, 27, 10, 0, 0).ToString("g");
+
+        ChoreDetail.HistoryTime(new ChoreLogDto { TrackedTime = doneUtc }, Chicago).Should().Be(tenInChicago);
+        ChoreDetail.HistoryTime(new ChoreLogDto { TrackedTime = DateTime.SpecifyKind(doneUtc, DateTimeKind.Unspecified) }, Chicago)
+            .Should().Be(tenInChicago);
+    }
+
+    [Fact]
+    public void A_history_entry_without_a_tracked_time_shows_when_it_was_recorded_in_local_time()
+    {
+        var recordedUtc = new DateTime(2026, 12, 27, 16, 0, 0, DateTimeKind.Utc);
+
+        ChoreDetail.HistoryTime(new ChoreLogDto { TrackedTime = null, CreatedAt = recordedUtc }, Chicago)
+            .Should().Be(new DateTime(2026, 12, 27, 10, 0, 0).ToString("g"));
+    }
+
     private sealed class TestNavigationManager : NavigationManager
     {
         public TestNavigationManager() => Initialize("https://example.test/", "https://example.test/");

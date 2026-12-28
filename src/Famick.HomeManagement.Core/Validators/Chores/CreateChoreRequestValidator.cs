@@ -8,6 +8,8 @@ public class CreateChoreRequestValidator : AbstractValidator<CreateChoreRequest>
     private static readonly string[] ValidPeriodTypes =
         { "manually", "dynamic-regular", "daily", "weekly", "monthly" };
 
+    private static readonly string[] ValidAssignmentTypes = { "specific-user", "round-robin" };
+
     public CreateChoreRequestValidator()
     {
         RuleFor(x => x.Name)
@@ -29,6 +31,11 @@ public class CreateChoreRequestValidator : AbstractValidator<CreateChoreRequest>
         RuleFor(x => x.PeriodDays)
             .NotNull().WithMessage("PeriodDays is required for dynamic-regular and monthly period types")
             .When(x => x.PeriodType == "dynamic-regular" || x.PeriodType == "monthly");
+
+        RuleFor(x => x.AssignmentType)
+            .Must(t => ValidAssignmentTypes.Contains(t!.Trim(), StringComparer.OrdinalIgnoreCase))
+            .WithMessage($"AssignmentType must be one of: {string.Join(", ", ValidAssignmentTypes)}")
+            .When(x => !string.IsNullOrWhiteSpace(x.AssignmentType));
 
         // Product consumption validation
         RuleFor(x => x.ProductId)

@@ -332,6 +332,81 @@ public class ChoreServiceRotationTests : IDisposable
         (await ReloadAsync(chore.Id)).NextExecutionAssignedToUserId.Should().Be(Bob);
     }
 
+    private Task<ChoreDto> EditAsync(Guid id, string? assignmentType, string? assignmentConfig, string name = "Dishes") =>
+        _service.UpdateAsync(id, new UpdateChoreRequest
+        {
+            Name = name,
+            PeriodType = "daily",
+            AssignmentType = assignmentType,
+            AssignmentConfig = assignmentConfig
+        });
+
+    private static string Rotation(params Guid[] userIds) => JsonSerializer.Serialize(userIds);
+
+    private async Task<ChoreDto> CreateWithBobsTurnAsync()
+    {
+        var chore = await CreateRoundRobinAsync();
+        _signedIn = Alice;
+        await _service.ExecuteChoreAsync(chore.Id, new ExecuteChoreRequest());
+        (await ReloadAsync(chore.Id)).NextExecutionAssignedToUserId.Should().Be(Bob);
+        return chore;
+    }
+
+    [Fact]
+    public async Task Editing_a_chore_without_touching_its_rotation_leaves_the_turn_where_it_is()
+    {
+        var chore = await CreateWithBobsTurnAsync();
+
+        var edited = await EditAsync(chore.Id, "round-robin", Rotation(Alice, Bob, Carol), name: "Wash up");
+
+        edited.Name.Should().Be("Wash up");
+        edited.NextExecutionAssignedToUserId.Should().Be(Bob);
+    }
+
+    [Fact]
+    public async Task Changing_the_rotation_keeps_the_turn_with_someone_still_in_it()
+    {
+        var chore = await CreateWithBobsTurnAsync();
+
+        (await EditAsync(chore.Id, "round-robin", Rotation(Carol, Bob)))
+            .NextExecutionAssignedToUserId.Should().Be(Bob);
+    }
+
+    [Fact]
+    public async Task Taking_whoever_has_the_turn_out_of_the_rotation_gives_it_to_its_first_person()
+    {
+        var chore = await CreateWithBobsTurnAsync();
+
+        (await EditAsync(chore.Id, "round-robin", Rotation(Carol, Alice)))
+            .NextExecutionAssignedToUserId.Should().Be(Carol);
+    }
+
+    [Fact]
+    public async Task Changing_the_assignment_type_starts_the_assignment_again()
+    {
+        var chore = await CreateWithBobsTurnAsync();
+
+        (await EditAsync(chore.Id, "specific-user", Carol.ToString()))
+            .NextExecutionAssignedToUserId.Should().Be(Carol);
+        (await EditAsync(chore.Id, "round-robin", Rotation(Alice, Bob, Carol)))
+            .NextExecutionAssignedToUserId.Should().Be(Alice, "Carol had it as the specific user, not as a turn");
+        (await EditAsync(chore.Id, null, null))
+            .NextExecutionAssignedToUserId.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Editing_leaves_the_turn_with_someone_assigned_outside_an_unchanged_rotation()
+    {
+        var dave = Guid.NewGuid();
+        _db.Users.Add(new User { Id = dave, TenantId = TenantId, IsActive = true });
+        var chore = await CreateRoundRobinAsync();
+        (await _db.Chores.SingleAsync()).NextExecutionAssignedToUserId = dave;
+        await _db.SaveChangesAsync();
+
+        (await EditAsync(chore.Id, "round-robin", Rotation(Alice, Bob, Carol), name: "Wash up"))
+            .NextExecutionAssignedToUserId.Should().Be(dave);
+    }
+
     public static TheoryData<bool> LegacyEntries => new() { false, true };
 
     [Theory]
