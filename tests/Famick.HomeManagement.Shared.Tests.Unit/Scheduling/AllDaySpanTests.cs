@@ -54,6 +54,20 @@ public class AllDaySpanTests
             .Should().Be((new DateOnly(2027, 3, 14), new DateOnly(2027, 3, 14)));
     }
 
+    [Theory]
+    [InlineData("America/New_York")]
+    [InlineData("Pacific/Honolulu")]
+    [InlineData("Pacific/Auckland")]   // UTC+13 in January
+    [InlineData("Pacific/Tongatapu")]  // UTC+13
+    public void A_subscribed_event_is_on_its_stored_UTC_date_in_any_zone(string zoneId)
+    {
+        var newYearsDay = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        AllDaySpan.Of(newYearsDay, newYearsDay.AddDays(1), isExternal: true, isRecurring: false,
+                TimeZoneInfo.FindSystemTimeZoneById(zoneId))
+            .Should().Be((new DateOnly(2027, 1, 1), new DateOnly(2027, 1, 1)));
+    }
+
     [Fact]
     public void A_subscribed_event_runs_from_its_UTC_date_for_its_rounded_length()
     {

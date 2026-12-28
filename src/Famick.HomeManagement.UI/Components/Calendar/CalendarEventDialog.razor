@@ -4,6 +4,7 @@
 @inject ILocalizer L
 @using Famick.HomeManagement.Domain.Enums
 @using Famick.HomeManagement.Core.DTOs.Tenant
+@using Famick.HomeManagement.Core.Scheduling
 
 <MudDialog @bind-Visible="Visible" Options="@(new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true })">
     <TitleContent>
@@ -267,10 +268,11 @@
             _endTime = Event.EndTimeUtc.ToLocalTime().TimeOfDay;
             if (Event.IsAllDay)
             {
-                // An all-day end is the midnight after its last day; one saved before that rule has
-                // a time on the last day. Either way the last day is the one before the end.
-                var lastDay = Event.EndTimeUtc.ToLocalTime().AddTicks(-1).Date;
-                _endDate = lastDay < _startDate ? _startDate : lastDay;
+                // The days the calendar shows it on, so saving it unchanged keeps it there
+                var (first, last) = AllDaySpan.Of(Event.StartTimeUtc, Event.EndTimeUtc, isExternal: false,
+                    isRecurring: !string.IsNullOrEmpty(Event.RecurrenceRule), TimeZoneInfo.Local);
+                _startDate = first.ToDateTime(TimeOnly.MinValue);
+                _endDate = last.ToDateTime(TimeOnly.MinValue);
             }
             _recurrenceEndDate = Event.RecurrenceEndDate?.ToLocalTime().Date;
             _loadedRecurrenceEndDate = _recurrenceEndDate;

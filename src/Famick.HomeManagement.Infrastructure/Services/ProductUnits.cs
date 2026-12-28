@@ -59,8 +59,8 @@ internal static class ProductUnits
     /// <summary>
     /// How much to buy, in the purchase unit, to cover an amount in the stock unit. Rounded up to whole
     /// purchase units when they differ from the stock unit: 2 cups of flour is 1 bag, not 0.11 of one.
-    /// A hair over a whole number, left by converting units, isn't another one, but anything to buy is
-    /// at least one.
+    /// A hair over a whole number of them, left by converting units, isn't another one, but anything
+    /// to buy is at least one.
     /// </summary>
     public static decimal ToPurchaseToBuy(Product product, decimal stockAmount)
     {
@@ -68,10 +68,13 @@ internal static class ProductUnits
             return 0;
         if (product.QuantityUnitIdPurchase == product.QuantityUnitIdStock || product.QuantityUnitFactorPurchaseToStock <= 0)
             return stockAmount;
-        return Math.Max(1, Math.Ceiling(stockAmount / product.QuantityUnitFactorPurchaseToStock - RoundingTolerance));
+        return Math.Max(1, Math.Ceiling((stockAmount - RoundingTolerance) / product.QuantityUnitFactorPurchaseToStock));
     }
 
-    /// <summary>How far over a whole purchase unit an amount can be and still round down to it.</summary>
+    /// <summary>
+    /// How far, in the stock unit, an amount can be over a whole number of purchase units and still
+    /// round down to it. In the stock unit so it never swallows a real unit, whatever the factor.
+    /// </summary>
     private const decimal RoundingTolerance = 0.001m;
 
     /// <summary>

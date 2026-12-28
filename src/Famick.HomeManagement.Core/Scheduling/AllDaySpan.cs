@@ -6,9 +6,9 @@ namespace Famick.HomeManagement.Core.Scheduling;
 /// </summary>
 /// <remarks>
 /// <para>
-/// One from a subscribed calendar is stored at UTC midnight, which in the US is the evening before,
-/// so it starts on the local midnight nearest its start and lasts as many days as its length rounds
-/// to.
+/// One from a subscribed calendar is a DATE value, which the import always stores at UTC midnight of
+/// that date, series occurrences included. So its UTC date is its date wherever it's seen (in the US,
+/// UTC midnight is the evening before), and it lasts as many days as its length rounds to.
 /// </para>
 /// <para>
 /// One made in Famick runs from local midnight of its first day to the midnight after its last,
@@ -45,8 +45,11 @@ public static class AllDaySpan
     /// <summary>The date the event starts on in <paramref name="zone"/>.</summary>
     public static DateOnly FirstDate(DateTime startUtc, bool isExternal, TimeZoneInfo zone)
     {
+        if (isExternal)
+            return DateOnly.FromDateTime(AsUtc(startUtc));
+
         var start = Local(startUtc, zone);
-        return isExternal || IsNearMidnight(start) ? NearestMidnight(start) : DateOnly.FromDateTime(start);
+        return IsNearMidnight(start) ? NearestMidnight(start) : DateOnly.FromDateTime(start);
     }
 
     private static bool IsNearMidnight(DateTime local) =>

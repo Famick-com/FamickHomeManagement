@@ -300,40 +300,47 @@
 
         // Get the meal details to know which products are available
         var mealResult = await ApiClient.GetAsync<MealDto>($"api/v1/meals/{entry.MealId}");
-        var availableProducts = new List<BatchCookItemDialog.MealItemInfo>();
-
-        if (mealResult.IsSuccess && mealResult.Data != null)
+        if (!mealResult.IsSuccess || mealResult.Data == null)
         {
-            availableProducts = mealResult.Data.Items
-                .Where(i => i.ItemType == Domain.Enums.MealItemType.Product && i.ProductId.HasValue)
+            // Without the meal there's nothing to offer, so the dialog isn't opened empty
+            Snackbar.Add(mealResult.ErrorMessage ?? L["common.error"], Severity.Error);
+            return;
+        }
+
+        var availableProducts = mealResult.Data.Items
+            .Where(i => i.ItemType == Domain.Enums.MealItemType.Product && i.ProductId.HasValue)
+            .Select(i => new BatchCookItemDialog.MealItemInfo
+            {
+                ProductId = i.ProductId!.Value,
+                ProductName = i.ProductName ?? "Product"
+            })
+            .ToList();
+
+        // A recipe's ingredients can be batch-cooked too, as the shopping list counts them
+        foreach (var recipeId in mealResult.Data.Items
+                     .Where(i => i.ItemType == Domain.Enums.MealItemType.Recipe && i.RecipeId.HasValue)
+                     .Select(i => i.RecipeId!.Value)
+                     .Distinct())
+        {
+            var recipeResult = await ApiClient.GetAsync<RecipeDto>($"api/v1/recipes/{recipeId}");
+            if (!recipeResult.IsSuccess || recipeResult.Data == null)
+            {
+                // Without the recipe its ingredients can't be offered, so the dialog would be missing some
+                Snackbar.Add(recipeResult.ErrorMessage ?? L["common.error"], Severity.Error);
+                return;
+            }
+
+            availableProducts.AddRange(recipeResult.Data.Steps
+                .SelectMany(s => s.Ingredients)
+                .Where(i => i.ProductId.HasValue)
                 .Select(i => new BatchCookItemDialog.MealItemInfo
                 {
                     ProductId = i.ProductId!.Value,
-                    ProductName = i.ProductName ?? "Product"
-                })
-                .ToList();
-
-            // A recipe's ingredients can be batch-cooked too, as the shopping list counts them
-            foreach (var recipeId in mealResult.Data.Items
-                         .Where(i => i.ItemType == Domain.Enums.MealItemType.Recipe && i.RecipeId.HasValue)
-                         .Select(i => i.RecipeId!.Value)
-                         .Distinct())
-            {
-                var recipeResult = await ApiClient.GetAsync<RecipeDto>($"api/v1/recipes/{recipeId}");
-                if (!recipeResult.IsSuccess || recipeResult.Data == null) continue;
-
-                availableProducts.AddRange(recipeResult.Data.Steps
-                    .SelectMany(s => s.Ingredients)
-                    .Where(i => i.ProductId.HasValue)
-                    .Select(i => new BatchCookItemDialog.MealItemInfo
-                    {
-                        ProductId = i.ProductId!.Value,
-                        ProductName = i.ProductName
-                    }));
-            }
-
-            availableProducts = availableProducts.DistinctBy(p => p.ProductId).ToList();
+                    ProductName = i.ProductName
+                }));
         }
+
+        availableProducts = availableProducts.DistinctBy(p => p.ProductId).ToList();
 
         var parameters = new DialogParameters<BatchCookItemDialog>
         {

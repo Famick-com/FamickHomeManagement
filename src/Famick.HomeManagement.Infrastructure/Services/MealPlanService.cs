@@ -228,7 +228,8 @@ public class MealPlanService : IMealPlanService
         Guid planId, GenerateShoppingListRequest request, CancellationToken ct = default) =>
         (await BuildShoppingListAsync(planId, ct)).Preview;
 
-    // Amounts this close to zero are rounding left over from converting units, not something to buy
+    // A batch that leaves less than this of a line has covered it: the rest is rounding from
+    // converting units. A line no batch covers is needed however small it is.
     private const decimal AmountTolerance = 0.001m;
 
     /// <summary>
@@ -237,7 +238,7 @@ public class MealPlanService : IMealPlanService
     /// </summary>
     private sealed record ShoppingLine(Guid ProductId, Product Product, bool InStockUnit, decimal Quantity, string? UnitName);
 
-    private async Task<(ShoppingListPreviewDto Preview, List<ShoppingLine> Lines, Dictionary<Guid, decimal> Stock)> BuildShoppingListAsync(
+    private async Task<(ShoppingListPreviewDto Preview, List<ShoppingLine> Lines, Dictionary<Guid, decimal> Stock, HashSet<string> UnitNames)> BuildShoppingListAsync(
         Guid planId, CancellationToken ct)
     {
         // Load plan with entries, meals, items, products, batch cook data
@@ -400,7 +401,10 @@ public class MealPlanService : IMealPlanService
             var coveredQty = covered ? ProductUnits.Tidy(cov.Quantity) : 0m;
             var effectiveQty = ProductUnits.Tidy(Math.Max(0, totalQty - coveredQty));
 
-            if (effectiveQty < AmountTolerance)
+            // Too little to show once rounded: nothing is needed
+            if (totalQty <= 0) continue;
+
+            if (effectiveQty <= 0 || (coveredQty > 0 && effectiveQty < AmountTolerance))
             {
                 // Fully covered by batch
                 preview.BatchCoveredItems.Add(new ShoppingListPreviewItemDto
@@ -442,17 +446,22 @@ public class MealPlanService : IMealPlanService
                 BatchSourceDescription = coveredQty > 0 ? cov.SourceDescription : null
             };
 
-            if (stock >= effectiveQty)
+            // What stock falls short by no more than rounding left from earlier use isn't short
+            if (stock >= effectiveQty || (stock > 0 && effectiveQty - stock <= AmountTolerance))
                 preview.InStockItems.Add(previewItem);
             else
                 preview.NeededItems.Add(previewItem);
 
-            lines.Add(new ShoppingLine(productId, product, inStockUnit, effectiveQty, unitName));
+            lines.Add(new ShoppingLine(productId, product, inStockUnit, effectiveQty, NoteUnit(unitName)));
         }
 
         preview.UntrackedItems = untrackedItems.ToList();
 
-        return (preview, lines, stockByProduct);
+        var unitNames = units.Values
+            .Select(u => NoteUnit(u.Name))
+            .Where(name => name.Length > 0)
+            .ToHashSet(StringComparer.Ordinal);
+        return (preview, lines, stockByProduct, unitNames);
     }
 
     /// <summary>
@@ -466,7 +475,7 @@ public class MealPlanService : IMealPlanService
         var list = await _shoppingListService.GetListByIdAsync(request.ShoppingListId, includeItems: true, ct)
             ?? throw new KeyNotFoundException($"Shopping list with ID {request.ShoppingListId} not found");
 
-        var (_, lines, stockByProduct) = await BuildShoppingListAsync(planId, ct);
+        var (_, lines, stockByProduct, unitNames) = await BuildShoppingListAsync(planId, ct);
 
         // One list item per product, in its purchase unit and rounded up to whole ones, as a
         // recipe's missing ingredients are added; stock comes off the stock-unit line. A line in a
@@ -478,16 +487,21 @@ public class MealPlanService : IMealPlanService
             {
                 var product = g.First().Product;
                 var stockNeed = g.Where(l => l.InStockUnit).Sum(l => l.Quantity);
-                if (!request.IncludeInStock)
-                    stockNeed -= stockByProduct.GetValueOrDefault(g.Key);
-                var purchase = stockNeed >= AmountTolerance ? ProductUnits.ToPurchaseToBuy(product, stockNeed) : 0m;
+                var stock = stockByProduct.GetValueOrDefault(g.Key);
+                if (!request.IncludeInStock && stock > 0)
+                {
+                    // A shortfall no bigger than rounding left from earlier use buys nothing
+                    stockNeed -= stock;
+                    if (stockNeed <= AmountTolerance)
+                        stockNeed = 0;
+                }
+                var purchase = stockNeed > 0 ? ProductUnits.ToPurchaseToBuy(product, stockNeed) : 0m;
 
                 var others = g.Where(l => !l.InStockUnit)
-                    .Select(l => $"{l.Quantity.ToString("0.##", CultureInfo.InvariantCulture)} {l.UnitName}".TrimEnd())
+                    .Select(l => $"{l.Quantity.ToString("0.####", CultureInfo.InvariantCulture)} {l.UnitName}".TrimEnd())
                     .ToList();
                 var note = others.Count == 0 ? null
-                    : purchase > 0 ? "also " + string.Join(", ", others)
-                    : string.Join(", ", others);
+                    : (purchase > 0 ? AlsoNote : NeedsNote) + string.Join(", ", others);
                 var amount = purchase > 0 ? purchase : others.Count > 0 ? 1m : 0m;
                 return (Id: g.Key, Amount: ProductUnits.Tidy(amount), Note: note);
             });
@@ -495,29 +509,29 @@ public class MealPlanService : IMealPlanService
         var result = new MealPlanShoppingListResultDto { ShoppingListId = list.Id };
         foreach (var (id, amount, note) in toBuy)
         {
-            if (amount < AmountTolerance)
+            var openItems = list.Items.Where(i => i.ProductId == id && !i.IsPurchased).ToList();
+            var openItem = openItems.FirstOrDefault();
+            var itemNote = WithNote(openItem?.Note, note, unitNames);
+
+            if (amount <= 0)
+            {
+                // Nothing to buy any more, but a note Famick wrote for it earlier no longer holds
+                if (openItem != null && itemNote != openItem.Note)
+                    await UpdateNoteAsync(openItem, itemNote, ct);
                 continue;
+            }
 
             // What is on the list and not yet bought already covers part of it, so adding the same
             // week twice adds nothing the second time. What's left is read as the list shows it, so
             // a parent product's child check-offs count as bought.
-            var openItems = list.Items.Where(i => i.ProductId == id && !i.IsPurchased).ToList();
             var onList = openItems.Sum(i => Math.Max(i.RemainingQuantity, 0m));
             var toAdd = amount - onList;
-            var openItem = openItems.FirstOrDefault();
-            var itemNote = WithNote(openItem?.Note, note);
 
-            if (toAdd < AmountTolerance)
+            if (toAdd <= 0)
             {
-                // Enough is on the list; only a note it doesn't have yet is added
+                // Enough is on the list; only a note that changed is updated
                 if (openItem != null && itemNote != openItem.Note)
-                {
-                    await _shoppingListService.UpdateItemAsync(openItem.Id, new UpdateShoppingListItemRequest
-                    {
-                        Amount = openItem.Amount,
-                        Note = itemNote
-                    }, ct);
-                }
+                    await UpdateNoteAsync(openItem, itemNote, ct);
                 result.AlreadyOnListCount++;
                 continue;
             }
@@ -551,6 +565,13 @@ public class MealPlanService : IMealPlanService
 
         return result;
     }
+
+    private Task UpdateNoteAsync(ShoppingListItemDto item, string? note, CancellationToken ct) =>
+        _shoppingListService.UpdateItemAsync(item.Id, new UpdateShoppingListItemRequest
+        {
+            Amount = item.Amount,
+            Note = note
+        }, ct);
 
     public async Task<MealPlanNutritionDto> GetNutritionAsync(Guid planId, CancellationToken ct = default)
     {
@@ -977,47 +998,57 @@ public class MealPlanService : IMealPlanService
 
     #region Private Helpers
 
+    // What starts a note Famick writes for lines it can't count in purchase units: "also 2 Cup"
+    // beside an amount to buy, or "needs 2 Cup" when those lines are all there is
+    private const string AlsoNote = "also ";
+    private const string NeedsNote = "needs ";
+
     /// <summary>
     /// A list item's note with <paramref name="addition"/>, the quantities Famick writes for lines
-    /// it can't count in purchase units. The note's own "; "-separated parts are kept; one Famick
-    /// wrote before is replaced, so adding the week again after a change doesn't leave two.
+    /// it can't count in purchase units, in place of any it wrote before: adding the week again
+    /// after a change doesn't leave two, and one no longer needed goes. The note's own
+    /// "; "-separated parts are kept as they are.
     /// </summary>
-    private static string? WithNote(string? existing, string? addition)
+    private static string? WithNote(string? existing, string? addition, HashSet<string> unitNames)
     {
-        if (string.IsNullOrEmpty(addition)) return existing;
-        if (string.IsNullOrWhiteSpace(existing)) return addition;
+        if (string.IsNullOrWhiteSpace(existing)) return addition ?? existing;
 
-        var units = QuantityListUnits(addition);
-        var kept = existing.Split("; ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(segment => !IsGeneratedNote(segment, units));
-        return string.Join("; ", kept.Append(addition));
+        var segments = existing.Split("; ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        bool Generated(string segment) => IsGeneratedNote(segment, unitNames);
+        if (addition == null && !segments.Any(Generated)) return existing;
+
+        var kept = segments.Where(segment => !Generated(segment)).ToList();
+        if (addition != null) kept.Add(addition);
+        return kept.Count == 0 ? null : string.Join("; ", kept);
     }
 
     /// <summary>
-    /// Whether a note segment is one Famick wrote: "also " and a list of quantities, or a bare list
-    /// in the same units as the one replacing it. A note of someone's own that happens to start
-    /// with a number ("2 bags of basmati") names other units, so it stays.
+    /// Whether a note segment is one Famick wrote: <see cref="AlsoNote"/> or <see cref="NeedsNote"/>
+    /// and then only quantities in the household's own units, as "also 2 Cup, 1 Handful".
+    /// Anything else, "3 Cup", "needs 3 eggs" or "also 2 bags of basmati" included, is someone's own.
     /// </summary>
-    private static bool IsGeneratedNote(string segment, HashSet<string> units)
+    private static bool IsGeneratedNote(string segment, HashSet<string> unitNames)
     {
-        var isAlso = segment.StartsWith("also ", StringComparison.Ordinal);
-        var list = isAlso ? segment["also ".Length..] : segment;
-        if (!QuantityList.IsMatch(list)) return false;
-        return isAlso || QuantityListUnits(list).SetEquals(units);
+        var prefix = segment.StartsWith(AlsoNote, StringComparison.Ordinal) ? AlsoNote
+            : segment.StartsWith(NeedsNote, StringComparison.Ordinal) ? NeedsNote
+            : null;
+        if (prefix == null) return false;
+
+        return segment[prefix.Length..].Split(", ").All(part =>
+        {
+            var space = part.IndexOf(' ');
+            return space > 0
+                && decimal.TryParse(part[..space], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out _)
+                && unitNames.Contains(part[(space + 1)..]);
+        });
     }
 
-    // "2 Cup" or "2 Cup, 0.5 Handful": what WithNote's additions are made of
-    private static readonly System.Text.RegularExpressions.Regex QuantityList = new(
-        @"^\d+(\.\d+)?( [^,;]+)?(, \d+(\.\d+)?( [^,;]+)?)*$",
-        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-
-    private static HashSet<string> QuantityListUnits(string note)
-    {
-        var list = note.StartsWith("also ", StringComparison.Ordinal) ? note["also ".Length..] : note;
-        return list.Split(", ")
-            .Select(part => part.IndexOf(' ') is var space and >= 0 ? part[(space + 1)..] : string.Empty)
-            .ToHashSet(StringComparer.Ordinal);
-    }
+    /// <summary>
+    /// A unit's name as a note gives it: without the commas and semicolons that separate a note's
+    /// parts.
+    /// </summary>
+    private static string NoteUnit(string? name) =>
+        (name ?? string.Empty).Replace(",", string.Empty).Replace(";", string.Empty).Trim();
 
     /// <summary>
     /// A meal line in its product's stock unit, when its own unit converts to it. One that doesn't

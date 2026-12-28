@@ -759,6 +759,14 @@ public class MealPlanServiceTests : IDisposable
     [InlineData("Organic; also 12 Cup", 2, "Organic; also 2 Cup")]
     // Someone's own note that starts with a number is theirs
     [InlineData("2 bags of basmati", 1, "2 bags of basmati; also 2 Cup")]
+    // Nor is a bare quantity in the same unit: only "also " or "needs " and quantities is Famick's
+    [InlineData("3 Cup", 1, "3 Cup; also 2 Cup")]
+    // Or one that starts as Famick's do but isn't in the household's units
+    [InlineData("needs 2 more days", 1, "needs 2 more days; also 2 Cup")]
+    [InlineData("needs 3 eggs", 1, "needs 3 eggs; also 2 Cup")]
+    [InlineData("also 2 bags of basmati", 1, "also 2 bags of basmati; also 2 Cup")]
+    // A "needs" note becomes "also" once there's an amount to buy beside it
+    [InlineData("Organic; needs 2 Cup", 1, "Organic; also 2 Cup")]
     public async Task AddToShoppingListAsync_ReplacesOnlyTheNoteItWroteBefore(string note, decimal amountOnList, string expected)
     {
         var bag = Unit("Bag");
@@ -772,6 +780,169 @@ public class MealPlanServiceTests : IDisposable
 
         _shoppingLists.Verify(s => s.UpdateItemAsync(onList.Id,
             It.Is<UpdateShoppingListItemRequest>(r => r.Note == expected),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task AddToShoppingListAsync_DropsTheNoteItWroteOnceNoLongerNeeded()
+    {
+        // The meal no longer calls for cups: "also 2 Cup" goes, "Organic" stays
+        var bag = Unit("Bag");
+        _context.QuantityUnits.Add(Unit("Cup", StandardUnit.Cup)); // the household's, so "also 2 Cup" is Famick's
+        var plan = await SeedRiceTwiceInOneMeal(bag, (1, bag), (1, bag));
+        var listId = Guid.NewGuid();
+        var onList = new ShoppingListItemDto { Id = Guid.NewGuid(), ProductId = _rice, Amount = 1, Note = "Organic; also 2 Cup" };
+        GivenShoppingList(listId, onList);
+
+        await _service.AddToShoppingListAsync(plan.Id, new GenerateShoppingListRequest { ShoppingListId = listId });
+
+        _shoppingLists.Verify(s => s.UpdateItemAsync(onList.Id,
+            It.Is<UpdateShoppingListItemRequest>(r => r.Amount == 2 && r.Note == "Organic"),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task AddToShoppingListAsync_KeepsAQuantityTheNoteGivesToFourPlaces()
+    {
+        var bag = Unit("Bag");
+        var kilogram = Unit("Kilogram", StandardUnit.Kilogram);
+        var plan = await SeedRiceTwiceInOneMeal(bag, (1, bag), (0.004m, kilogram));
+        var listId = Guid.NewGuid();
+        GivenShoppingList(listId);
+
+        await _service.AddToShoppingListAsync(plan.Id, new GenerateShoppingListRequest { ShoppingListId = listId });
+
+        _shoppingLists.Verify(s => s.AddItemAsync(listId,
+            It.Is<AddShoppingListItemRequest>(r => r.ProductId == _rice && r.Note == "also 0.004 Kilogram"),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task A_tiny_amount_no_batch_covers_is_still_needed_and_bought()
+    {
+        // Half a gram, in a product kept in kilograms
+        var kilogram = Unit("Kilogram", StandardUnit.Kilogram);
+        var plan = await SeedRiceTwiceInOneMeal(kilogram, (0.0002m, kilogram), (0.0003m, kilogram));
+        var listId = Guid.NewGuid();
+        GivenShoppingList(listId);
+
+        var preview = await _service.GenerateShoppingListAsync(plan.Id, new GenerateShoppingListRequest());
+        await _service.AddToShoppingListAsync(plan.Id, new GenerateShoppingListRequest { ShoppingListId = listId });
+
+        preview.BatchCoveredItems.Should().BeEmpty();
+        preview.NeededItems.Should().ContainSingle(i => i.ProductId == _rice && i.Quantity == 0.0005m);
+        _shoppingLists.Verify(s => s.AddItemAsync(listId,
+            It.Is<AddShoppingListItemRequest>(r => r.ProductId == _rice && r.Amount == 0.0005m),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task AddToShoppingListAsync_OneStockUnitOverAPackageBuysAnother()
+    {
+        // 1001 grams in 1000-gram boxes: two boxes, whatever the factor
+        var gram = Unit("Gram", StandardUnit.Gram);
+        var box = Unit("Box");
+        var plan = await SeedRiceTwiceInOneMeal(gram, (1000, gram), (1, gram), purchaseUnit: box, purchaseToStock: 1000);
+        var listId = Guid.NewGuid();
+        GivenShoppingList(listId);
+
+        await _service.AddToShoppingListAsync(plan.Id, new GenerateShoppingListRequest { ShoppingListId = listId });
+
+        _shoppingLists.Verify(s => s.AddItemAsync(listId,
+            It.Is<AddShoppingListItemRequest>(r => r.ProductId == _rice && r.Amount == 2),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task AddToShoppingListAsync_AnAlsoNoteBecomesNeedsWhenStockCoversTheRest()
+    {
+        var bag = Unit("Bag");
+        var cup = Unit("Cup", StandardUnit.Cup);
+        var plan = await SeedRiceTwiceInOneMeal(bag, (1, bag), (2, cup), stock: 10);
+        var listId = Guid.NewGuid();
+        var onList = new ShoppingListItemDto { Id = Guid.NewGuid(), ProductId = _rice, Amount = 1, Note = "Organic; also 2 Cup" };
+        GivenShoppingList(listId, onList);
+
+        await _service.AddToShoppingListAsync(plan.Id, new GenerateShoppingListRequest { ShoppingListId = listId });
+
+        _shoppingLists.Verify(s => s.UpdateItemAsync(onList.Id,
+            It.Is<UpdateShoppingListItemRequest>(r => r.Amount == 1 && r.Note == "Organic; needs 2 Cup"),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task AddToShoppingListAsync_NothingNeededAnyMore_StillDropsTheNoteItWrote()
+    {
+        var bag = Unit("Bag");
+        _context.QuantityUnits.Add(Unit("Cup", StandardUnit.Cup)); // the household's, so "also 2 Cup" is Famick's
+        var plan = await SeedRiceTwiceInOneMeal(bag, (1, bag), (1, bag), stock: 10);
+        var listId = Guid.NewGuid();
+        var onList = new ShoppingListItemDto { Id = Guid.NewGuid(), ProductId = _rice, Amount = 1, Note = "Organic; also 2 Cup" };
+        GivenShoppingList(listId, onList);
+
+        var result = await _service.AddToShoppingListAsync(plan.Id, new GenerateShoppingListRequest { ShoppingListId = listId });
+
+        result.AddedCount.Should().Be(0);
+        _shoppingLists.Verify(s => s.UpdateItemAsync(onList.Id,
+            It.Is<UpdateShoppingListItemRequest>(r => r.Amount == 1 && r.Note == "Organic"),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task AddToShoppingListAsync_ABlankNoteWithNothingToAdd_IsLeftAlone()
+    {
+        var bag = Unit("Bag");
+        var plan = await SeedRiceTwiceInOneMeal(bag, (1, bag), (1, bag), stock: 10);
+        var listId = Guid.NewGuid();
+        GivenShoppingList(listId, new ShoppingListItemDto { Id = Guid.NewGuid(), ProductId = _rice, Amount = 1, Note = "   " });
+
+        await _service.AddToShoppingListAsync(plan.Id, new GenerateShoppingListRequest { ShoppingListId = listId });
+
+        _shoppingLists.Verify(s => s.UpdateItemAsync(It.IsAny<Guid>(), It.IsAny<UpdateShoppingListItemRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task A_shortfall_no_bigger_than_rounding_from_earlier_use_buys_nothing()
+    {
+        // 1.9995 kg left after earlier use, 2 kg needed
+        var kilogram = Unit("Kilogram", StandardUnit.Kilogram);
+        var plan = await SeedRiceTwiceInOneMeal(kilogram, (1, kilogram), (1, kilogram), stock: 1.9995m);
+        var listId = Guid.NewGuid();
+        GivenShoppingList(listId);
+
+        var preview = await _service.GenerateShoppingListAsync(plan.Id, new GenerateShoppingListRequest());
+        await _service.AddToShoppingListAsync(plan.Id, new GenerateShoppingListRequest { ShoppingListId = listId });
+
+        preview.InStockItems.Should().ContainSingle(i => i.ProductId == _rice);
+        _shoppingLists.Verify(s => s.AddItemAsync(It.IsAny<Guid>(), It.IsAny<AddShoppingListItemRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task GenerateShoppingListAsync_AnAmountThatRoundsToNothing_IsNotListedAtAll()
+    {
+        var kilogram = Unit("Kilogram", StandardUnit.Kilogram);
+        var plan = await SeedRiceTwiceInOneMeal(kilogram, (0.00001m, kilogram), (0.00002m, kilogram));
+
+        var preview = await _service.GenerateShoppingListAsync(plan.Id, new GenerateShoppingListRequest());
+
+        preview.NeededItems.Concat(preview.InStockItems).Concat(preview.BatchCoveredItems)
+            .Should().NotContain(i => i.ProductId == _rice);
+    }
+
+    [Fact]
+    public async Task AddToShoppingListAsync_AUnitNamedWithACommaIsWrittenWithoutIt_AndStillReplaced()
+    {
+        var bag = Unit("Bag");
+        var heaping = Unit("Cup, heaping");
+        var plan = await SeedRiceTwiceInOneMeal(bag, (2, bag), (2, heaping));
+        var listId = Guid.NewGuid();
+        var onList = new ShoppingListItemDto { Id = Guid.NewGuid(), ProductId = _rice, Amount = 1, Note = "Organic; also 3 Cup heaping" };
+        GivenShoppingList(listId, onList);
+
+        await _service.AddToShoppingListAsync(plan.Id, new GenerateShoppingListRequest { ShoppingListId = listId });
+
+        _shoppingLists.Verify(s => s.UpdateItemAsync(onList.Id,
+            It.Is<UpdateShoppingListItemRequest>(r => r.Note == "Organic; also 2 Cup heaping"),
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
@@ -831,7 +1002,7 @@ public class MealPlanServiceTests : IDisposable
         await _service.AddToShoppingListAsync(plan.Id, new GenerateShoppingListRequest { ShoppingListId = listId });
 
         _shoppingLists.Verify(s => s.AddItemAsync(listId,
-            It.Is<AddShoppingListItemRequest>(r => r.ProductId == _rice && r.Amount == 1 && r.Note == "2 Cup"),
+            It.Is<AddShoppingListItemRequest>(r => r.ProductId == _rice && r.Amount == 1 && r.Note == "needs 2 Cup"),
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
