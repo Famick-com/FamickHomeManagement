@@ -2777,6 +2777,7 @@
         "added": "Needed items added to {0}",
         "alreadyOnList": "{0} already has everything this week needs",
         "nothingNeeded": "Everything this week needs is in stock",
+        "have": "(have {0})",
         "listsLoadFailed": "Your shopping lists couldn't be loaded.",
         "noLists": "Create a shopping list first to add these items to it.",
         "batchCovered": "Covered by Batch",

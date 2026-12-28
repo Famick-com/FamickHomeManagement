@@ -28,7 +28,8 @@
                                         @item.Quantity @item.QuantityUnitName
                                         @if (item.CurrentStock > 0)
                                         {
-                                            <span>(have @item.CurrentStock)</span>
+                                            @* Blazor drops whitespace-only text, so the space is part of the expression. *@
+                                            <span>@($" {L["mealPlanner.plans.shoppingList.have", item.CurrentStock]}")</span>
                                         }
                                     </MudText>
                                 </MudStack>
@@ -49,7 +50,7 @@
                                     <MudText>@item.ProductName</MudText>
                                     <MudSpacer />
                                     <MudText Typo="Typo.body2" Color="Color.Secondary">
-                                        @item.Quantity @item.QuantityUnitName (have @item.CurrentStock)
+                                        @item.Quantity @item.QuantityUnitName @L["mealPlanner.plans.shoppingList.have", item.CurrentStock]
                                     </MudText>
                                 </MudStack>
                             </MudListItem>

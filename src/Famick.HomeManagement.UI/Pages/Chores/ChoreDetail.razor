@@ -264,7 +264,8 @@ else
                                                     }
                                                     @if (!string.IsNullOrEmpty(log.DoneByUserName))
                                                     {
-                                                        <span> @L["chores.byUser", log.DoneByUserName]</span>
+                                                        @* Blazor drops whitespace-only text, so the space is part of the expression. *@
+                                                        <span>@($" {L["chores.byUser", log.DoneByUserName]}")</span>
                                                     }
                                                 </MudText>
                                                 @if (!log.Undone)

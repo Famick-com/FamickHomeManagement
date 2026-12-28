@@ -175,8 +175,10 @@
     [SupplyParameterFromQuery]
     public Guid PlanId { get; set; }
 
+    // The plan's version, passed back on add. Blazor can't read a uint from the query string, so it's
+    // a long here; the API takes it as a uint.
     [SupplyParameterFromQuery]
-    public uint Version { get; set; }
+    public long Version { get; set; }
 
     [SupplyParameterFromQuery]
     public int DayOfWeek { get; set; }
