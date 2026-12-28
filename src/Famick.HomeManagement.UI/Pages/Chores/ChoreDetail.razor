@@ -108,11 +108,16 @@ else
                                        Clearable="true"
                                        Disabled="@(!CanEdit)" />
 
-                        <MudCheckBox @bind-Value="_model.Rollover"
-                                     Label="@L["chores.rollover"]"
-                                     Color="Color.Primary"
-                                     Disabled="@(!CanEdit)" />
-                        <MudText Typo="Typo.caption" Color="Color.Secondary" Class="ml-8 mt-n2">@L["chores.rolloverHelp"]</MudText>
+                        @* A one-off stays on its date until it's done, so rollover only applies to
+                           recurring chores. A manual chore keeps whatever it has saved. *@
+                        @if (_model.PeriodType != "manually")
+                        {
+                            <MudCheckBox @bind-Value="_model.Rollover"
+                                         Label="@L["chores.rollover"]"
+                                         Color="Color.Primary"
+                                         Disabled="@(!CanEdit)" />
+                            <MudText Typo="Typo.caption" Color="Color.Secondary" Class="ml-8 mt-n2">@L["chores.rolloverHelp"]</MudText>
+                        }
 
                         @* Assignment Section *@
                         <MudDivider Class="my-2" />
@@ -380,6 +385,14 @@ else
                         ProductId = _chore.ProductId,
                         ProductAmount = _chore.ProductAmount
                     };
+
+                    // A chore whose product was deleted still says to consume it, which no save
+                    // would pass, and the form no longer has the option to turn it off.
+                    if (_model.ConsumeProductOnExecution && _model.ProductId is null)
+                    {
+                        _model.ConsumeProductOnExecution = false;
+                        _model.ProductAmount = null;
+                    }
                     _startDate = _chore.StartDate is { } start
                         ? HouseholdTimeZone.LocalDate(start, _householdZone).ToDateTime(TimeOnly.MinValue)
                         : null;
@@ -425,6 +438,12 @@ else
                                 // Ignore parsing errors
                             }
                         }
+                    }
+
+                    // Only once the members are known: if they couldn't be read, everyone would look former.
+                    if (usersTask.Result.IsSuccess && usersTask.Result.Data != null)
+                    {
+                        AddFormerMembers();
                     }
                 }
                 else
@@ -644,7 +663,23 @@ else
         }
     }
 
-    private class MemberItem
+    /// <summary>
+    /// Gives anyone the chore is still assigned to who isn't an active member a label in the
+    /// pickers, rather than a blank. Their ids stay selected, so saving keeps them.
+    /// </summary>
+    private void AddFormerMembers()
+    {
+        var assigned = _selectedUserIds.AsEnumerable();
+        if (_specificUserId is { } specific)
+            assigned = assigned.Append(specific);
+
+        foreach (var id in assigned.Distinct().Where(id => _users.All(u => u.Id != id)).ToList())
+        {
+            _users.Add(new MemberItem { Id = id, DisplayName = L["chores.formerMember"] });
+        }
+    }
+
+    public class MemberItem
     {
         public Guid Id { get; set; }
         public string DisplayName { get; set; } = string.Empty;

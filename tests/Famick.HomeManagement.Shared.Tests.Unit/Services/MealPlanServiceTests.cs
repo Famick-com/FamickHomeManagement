@@ -409,6 +409,44 @@ public class MealPlanServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task AddToShoppingListAsync_CountsAParentItemsChildCheckOffsAsBought()
+    {
+        // Flour is short by 2. The list has 3, of which 2 were checked off as a child product, so
+        // only 1 is still to buy and the item is topped up by 1 from its 3.
+        var plan = await SeedWeekNeedingFlourAndEggs();
+        var listId = Guid.NewGuid();
+        var parent = new ShoppingListItemDto
+        {
+            Id = Guid.NewGuid(), ProductId = _flour, Amount = 3, IsParentProduct = true, ChildPurchasedQuantity = 2
+        };
+        GivenShoppingList(listId, parent);
+
+        var result = await _service.AddToShoppingListAsync(plan.Id, new GenerateShoppingListRequest { ShoppingListId = listId });
+
+        result.AddedCount.Should().Be(1);
+        _shoppingLists.Verify(s => s.UpdateItemAsync(parent.Id,
+            It.Is<UpdateShoppingListItemRequest>(r => r.Amount == 4), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task AddToShoppingListAsync_AParentItemWithEnoughStillToBuyIsLeftAlone()
+    {
+        var plan = await SeedWeekNeedingFlourAndEggs();
+        var listId = Guid.NewGuid();
+        GivenShoppingList(listId, new ShoppingListItemDto
+        {
+            Id = Guid.NewGuid(), ProductId = _flour, Amount = 4, IsParentProduct = true, ChildPurchasedQuantity = 1,
+            // Not what counts for a parent: its own purchases are its children's.
+            PurchasedQuantity = 4
+        });
+
+        var result = await _service.AddToShoppingListAsync(plan.Id, new GenerateShoppingListRequest { ShoppingListId = listId });
+
+        result.AlreadyOnListCount.Should().Be(1);
+        _shoppingLists.Verify(s => s.UpdateItemAsync(It.IsAny<Guid>(), It.IsAny<UpdateShoppingListItemRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
     public async Task AddToShoppingListAsync_AddsNothingTheListAlreadyHasEnoughOf()
     {
         var plan = await SeedWeekNeedingFlourAndEggs();

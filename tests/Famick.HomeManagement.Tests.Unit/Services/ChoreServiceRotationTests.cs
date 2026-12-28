@@ -40,6 +40,8 @@ public class ChoreServiceRotationTests : IDisposable
 
         _db = new HomeManagementDbContext(options, tenantProvider.Object);
         _db.Tenants.Add(new Tenant { Id = TenantId, Name = "Test Home", TimeZoneId = "America/New_York" });
+        foreach (var user in new[] { Alice, Bob, Carol })
+            _db.Users.Add(new User { Id = user, TenantId = TenantId, IsActive = true });
         _db.SaveChanges();
         _service = new ChoreService(_db, tenantProvider.Object, NullLogger<ChoreService>.Instance);
     }
@@ -245,34 +247,110 @@ public class ChoreServiceRotationTests : IDisposable
     }
 
     [Fact]
-    public async Task Undoing_a_completion_recorded_before_completions_named_anyone_leaves_the_rotation_alone()
+    public async Task Undoing_a_completion_restores_exactly_who_had_the_turn_before()
     {
+        // Alice had the turn and Bob did it, so it went to Carol. Undo gives it back to Alice, not Bob.
         var chore = await CreateRoundRobinAsync();
-        var entity = await _db.Chores.SingleAsync();
-        entity.NextExecutionAssignedToUserId = Bob;
-        var oldCompletion = new ChoreLog
-        {
-            Id = Guid.NewGuid(), TenantId = TenantId, ChoreId = chore.Id, TrackedTime = DateTime.UtcNow, DoneByUserId = null
-        };
-        _db.ChoresLog.Add(oldCompletion);
+        _signedIn = Bob;
+        var log = await _service.ExecuteChoreAsync(chore.Id, new ExecuteChoreRequest());
+        (await ReloadAsync(chore.Id)).NextExecutionAssignedToUserId.Should().Be(Carol);
+
+        await _service.UndoExecutionAsync(log.Id);
+
+        (await ReloadAsync(chore.Id)).NextExecutionAssignedToUserId.Should().Be(Alice);
+    }
+
+    [Fact]
+    public async Task A_skip_of_a_manual_chore_with_no_due_date_moves_the_turn_and_undo_puts_it_back()
+    {
+        var chore = await CreateRoundRobinAsync("manually");
+        chore.NextDueDate.Should().BeNull();
+
+        await _service.SkipChoreAsync(chore.Id, new SkipChoreRequest());
+        var skip = await _db.ChoresLog.SingleAsync();
+        skip.ScheduledExecutionTime.Should().BeNull();
+        (await ReloadAsync(chore.Id)).NextExecutionAssignedToUserId.Should().Be(Bob);
+
+        await _service.UndoExecutionAsync(skip.Id);
+
+        (await ReloadAsync(chore.Id)).NextExecutionAssignedToUserId.Should().Be(Alice);
+    }
+
+    [Fact]
+    public async Task Undoing_a_skip_gives_the_turn_back_to_someone_assigned_outside_the_rotation()
+    {
+        var dave = Guid.NewGuid();
+        _db.Users.Add(new User { Id = dave, TenantId = TenantId, IsActive = true });
+        var chore = await CreateRoundRobinAsync();
+        (await _db.Chores.SingleAsync()).NextExecutionAssignedToUserId = dave;
         await _db.SaveChangesAsync();
 
-        await _service.UndoExecutionAsync(oldCompletion.Id);
+        await _service.SkipChoreAsync(chore.Id, new SkipChoreRequest());
+        var skip = await _db.ChoresLog.SingleAsync();
+        skip.PreviousAssignedToUserId.Should().Be(dave);
+        (await ReloadAsync(chore.Id)).NextExecutionAssignedToUserId.Should().Be(Alice);
 
+        await _service.UndoExecutionAsync(skip.Id);
+
+        (await ReloadAsync(chore.Id)).NextExecutionAssignedToUserId.Should().Be(dave);
+    }
+
+    [Fact]
+    public async Task Undoing_when_the_previous_assignee_was_deleted_succeeds_and_leaves_the_turn_alone()
+    {
+        var chore = await CreateRoundRobinAsync();
+        await _service.SkipChoreAsync(chore.Id, new SkipChoreRequest());
+        _db.Users.Remove(await _db.Users.SingleAsync(u => u.Id == Alice));
+        await _db.SaveChangesAsync();
+        var skip = await _db.ChoresLog.SingleAsync();
+
+        await _service.UndoExecutionAsync(skip.Id);
+
+        (await _db.ChoresLog.SingleAsync()).Undone.Should().BeTrue();
         (await ReloadAsync(chore.Id)).NextExecutionAssignedToUserId.Should().Be(Bob);
     }
 
     [Fact]
-    public async Task Undoing_a_skip_recorded_before_skips_moved_the_rotation_leaves_it_alone()
+    public async Task Undoing_when_the_previous_assignee_left_the_rotation_gives_them_the_turn_back()
     {
         var chore = await CreateRoundRobinAsync();
+        _signedIn = Alice;
+        var log = await _service.ExecuteChoreAsync(chore.Id, new ExecuteChoreRequest());
+        // The rotation is edited to drop Alice; the edit itself hands the turn to its first person.
         var entity = await _db.Chores.SingleAsync();
+        entity.AssignmentConfig = JsonSerializer.Serialize(new[] { Bob, Carol });
         entity.NextExecutionAssignedToUserId = Bob;
-        var oldSkip = new ChoreLog { Id = Guid.NewGuid(), TenantId = TenantId, ChoreId = chore.Id, Skipped = true };
-        _db.ChoresLog.Add(oldSkip);
         await _db.SaveChangesAsync();
 
-        await _service.UndoExecutionAsync(oldSkip.Id);
+        await _service.UndoExecutionAsync(log.Id);
+
+        (await ReloadAsync(chore.Id)).NextExecutionAssignedToUserId.Should().Be(Alice);
+
+        // The next turn moves on into the rotation as it now is.
+        _signedIn = Alice;
+        await _service.ExecuteChoreAsync(chore.Id, new ExecuteChoreRequest());
+        (await ReloadAsync(chore.Id)).NextExecutionAssignedToUserId.Should().Be(Bob);
+    }
+
+    public static TheoryData<bool> LegacyEntries => new() { false, true };
+
+    [Theory]
+    [MemberData(nameof(LegacyEntries))]
+    public async Task Undoing_an_entry_saved_before_entries_kept_the_turn_leaves_it_alone(bool skipped)
+    {
+        var chore = await CreateRoundRobinAsync();
+        (await _db.Chores.SingleAsync()).NextExecutionAssignedToUserId = Bob;
+        var legacy = new ChoreLog
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, ChoreId = chore.Id, Skipped = skipped,
+            TrackedTime = skipped ? null : DateTime.UtcNow,
+            ScheduledExecutionTime = skipped ? DateTime.UtcNow : null,
+            DoneByUserId = skipped ? null : Alice
+        };
+        _db.ChoresLog.Add(legacy);
+        await _db.SaveChangesAsync();
+
+        await _service.UndoExecutionAsync(legacy.Id);
 
         (await ReloadAsync(chore.Id)).NextExecutionAssignedToUserId.Should().Be(Bob);
     }

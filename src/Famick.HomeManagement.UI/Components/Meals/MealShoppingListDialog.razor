@@ -80,15 +80,35 @@
 
                 @if (_preview.NeededItems.Any())
                 {
-                    <MudSelect T="Guid?" @bind-Value="_selectedListId"
-                               Label="@L["mealPlanner.plans.shoppingList.selectList"]"
-                               Variant="Variant.Outlined"
-                               Required="true">
-                        @foreach (var list in _shoppingLists)
-                        {
-                            <MudSelectItem T="Guid?" Value="@list.Id">@list.Name</MudSelectItem>
-                        }
-                    </MudSelect>
+                    @if (_listsLoadFailed)
+                    {
+                        <MudAlert Severity="Severity.Error" Dense="true">
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+                                <MudText Typo="Typo.body2">@L["mealPlanner.plans.shoppingList.listsLoadFailed"]</MudText>
+                                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                                           OnClick="LoadShoppingListsAsync" Disabled="@_isLoadingLists">
+                                    @L["common.retry"]
+                                </MudButton>
+                            </MudStack>
+                        </MudAlert>
+                    }
+                    else if (_shoppingLists.Count == 0)
+                    {
+                        <MudAlert Severity="Severity.Info" Dense="true">@L["mealPlanner.plans.shoppingList.noLists"]</MudAlert>
+                    }
+                    else
+                    {
+                        <MudSelect T="Guid?" @bind-Value="_selectedListId"
+                                   Label="@L["mealPlanner.plans.shoppingList.selectList"]"
+                                   Variant="Variant.Outlined"
+                                   Required="true"
+                                   Disabled="@_isSubmitting">
+                            @foreach (var list in _shoppingLists)
+                            {
+                                <MudSelectItem T="Guid?" Value="@list.Id">@list.Name</MudSelectItem>
+                            }
+                        </MudSelect>
+                    }
                 }
             </MudStack>
         }
@@ -100,7 +120,7 @@
             <MudButton Variant="Variant.Filled"
                        Color="Color.Primary"
                        OnClick="AddToShoppingListAsync"
-                       Disabled="@(_isSubmitting || _selectedListId == null)">
+                       Disabled="@(_isSubmitting || _listsLoadFailed || _selectedListId == null)">
                 @if (_isSubmitting)
                 {
                     <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
@@ -122,6 +142,9 @@
     private bool _isSubmitting;
     private ShoppingListPreviewDto? _preview;
     private List<ShoppingListSummaryDto> _shoppingLists = new();
+    // A failed load is kept apart from a household that simply has no lists yet.
+    private bool _listsLoadFailed;
+    private bool _isLoadingLists;
     private Guid? _selectedListId;
 
     protected override async Task OnInitializedAsync()
@@ -137,19 +160,13 @@
             // The preview needs no list; the list is only picked to add the needed items to.
             var previewTask = ApiClient.PostAsync<GenerateShoppingListRequest, ShoppingListPreviewDto>(
                 $"api/v1/meal-plans/{PlanId}/generate-shopping-list", new GenerateShoppingListRequest());
-            var listsTask = ApiClient.GetAsync<List<ShoppingListSummaryDto>>("api/v1/shoppinglists");
+            var listsTask = LoadShoppingListsAsync();
             await Task.WhenAll(previewTask, listsTask);
 
             if (previewTask.Result.IsSuccess)
                 _preview = previewTask.Result.Data;
             else
                 Snackbar.Add(previewTask.Result.ErrorMessage ?? L["common.error"], Severity.Error);
-
-            if (listsTask.Result.IsSuccess && listsTask.Result.Data != null)
-            {
-                _shoppingLists = listsTask.Result.Data;
-                _selectedListId = _shoppingLists.FirstOrDefault()?.Id;
-            }
         }
         catch (Exception ex)
         {
@@ -161,24 +178,50 @@
         }
     }
 
+    private async Task LoadShoppingListsAsync()
+    {
+        _isLoadingLists = true;
+        try
+        {
+            var result = await ApiClient.GetAsync<List<ShoppingListSummaryDto>>("api/v1/shoppinglists");
+            _listsLoadFailed = !result.IsSuccess || result.Data == null;
+            if (!_listsLoadFailed)
+            {
+                _shoppingLists = result.Data!;
+                _selectedListId = _shoppingLists.FirstOrDefault()?.Id;
+            }
+        }
+        catch
+        {
+            _listsLoadFailed = true;
+        }
+        finally
+        {
+            _isLoadingLists = false;
+        }
+    }
+
     private async Task AddToShoppingListAsync()
     {
-        if (_selectedListId == null) return;
+        // The list chosen when Add was pressed, so the request and the message agree.
+        if (_selectedListId is not { } listId) return;
+        var listName = _shoppingLists.FirstOrDefault(l => l.Id == listId)?.Name ?? string.Empty;
 
         _isSubmitting = true;
         try
         {
-            var request = new GenerateShoppingListRequest { ShoppingListId = _selectedListId.Value };
+            var request = new GenerateShoppingListRequest { ShoppingListId = listId };
             var result = await ApiClient.PostAsync<GenerateShoppingListRequest, MealPlanShoppingListResultDto>(
                 $"api/v1/meal-plans/{PlanId}/add-to-shopping-list", request);
 
             if (result.IsSuccess && result.Data != null)
             {
-                var listName = _shoppingLists.FirstOrDefault(l => l.Id == _selectedListId)?.Name ?? string.Empty;
-                Snackbar.Add(result.Data.AddedCount > 0
-                        ? L["mealPlanner.plans.shoppingList.added", listName]
-                        : L["mealPlanner.plans.shoppingList.alreadyOnList", listName],
-                    Severity.Success);
+                var message = result.Data.AddedCount > 0
+                    ? L["mealPlanner.plans.shoppingList.added", listName]
+                    : result.Data.AlreadyOnListCount > 0
+                        ? L["mealPlanner.plans.shoppingList.alreadyOnList", listName]
+                        : L["mealPlanner.plans.shoppingList.nothingNeeded"];
+                Snackbar.Add(message, Severity.Success);
                 MudDialog.Close(DialogResult.Ok(true));
             }
             else

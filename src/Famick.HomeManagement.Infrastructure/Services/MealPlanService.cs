@@ -444,9 +444,10 @@ public class MealPlanService : IMealPlanService
                 continue;
 
             // What is on the list and not yet bought already covers part of it, so adding the same
-            // week twice adds nothing the second time.
+            // week twice adds nothing the second time. What's left is read as the list shows it, so
+            // a parent product's child check-offs count as bought.
             var openItems = list.Items.Where(i => i.ProductId == id && !i.IsPurchased).ToList();
-            var onList = openItems.Sum(i => Math.Max(i.Amount - i.PurchasedQuantity, 0m));
+            var onList = openItems.Sum(i => Math.Max(i.RemainingQuantity, 0m));
             var toAdd = amount - onList;
             if (toAdd <= 0)
             {
@@ -459,9 +460,10 @@ public class MealPlanService : IMealPlanService
             {
                 // From what was bought, if more than the amount, so an over-bought item's extra
                 // doesn't eat the top-up.
+                var bought = openItem.Amount - openItem.RemainingQuantity;
                 await _shoppingListService.UpdateItemAsync(openItem.Id, new UpdateShoppingListItemRequest
                 {
-                    Amount = Math.Max(openItem.Amount, openItem.PurchasedQuantity) + toAdd,
+                    Amount = Math.Max(openItem.Amount, bought) + toAdd,
                     Note = openItem.Note
                 }, ct);
             }

@@ -254,7 +254,7 @@ public class ChoreService : IChoreService
         // Round-robin moves on from whoever did this one, not from the completion before it.
         if (chore.AssignmentType == "round-robin")
         {
-            AdvanceRotation(chore, doneByUserId);
+            AdvanceRotation(chore, log, doneByUserId);
         }
 
         await _context.SaveChangesAsync(cancellationToken);
@@ -337,7 +337,7 @@ public class ChoreService : IChoreService
         // Nobody did a skipped turn, so the rotation moves on from whoever it was assigned to.
         if (chore.AssignmentType == "round-robin")
         {
-            AdvanceRotation(chore, null);
+            AdvanceRotation(chore, log, null);
         }
 
         await _context.SaveChangesAsync(cancellationToken);
@@ -478,8 +478,14 @@ public class ChoreService : IChoreService
     /// whoever did it, or after whoever it was assigned to when that isn't someone in the
     /// rotation (a skip, or someone outside it doing it).
     /// </summary>
-    private void AdvanceRotation(Chore chore, Guid? doneByUserId)
+    /// <remarks>
+    /// The entry keeps who had the turn before, so undoing it can put back exactly that.
+    /// </remarks>
+    private void AdvanceRotation(Chore chore, ChoreLog log, Guid? doneByUserId)
     {
+        log.AssignmentChanged = true;
+        log.PreviousAssignedToUserId = chore.NextExecutionAssignedToUserId;
+
         var userIds = ParseAssignmentConfig(chore.AssignmentConfig);
         if (userIds.Count == 0)
         {
@@ -494,18 +500,14 @@ public class ChoreService : IChoreService
     }
 
     /// <summary>
-    /// Puts a round-robin chore's rotation back when its latest completion or skip is undone:
-    /// to whoever did the completion, or one step back for a skip. An older entry being undone
-    /// leaves the rotation alone, since later turns have moved it on since.
+    /// Puts a round-robin chore's turn back to whoever had it before its latest completion or
+    /// skip, when that entry is undone, if they're still a user. An older entry
+    /// being undone leaves the turn alone, since later turns have moved it on since, and so does
+    /// an entry saved before entries recorded who had the turn.
     /// </summary>
-    /// <remarks>
-    /// Only an entry whose advance is known is rewound. A completion with nobody recorded, or a
-    /// skip with no occurrence, was saved before completions and skips moved the rotation on, so
-    /// stepping back for it would take the turn from the right person.
-    /// </remarks>
     private async Task RewindRotationAsync(ChoreLog log, CancellationToken cancellationToken)
     {
-        if (log.Skipped ? log.ScheduledExecutionTime is null : log.DoneByUserId is null)
+        if (!log.AssignmentChanged)
             return;
 
         var chore = await _context.Chores.FindAsync(new object[] { log.ChoreId }, cancellationToken);
@@ -520,19 +522,15 @@ public class ChoreService : IChoreService
         if (latestId != log.Id)
             return;
 
-        var userIds = ParseAssignmentConfig(chore.AssignmentConfig);
-        if (userIds.Count == 0)
+        // The saved person can have been deleted since: restoring them would fail the assignee's
+        // foreign key, and the entry could never be undone. Then the turn stays where it is; the
+        // undo itself still goes ahead. Someone outside the rotation is put back as they were, since
+        // they may have been assigned there on purpose; the next turn moves it on.
+        if (log.PreviousAssignedToUserId is { } previous
+            && !await _context.Users.AnyAsync(u => u.Id == previous, cancellationToken))
             return;
 
-        if (!log.Skipped && log.DoneByUserId is { } doer && userIds.Contains(doer))
-        {
-            chore.NextExecutionAssignedToUserId = doer;
-        }
-        else if (chore.NextExecutionAssignedToUserId is { } current && userIds.Contains(current))
-        {
-            var index = userIds.IndexOf(current);
-            chore.NextExecutionAssignedToUserId = userIds[(index - 1 + userIds.Count) % userIds.Count];
-        }
+        chore.NextExecutionAssignedToUserId = log.PreviousAssignedToUserId;
     }
 
     /// <summary>

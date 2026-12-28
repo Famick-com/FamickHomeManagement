@@ -615,6 +615,12 @@ namespace Famick.HomeManagement.Infrastructure.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<short>("AssignmentChanged")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("smallint")
+                        .HasDefaultValue((short)0)
+                        .HasColumnName("assignment_changed");
+
                     b.Property<Guid>("ChoreId")
                         .HasColumnType("uuid")
                         .HasColumnName("chore_id");
@@ -628,6 +634,10 @@ namespace Famick.HomeManagement.Infrastructure.Migrations
                     b.Property<Guid?>("DoneByUserId")
                         .HasColumnType("uuid")
                         .HasColumnName("done_by_user_id");
+
+                    b.Property<Guid?>("PreviousAssignedToUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("previous_assigned_to_user_id");
 
                     b.Property<DateTime?>("ScheduledExecutionTime")
                         .HasColumnType("timestamp with time zone")

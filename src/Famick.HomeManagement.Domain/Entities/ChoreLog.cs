@@ -48,6 +48,17 @@ namespace Famick.HomeManagement.Domain.Entities
         /// </summary>
         public DateTime? ScheduledExecutionTime { get; set; }
 
+        /// <summary>
+        /// Whether this entry moved the chore's round-robin turn on, so undoing it puts back
+        /// <see cref="PreviousAssignedToUserId"/>. False on entries saved before entries kept that.
+        /// </summary>
+        public bool AssignmentChanged { get; set; } = false;
+
+        /// <summary>
+        /// Who the chore was assigned to before this entry moved the turn on
+        /// </summary>
+        public Guid? PreviousAssignedToUserId { get; set; }
+
         // Navigation properties
         /// <summary>
         /// The chore this log entry belongs to
