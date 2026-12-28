@@ -250,7 +250,8 @@
     {
         try
         {
-            var result = await ApiClient.GetAsync<ManagedUserDto>("api/v1/users/me");
+            // The profile, which every member can read (users/me is for admins)
+            var result = await ApiClient.GetAsync<UserProfileDto>("api/v1/profile");
             if (result.IsSuccess && result.Data != null)
             {
                 _currentUserId = result.Data.Id;

@@ -55,8 +55,8 @@ public class ChoresPageTests
 
     private async Task<List<string>> MyChoresAsync(Guid signedIn, params ChoreSummaryDto[] chores)
     {
-        _api.Setup(a => a.GetAsync<ManagedUserDto>("api/v1/users/me"))
-            .ReturnsAsync(ApiResult<ManagedUserDto>.Success(new ManagedUserDto { Id = signedIn }));
+        _api.Setup(a => a.GetAsync<UserProfileDto>("api/v1/profile"))
+            .ReturnsAsync(ApiResult<UserProfileDto>.Success(new UserProfileDto { Id = signedIn }));
         _api.Setup(a => a.GetAsync<List<ChoreSummaryDto>>("api/v1/chores"))
             .ReturnsAsync(ApiResult<List<ChoreSummaryDto>>.Success([.. chores]));
         await (Task)typeof(Chores).GetMethod("OnInitializedAsync", Private)!.Invoke(_page, null)!;
@@ -101,8 +101,8 @@ public class ChoresPageTests
     [Fact]
     public async Task My_chores_shows_nothing_when_the_signed_in_member_cannot_be_read()
     {
-        _api.Setup(a => a.GetAsync<ManagedUserDto>("api/v1/users/me"))
-            .ReturnsAsync(ApiResult<ManagedUserDto>.Failure("unavailable"));
+        _api.Setup(a => a.GetAsync<UserProfileDto>("api/v1/profile"))
+            .ReturnsAsync(ApiResult<UserProfileDto>.Failure("unavailable"));
         _api.Setup(a => a.GetAsync<List<ChoreSummaryDto>>("api/v1/chores"))
             .ReturnsAsync(ApiResult<List<ChoreSummaryDto>>.Success([Shared("Dishes", Alice), Next("Mow", "specific-user", Alice)]));
         await (Task)typeof(Chores).GetMethod("OnInitializedAsync", Private)!.Invoke(_page, null)!;

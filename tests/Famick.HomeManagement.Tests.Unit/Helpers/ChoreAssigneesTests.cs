@@ -23,6 +23,14 @@ public class ChoreAssigneesTests
     }
 
     [Fact]
+    public void A_json_list_with_space_around_it_is_read_the_same()
+    {
+        var json = JsonSerializer.Serialize(new[] { Carol, Alice });
+
+        ChoreAssignees.ParseUserIds($"  {json}\n").Should().Equal(ChoreAssignees.ParseUserIds(json));
+    }
+
+    [Fact]
     public void A_comma_separated_list_is_read_in_its_order_however_each_id_is_spelled()
     {
         ChoreAssignees.ParseUserIds($" {Bob} ,{{{Alice}}},{Carol.ToString("N").ToUpperInvariant()}")

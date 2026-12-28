@@ -201,7 +201,8 @@ public class ChoreService : IChoreService
             assignmentType, assignmentConfig, chore.TenantId, previousIds, cancellationToken);
 
         var previousType = chore.AssignmentType;
-        var previousRotation = ChoreAssignees.ParseUserIds(chore.AssignmentConfig);
+        // Once per member, as the new rotation is, so dropping a repeat isn't taken for a change
+        var previousRotation = ChoreAssignees.ParseUserIds(chore.AssignmentConfig).Distinct().ToList();
         ChoreMapper.Update(request, chore);
         (chore.AssignmentType, chore.AssignmentConfig) = (assignmentType, assignmentConfig);
         await AlignStartDateAndDueTimeAsync(chore, chore.TenantId, cancellationToken);

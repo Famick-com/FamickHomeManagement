@@ -25,6 +25,7 @@ public static class ChoreAssignees
             return new List<Guid>();
 
         // Try to parse as JSON array first (from UI), then fall back to CSV
+        config = config.Trim();
         if (config.StartsWith("["))
         {
             try

@@ -372,6 +372,18 @@ public class ChoreServiceAssignmentUsersTests : IDisposable
         edited.NextExecutionAssignedToUserId.Should().Be(_dave);
     }
 
+    [Fact]
+    public async Task Dropping_a_repeat_from_a_rotation_keeps_a_next_assignee_from_outside_it()
+    {
+        // Dave was given the next turn by hand; the rotation itself is only Alice, written twice.
+        var chore = await StoreAsync("round-robin", Rotation(_alice, _alice), assignee: _dave);
+
+        var edited = await UpdateAsync(chore.Id, "round-robin", Rotation(_alice, _alice));
+
+        edited.AssignmentConfig.Should().Be(Rotation(_alice));
+        edited.NextExecutionAssignedToUserId.Should().Be(_dave);
+    }
+
     // Spellings of an id that Guid.TryParse reads, and so the assignment would save.
     public static TheoryData<string, Func<Guid, string>> IdSpellings => new()
     {
