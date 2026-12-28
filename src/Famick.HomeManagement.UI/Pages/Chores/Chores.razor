@@ -4,11 +4,8 @@
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
 @inject ILocalizer L
-@inject AuthenticationStateProvider AuthStateProvider
 @using Famick.HomeManagement.Core.DTOs.Chores
 @using Famick.HomeManagement.Core.DTOs.Users
-@using Microsoft.AspNetCore.Components.Authorization
-@using System.Security.Claims
 
 <MudText Typo="Typo.h4" Class="mb-4">@L["chores.title"]</MudText>
 
@@ -145,7 +142,11 @@
                             }
                         </CellTemplate>
                     </TemplateColumn>
-                    <PropertyColumn Property="x => x.AssignedToUserName" Title="@L["chores.assignedTo"]" />
+                    <TemplateColumn Title="@L["chores.assignedTo"]">
+                        <CellTemplate>
+                            @AssignedText(context.Item)
+                        </CellTemplate>
+                    </TemplateColumn>
                     <TemplateColumn Title="@L["common.actions"]" CellStyle="width: 120px;">
                         <CellTemplate>
                             <MudTooltip Text="@(CanEdit ? L["chores.markDone"] : L["common.viewerNoPermission"])" Disabled="@(!CanEdit)">
@@ -190,11 +191,11 @@
                                         </MudText>
                                     }
                                 </MudStack>
-                                @if (!string.IsNullOrEmpty(chore.AssignedToUserName))
+                                @if (!string.IsNullOrEmpty(AssignedText(chore)))
                                 {
                                     <MudText Typo="Typo.body2" Color="Color.Secondary">
-                                        <MudIcon Icon="@Icons.Material.Filled.Person" Size="Size.Small" Class="mr-1" />
-                                        @chore.AssignedToUserName
+                                        <MudIcon Icon="@(chore.AssignmentType == "shared" ? Icons.Material.Filled.People : Icons.Material.Filled.Person)" Size="Size.Small" Class="mr-1" />
+                                        @AssignedText(chore)
                                     </MudText>
                                 }
                             </MudStack>
@@ -228,7 +229,7 @@
     private string? _periodTypeFilter;
     private bool _overdueOnly;
     private bool _myChoresOnly;
-    private string? _currentUserName;
+    private Guid? _currentUserId;
     private List<ChoreSummaryDto> _chores = new();
 
     private List<ChoreSummaryDto> _filteredChores => _chores
@@ -249,37 +250,37 @@
     {
         try
         {
-            var authState = await AuthStateProvider.GetAuthenticationStateAsync();
-            var user = authState.User;
-
-            // Get user's full name from claims
-            var firstName = user.FindFirst("firstName")?.Value ??
-                           user.FindFirst(ClaimTypes.GivenName)?.Value ?? "";
-            var lastName = user.FindFirst("lastName")?.Value ??
-                          user.FindFirst(ClaimTypes.Surname)?.Value ?? "";
-
-            _currentUserName = $"{firstName} {lastName}".Trim();
-
-            // Fallback to name claim if no first/last name
-            if (string.IsNullOrEmpty(_currentUserName))
+            var result = await ApiClient.GetAsync<ManagedUserDto>("api/v1/users/me");
+            if (result.IsSuccess && result.Data != null)
             {
-                _currentUserName = user.FindFirst(ClaimTypes.Name)?.Value ??
-                                  user.FindFirst("name")?.Value;
+                _currentUserId = result.Data.Id;
             }
         }
         catch
         {
-            // Ignore errors getting user info
+            // Ignore - My Chores just shows nothing if we can't get the current user
         }
     }
 
-    private bool IsMyChore(ChoreSummaryDto chore)
-    {
-        if (string.IsNullOrEmpty(_currentUserName) || string.IsNullOrEmpty(chore.AssignedToUserName))
-            return false;
+    /// <summary>
+    /// Whether the chore is <paramref name="userId"/>'s: they're one of the members of a shared
+    /// chore, or they're next on any other.
+    /// </summary>
+    public static bool IsAssignedTo(ChoreSummaryDto chore, Guid userId) =>
+        chore.AssignmentType == "shared"
+            ? chore.AssignedUserIds.Contains(userId)
+            : chore.NextExecutionAssignedToUserId == userId;
 
-        return chore.AssignedToUserName.Equals(_currentUserName, StringComparison.OrdinalIgnoreCase);
-    }
+    private bool IsMyChore(ChoreSummaryDto chore) =>
+        _currentUserId is { } me && IsAssignedTo(chore, me);
+
+    /// <summary>
+    /// Who the list shows a chore as assigned to: a shared chore's members, or whoever is next.
+    /// </summary>
+    private static string? AssignedText(ChoreSummaryDto chore) =>
+        chore.AssignmentType == "shared"
+            ? string.Join(", ", chore.AssignedUserNames)
+            : chore.AssignedToUserName;
 
     private async Task LoadDataAsync()
     {

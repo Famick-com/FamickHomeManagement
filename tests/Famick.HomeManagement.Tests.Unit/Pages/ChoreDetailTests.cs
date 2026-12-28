@@ -14,7 +14,8 @@ namespace Famick.HomeManagement.Tests.Unit.Pages;
 
 /// <summary>
 /// The web chore form keeps a chore saveable and its assignees labelled when what it refers to
-/// has gone: a deleted product, or a member who is no longer active.
+/// has gone: a deleted product, or a member who is no longer active. Its members and Take turns
+/// switch save as unassigned, one member's, shared or taking turns.
 /// </summary>
 public class ChoreDetailTests
 {
@@ -113,7 +114,7 @@ public class ChoreDetailTests
             AssignmentType = "specific-user", AssignmentConfig = Dave.ToString()
         });
 
-        Get<Guid?>("_specificUserId").Should().Be(Dave);
+        Get<IReadOnlyCollection<Guid>>("_selectedUserIds").Should().Equal(Dave);
         Get<List<ChoreDetail.MemberItem>>("_users").Should().ContainSingle(u => u.Id == Dave)
             .Which.DisplayName.Should().Be("chores.formerMember");
         Get<List<ChoreDetail.MemberItem>>("_users").Should().ContainSingle(u => u.Id == Alice)
@@ -142,6 +143,85 @@ public class ChoreDetailTests
         users.Single(u => u.Id == Dave).DisplayName.Should().Be("Dave Jones (former member)");
         users.Single(u => u.Id == erin).DisplayName.Should().Be("Erin Brown (former member)");
         users.Single(u => u.Id == deleted).DisplayName.Should().Be("chores.formerMember");
+    }
+
+    [Fact]
+    public async Task A_rotating_chore_opens_with_take_turns_on()
+    {
+        await LoadAsync(new ChoreDto
+        {
+            Id = Guid.NewGuid(), Name = "Dishes", PeriodType = "daily",
+            AssignmentType = "round-robin", AssignmentConfig = JsonSerializer.Serialize(new[] { Alice, Dave })
+        });
+
+        Get<IReadOnlyCollection<Guid>>("_selectedUserIds").Should().Equal(Alice, Dave);
+        Get<bool>("_takeTurns").Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_shared_chore_opens_with_its_members_and_take_turns_off()
+    {
+        await LoadAsync(new ChoreDto
+        {
+            Id = Guid.NewGuid(), Name = "Dishes", PeriodType = "daily",
+            AssignmentType = "shared", AssignmentConfig = $"{Dave},{Alice}"
+        });
+
+        Get<IReadOnlyCollection<Guid>>("_selectedUserIds").Should().Equal(Dave, Alice);
+        Get<bool>("_takeTurns").Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_new_chore_starts_with_take_turns_off()
+    {
+        Get<bool>("_takeTurns").Should().BeFalse();
+        Get<IReadOnlyCollection<Guid>>("_selectedUserIds").Should().BeEmpty();
+    }
+
+    [Fact]
+    public void No_member_picked_saves_an_unassigned_chore()
+    {
+        ChoreDetail.BuildAssignment([], takeTurns: true).Should().Be(((string?)null, (string?)null));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void One_member_picked_saves_a_chore_assigned_to_them(bool takeTurns)
+    {
+        ChoreDetail.BuildAssignment([Alice], takeTurns).Should().Be(("specific-user", Alice.ToString()));
+    }
+
+    [Theory]
+    [InlineData(false, "shared")]
+    [InlineData(true, "round-robin")]
+    public void Several_members_picked_share_it_or_take_turns(bool takeTurns, string type)
+    {
+        var (savedType, config) = ChoreDetail.BuildAssignment([Dave, Alice], takeTurns);
+
+        savedType.Should().Be(type);
+        config.Should().Be(JsonSerializer.Serialize(new[] { Dave, Alice }));
+        new Core.Validators.Chores.CreateChoreRequestValidator()
+            .Validate(new CreateChoreRequest { Name = "Dishes", PeriodType = "daily", AssignmentType = savedType, AssignmentConfig = config })
+            .IsValid.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_shared_chore_names_its_members_where_it_shows_when_it_is_next_due()
+    {
+        await LoadAsync(new ChoreDto
+        {
+            Id = Guid.NewGuid(), Name = "Dishes", PeriodType = "daily",
+            AssignmentType = "shared", AssignmentConfig = JsonSerializer.Serialize(new[] { Dave, Alice }),
+            ReferencedUsers =
+            [
+                new ChoreUserDto { UserId = Alice, DisplayName = "Alice" },
+                new ChoreUserDto { UserId = Dave, DisplayName = "Dave Jones" },
+            ]
+        });
+
+        var names = (List<string>?)typeof(ChoreDetail).GetProperty("SharedMemberNames", Private)!.GetValue(_page);
+        names.Should().Equal("Dave Jones", "Alice");
     }
 
     private static readonly TimeZoneInfo Chicago = TimeZoneInfo.FindSystemTimeZoneById("America/Chicago");

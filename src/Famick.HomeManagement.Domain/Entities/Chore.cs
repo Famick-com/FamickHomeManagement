@@ -44,17 +44,19 @@ namespace Famick.HomeManagement.Domain.Entities
         public bool Rollover { get; set; } = false;
 
         /// <summary>
-        /// How chores are assigned to users (e.g., "round-robin", "specific-user")
+        /// How chores are assigned to users: "specific-user", "round-robin", or "shared" (every member
+        /// listed is reminded, and whoever does it marks it done for all of them)
         /// </summary>
         public string? AssignmentType { get; set; }
 
         /// <summary>
-        /// Assignment configuration (JSON/CSV of assigned user IDs)
+        /// Assignment configuration: the user ID for specific-user, or a JSON/CSV list of user IDs for
+        /// round-robin and shared
         /// </summary>
         public string? AssignmentConfig { get; set; }
 
         /// <summary>
-        /// User assigned to the next execution
+        /// User assigned to the next execution. Always null for a shared chore.
         /// </summary>
         public Guid? NextExecutionAssignedToUserId { get; set; }
 

@@ -8,7 +8,7 @@ public class UpdateChoreRequestValidator : AbstractValidator<UpdateChoreRequest>
     private static readonly string[] ValidPeriodTypes =
         { "manually", "dynamic-regular", "daily", "weekly", "monthly" };
 
-    private static readonly string[] ValidAssignmentTypes = { "specific-user", "round-robin" };
+    private static readonly string[] ValidAssignmentTypes = { "specific-user", "round-robin", "shared" };
 
     public UpdateChoreRequestValidator()
     {
@@ -36,6 +36,9 @@ public class UpdateChoreRequestValidator : AbstractValidator<UpdateChoreRequest>
             .Must(t => ValidAssignmentTypes.Contains(t!.Trim(), StringComparer.OrdinalIgnoreCase))
             .WithMessage($"AssignmentType must be one of: {string.Join(", ", ValidAssignmentTypes)}")
             .When(x => !string.IsNullOrWhiteSpace(x.AssignmentType));
+
+        RuleFor(x => x.AssignmentConfig)
+            .MaximumLength(4000).WithMessage("AssignmentConfig cannot exceed 4000 characters");
 
         // Product consumption validation
         RuleFor(x => x.ProductId)

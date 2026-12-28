@@ -36,6 +36,8 @@ public static partial class ChoreMapper
     }
 
     [MapperIgnoreTarget(nameof(ChoreSummaryDto.AssignedToUserName))]
+    [MapperIgnoreTarget(nameof(ChoreSummaryDto.AssignedUserNames))]
+    [MapperIgnoreTarget(nameof(ChoreSummaryDto.AssignedUserIds))]
     [MapperIgnoreTarget(nameof(ChoreSummaryDto.NextExecutionDate))]
     [MapperIgnoreTarget(nameof(ChoreSummaryDto.NextDueDate))]
     [MapperIgnoreTarget(nameof(ChoreSummaryDto.IsOverdue))]

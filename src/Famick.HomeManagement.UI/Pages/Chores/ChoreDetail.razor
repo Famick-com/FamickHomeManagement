@@ -8,6 +8,7 @@
 @inject ILocalizer L
 @using Famick.HomeManagement.Core.DTOs.Chores
 @using Famick.HomeManagement.Core.DTOs.Tenant
+@using Famick.HomeManagement.Core.Helpers
 @using Famick.HomeManagement.Core.Scheduling
 @using System.Text.Json
 
@@ -123,41 +124,30 @@ else
                         <MudDivider Class="my-2" />
                         <MudText Typo="Typo.subtitle1" Class="mb-2">@L["chores.assignment"]</MudText>
 
-                        <MudSelect T="string" @bind-Value="_assignmentType"
-                                   Label="@L["chores.assignmentType"]"
+                        @* None picked is unassigned, one is that member's, and two or more share it
+                           unless they take turns. *@
+                        <MudSelect T="Guid" MultiSelection="true"
+                                   @bind-SelectedValues="_selectedUserIds"
+                                   Label="@L["chores.assignedTo"]"
                                    Variant="Variant.Outlined"
                                    Clearable="true"
-                                   Disabled="@(!CanEdit)">
-                            <MudSelectItem T="string" Value="@("round-robin")">@L["chores.assignmentType.roundRobin"]</MudSelectItem>
-                            <MudSelectItem T="string" Value="@("specific-user")">@L["chores.assignmentType.specificUser"]</MudSelectItem>
+                                   Disabled="@(!CanEdit)"
+                                   ToStringFunc="@(id => _users.FirstOrDefault(u => u.Id == id)?.DisplayName)">
+                            @foreach (var user in _users)
+                            {
+                                <MudSelectItem T="Guid" Value="@user.Id">@user.DisplayName</MudSelectItem>
+                            }
                         </MudSelect>
 
-                        @if (_assignmentType == "round-robin")
+                        @if (_selectedUserIds.Count >= 2)
                         {
-                            <MudSelect T="Guid" MultiSelection="true"
-                                       @bind-SelectedValues="_selectedUserIds"
-                                       Label="@L["chores.assignedUsers"]"
-                                       Variant="Variant.Outlined"
-                                       Disabled="@(!CanEdit)"
-                                       ToStringFunc="@(id => _users.FirstOrDefault(u => u.Id == id)?.DisplayName)">
-                                @foreach (var user in _users)
-                                {
-                                    <MudSelectItem T="Guid" Value="@user.Id">@user.DisplayName</MudSelectItem>
-                                }
-                            </MudSelect>
-                        }
-                        else if (_assignmentType == "specific-user")
-                        {
-                            <MudSelect T="Guid?" @bind-Value="_specificUserId"
-                                       Label="@L["chores.assignedTo"]"
-                                       Variant="Variant.Outlined"
-                                       Clearable="true"
-                                       Disabled="@(!CanEdit)">
-                                @foreach (var user in _users)
-                                {
-                                    <MudSelectItem T="Guid?" Value="@user.Id">@user.DisplayName</MudSelectItem>
-                                }
-                            </MudSelect>
+                            <MudSwitch @bind-Value="_takeTurns"
+                                       Label="@L["chores.takeTurns"]"
+                                       Color="Color.Primary"
+                                       Disabled="@(!CanEdit)" />
+                            <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mt-n2">
+                                @(_takeTurns ? L["chores.takeTurnsHelp"] : L["chores.sharedHelp"])
+                            </MudText>
                         }
 
                         @* Action Buttons *@
@@ -205,7 +195,14 @@ else
                                 <MudText Typo="Typo.body1">
                                     @_chore.NextDueDate?.ToString("D") @_chore.DueTime?.ToString("t")
                                 </MudText>
-                                @if (!string.IsNullOrEmpty(_chore.NextExecutionAssignedToUserName))
+                                @if (SharedMemberNames is { Count: > 0 } members)
+                                {
+                                    <MudText Typo="Typo.body2" Color="Color.Secondary">
+                                        <MudIcon Icon="@Icons.Material.Filled.People" Size="Size.Small" Class="mr-1" />
+                                        @string.Join(", ", members)
+                                    </MudText>
+                                }
+                                else if (!string.IsNullOrEmpty(_chore.NextExecutionAssignedToUserName))
                                 {
                                     <MudText Typo="Typo.body2" Color="Color.Secondary">
                                         <MudIcon Icon="@Icons.Material.Filled.Person" Size="Size.Small" Class="mr-1" />
@@ -330,10 +327,10 @@ else
     private List<MemberItem> _users = new();
     private List<ChoreLogDto> _executionHistory = new();
 
-    // Assignment state
-    private string? _assignmentType;
+    // Assignment state. Taking turns starts off for a new chore; a chore that already rotates
+    // opens with it on.
     private IReadOnlyCollection<Guid> _selectedUserIds = new List<Guid>();
-    private Guid? _specificUserId;
+    private bool _takeTurns;
 
     protected override async Task OnInitializedAsync()
     {
@@ -398,48 +395,7 @@ else
                         ? HouseholdTimeZone.LocalDate(start, _householdZone).ToDateTime(TimeOnly.MinValue)
                         : null;
                     _dueTime = _chore.DueTime?.ToTimeSpan();
-                    _assignmentType = _chore.AssignmentType;
-
-                    // Parse assignment config to populate dropdowns
-                    if (!string.IsNullOrEmpty(_chore.AssignmentConfig))
-                    {
-                        if (_assignmentType == "specific-user")
-                        {
-                            // Config is a single user ID
-                            if (Guid.TryParse(_chore.AssignmentConfig.Trim('"'), out var userId))
-                            {
-                                _specificUserId = userId;
-                            }
-                        }
-                        else if (_assignmentType == "round-robin")
-                        {
-                            // Config is a JSON array of user IDs
-                            try
-                            {
-                                if (_chore.AssignmentConfig.StartsWith("["))
-                                {
-                                    var userIds = JsonSerializer.Deserialize<List<Guid>>(_chore.AssignmentConfig);
-                                    if (userIds != null)
-                                    {
-                                        _selectedUserIds = userIds;
-                                    }
-                                }
-                                else
-                                {
-                                    // CSV format fallback
-                                    _selectedUserIds = _chore.AssignmentConfig
-                                        .Split(',', StringSplitOptions.RemoveEmptyEntries)
-                                        .Select(s => Guid.TryParse(s.Trim(), out var id) ? id : Guid.Empty)
-                                        .Where(id => id != Guid.Empty)
-                                        .ToList();
-                                }
-                            }
-                            catch
-                            {
-                                // Ignore parsing errors
-                            }
-                        }
-                    }
+                    (_selectedUserIds, _takeTurns) = ReadAssignment(_chore);
 
                     // Only once the members are known: if they couldn't be read, everyone would look former.
                     if (usersTask.Result.IsSuccess && usersTask.Result.Data != null)
@@ -494,20 +450,7 @@ else
         _isSaving = true;
         try
         {
-            // Build assignment config
-            _model.AssignmentType = _assignmentType;
-            if (_assignmentType == "round-robin" && _selectedUserIds.Any())
-            {
-                _model.AssignmentConfig = JsonSerializer.Serialize(_selectedUserIds);
-            }
-            else if (_assignmentType == "specific-user" && _specificUserId.HasValue)
-            {
-                _model.AssignmentConfig = _specificUserId.Value.ToString();
-            }
-            else
-            {
-                _model.AssignmentConfig = null;
-            }
+            (_model.AssignmentType, _model.AssignmentConfig) = BuildAssignment(_selectedUserIds, _takeTurns);
 
             (_model.StartDate, _model.DueTime) = BuildSchedule();
 
@@ -671,11 +614,7 @@ else
     /// </summary>
     private void AddFormerMembers()
     {
-        var assigned = _selectedUserIds.AsEnumerable();
-        if (_specificUserId is { } specific)
-            assigned = assigned.Append(specific);
-
-        foreach (var id in assigned.Distinct().Where(id => _users.All(u => u.Id != id)).ToList())
+        foreach (var id in _selectedUserIds.Distinct().Where(id => _users.All(u => u.Id != id)).ToList())
         {
             var name = _chore?.ReferencedUsers.FirstOrDefault(u => u.UserId == id)?.DisplayName;
             _users.Add(new MemberItem
@@ -687,6 +626,55 @@ else
             });
         }
     }
+
+    /// <summary>
+    /// Who a saved chore is assigned to, as the form shows it: the one member of a specific-user
+    /// chore, or the members of a rotating or shared one, and whether they take turns.
+    /// </summary>
+    public static (IReadOnlyCollection<Guid> UserIds, bool TakeTurns) ReadAssignment(ChoreDto chore)
+    {
+        var config = chore.AssignmentConfig?.Trim();
+        switch (chore.AssignmentType?.Trim().ToLowerInvariant())
+        {
+            case "specific-user":
+                return Guid.TryParse(config?.Trim('"'), out var userId)
+                    ? (new List<Guid> { userId }, false)
+                    : (new List<Guid>(), false);
+            case "round-robin":
+                return (ChoreAssignees.ParseUserIds(config), true);
+            case "shared":
+                return (ChoreAssignees.ParseUserIds(config), false);
+            default:
+                return (new List<Guid>(), false);
+        }
+    }
+
+    /// <summary>
+    /// The assignment to save for the members picked: none is unassigned, one is that member's,
+    /// and two or more share it, or take turns at it when <paramref name="takeTurns"/> is on.
+    /// </summary>
+    public static (string? Type, string? Config) BuildAssignment(IReadOnlyCollection<Guid> userIds, bool takeTurns)
+    {
+        var ids = userIds.Distinct().ToList();
+        return ids.Count switch
+        {
+            0 => (null, null),
+            1 => ("specific-user", ids[0].ToString()),
+            _ => (takeTurns ? "round-robin" : "shared", JsonSerializer.Serialize(ids))
+        };
+    }
+
+    /// <summary>
+    /// The names of a saved shared chore's members, in the order it lists them, or null when it
+    /// isn't shared. A member who has been deleted is left out.
+    /// </summary>
+    private List<string>? SharedMemberNames => _chore?.AssignmentType == "shared"
+        ? ChoreAssignees.ParseUserIds(_chore.AssignmentConfig)
+            .Select(id => _chore.ReferencedUsers.FirstOrDefault(u => u.UserId == id)?.DisplayName)
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Select(name => name!)
+            .ToList()
+        : null;
 
     /// <summary>
     /// When a history entry happened, in <paramref name="zone"/>: the page passes the browser's,
