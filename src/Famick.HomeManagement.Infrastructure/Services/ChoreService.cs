@@ -1,6 +1,7 @@
 using Famick.HomeManagement.Core.DTOs.Chores;
 using Famick.HomeManagement.Core.Mapping;
 using Famick.HomeManagement.Core.Exceptions;
+using Famick.HomeManagement.Core.Helpers;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Core.Scheduling;
 using Famick.HomeManagement.Domain.Entities;
@@ -47,6 +48,7 @@ public class ChoreService : IChoreService
         }
 
         var (assignmentType, assignmentConfig) = NormaliseAssignment(request.AssignmentType, request.AssignmentConfig);
+        EnsureAssignmentList(assignmentType, assignmentConfig);
         await EnsureAssignmentUsersAsync(
             assignmentType, assignmentConfig, _context.EffectiveTenantId, [], cancellationToken);
 
@@ -110,12 +112,22 @@ public class ChoreService : IChoreService
             query = query.Where(c => c.PeriodType == filter.PeriodType);
         }
 
+        // A shared chore is for each of its members, which are read from its config below.
         if (filter?.AssignedToUserId.HasValue == true)
         {
-            query = query.Where(c => c.NextExecutionAssignedToUserId == filter.AssignedToUserId.Value);
+            query = query.Where(c => c.NextExecutionAssignedToUserId == filter.AssignedToUserId.Value
+                || c.AssignmentType == "shared");
         }
 
         var chores = await query.ToListAsync(cancellationToken);
+        if (filter?.AssignedToUserId is { } assignedTo)
+        {
+            chores = chores
+                .Where(c => c.AssignmentType != "shared" || ChoreAssignees.SharedMembers(c).Contains(assignedTo))
+                .ToList();
+        }
+
+        var memberNames = await GetMemberNamesAsync(chores, cancellationToken);
 
         // Calculate next execution dates and overdue status
         var summaries = new List<ChoreSummaryDto>();
@@ -125,6 +137,7 @@ public class ChoreService : IChoreService
             var due = await NextDueAsync(chore, lastExecution, cancellationToken);
 
             var summary = ChoreMapper.ToSummaryDto(chore);
+            ApplyMemberNames(summary, chore, memberNames);
             summary.NextExecutionDate = due?.DueAtUtc;
             summary.NextDueDate = due?.DueDate;
             summary.IsOverdue = due?.IsOverdue(DateTime.UtcNow) ?? false;
@@ -180,6 +193,7 @@ public class ChoreService : IChoreService
         // since-deleted user can still be saved. That's only who its assignment has actually put
         // there, read as it reads them.
         var (assignmentType, assignmentConfig) = NormaliseAssignment(request.AssignmentType, request.AssignmentConfig);
+        EnsureAssignmentList(assignmentType, assignmentConfig);
         var previousIds = AssignmentUserIds(chore.AssignmentType, chore.AssignmentConfig);
         if (chore.NextExecutionAssignedToUserId is { } assignee)
             previousIds.Add(assignee);
@@ -187,7 +201,8 @@ public class ChoreService : IChoreService
             assignmentType, assignmentConfig, chore.TenantId, previousIds, cancellationToken);
 
         var previousType = chore.AssignmentType;
-        var previousRotation = ParseAssignmentConfig(chore.AssignmentConfig);
+        // Once per member, as the new rotation is, so dropping a repeat isn't taken for a change
+        var previousRotation = ChoreAssignees.ParseUserIds(chore.AssignmentConfig).Distinct().ToList();
         ChoreMapper.Update(request, chore);
         (chore.AssignmentType, chore.AssignmentConfig) = (assignmentType, assignmentConfig);
         await AlignStartDateAndDueTimeAsync(chore, chore.TenantId, cancellationToken);
@@ -280,7 +295,8 @@ public class ChoreService : IChoreService
         //     await _stockService.ConsumeAsync(chore.ProductId.Value, chore.ProductAmount.Value, cancellationToken);
         // }
 
-        // Round-robin moves on from whoever did this one, not from the completion before it.
+        // Round-robin moves on from whoever did this one, not from the completion before it. A
+        // shared chore is done for all of its members, and stays assigned to all of them.
         if (chore.AssignmentType == "round-robin")
         {
             AdvanceRotation(chore, log, doneByUserId);
@@ -363,7 +379,8 @@ public class ChoreService : IChoreService
 
         _context.ChoresLog.Add(log);
 
-        // Nobody did a skipped turn, so the rotation moves on from whoever it was assigned to.
+        // Nobody did a skipped turn, so the rotation moves on from whoever it was assigned to. A
+        // shared chore has no turn to move.
         if (chore.AssignmentType == "round-robin")
         {
             AdvanceRotation(chore, log, null);
@@ -425,6 +442,22 @@ public class ChoreService : IChoreService
             throw new EntityNotFoundException(nameof(Chore), choreId);
         }
 
+        // A shared chore is for all of its members at once, so it has no next assignee to set.
+        if (chore.AssignmentType == "shared")
+        {
+            if (userId.HasValue)
+            {
+                throw new ValidationException(new[]
+                {
+                    new ValidationFailure(nameof(userId), "A shared chore has no next assignee")
+                });
+            }
+
+            chore.NextExecutionAssignedToUserId = null;
+            await _context.SaveChangesAsync(cancellationToken);
+            return;
+        }
+
         // If userId provided, use it directly
         if (userId.HasValue)
         {
@@ -447,7 +480,7 @@ public class ChoreService : IChoreService
         // Round-robin assignment
         if (chore.AssignmentType == "round-robin")
         {
-            var userIds = ParseAssignmentConfig(chore.AssignmentConfig);
+            var userIds = ChoreAssignees.ParseUserIds(chore.AssignmentConfig);
             if (userIds.Count == 0)
             {
                 chore.NextExecutionAssignedToUserId = null;
@@ -518,7 +551,7 @@ public class ChoreService : IChoreService
         log.AssignmentChanged = true;
         log.PreviousAssignedToUserId = chore.NextExecutionAssignedToUserId;
 
-        var userIds = ParseAssignmentConfig(chore.AssignmentConfig);
+        var userIds = ChoreAssignees.ParseUserIds(chore.AssignmentConfig);
         if (userIds.Count == 0)
         {
             chore.NextExecutionAssignedToUserId = null;
@@ -535,7 +568,8 @@ public class ChoreService : IChoreService
     /// Puts a round-robin chore's turn back to whoever had it before its latest completion or
     /// skip, when that entry is undone, if they're still a user. An older entry
     /// being undone leaves the turn alone, since later turns have moved it on since, and so does
-    /// an entry saved before entries recorded who had the turn.
+    /// an entry saved before entries recorded who had the turn. A chore that no longer rotates,
+    /// such as one now shared, is left as it is.
     /// </summary>
     private async Task RewindRotationAsync(ChoreLog log, CancellationToken cancellationToken)
     {
@@ -633,12 +667,67 @@ public class ChoreService : IChoreService
     }
 
     /// <summary>
+    /// The names of the members the shared and round-robin chores among <paramref name="chores"/>
+    /// list, deactivated ones included, from each chore's own household, in one query. A user who
+    /// has been deleted has no entry.
+    /// </summary>
+    private async Task<Dictionary<(Guid TenantId, Guid UserId), string>> GetMemberNamesAsync(
+        List<Chore> chores, CancellationToken cancellationToken)
+    {
+        var wanted = chores
+            .SelectMany(c => ListedMembers(c).Select(id => (c.TenantId, UserId: id)))
+            .ToHashSet();
+        if (wanted.Count == 0)
+            return new Dictionary<(Guid, Guid), string>();
+
+        var ids = wanted.Select(w => w.UserId).Distinct().ToList();
+        var tenantIds = wanted.Select(w => w.TenantId).Distinct().ToList();
+        var users = await _context.Users
+            .Where(u => ids.Contains(u.Id) && tenantIds.Contains(u.TenantId))
+            .Select(u => new { u.Id, u.TenantId, u.FirstName, u.LastName })
+            .ToListAsync(cancellationToken);
+
+        return users
+            .Where(u => wanted.Contains((u.TenantId, u.Id)))
+            .ToDictionary(u => (u.TenantId, u.Id), u => $"{u.FirstName} {u.LastName}".Trim());
+    }
+
+    /// <summary>
+    /// The members a shared or round-robin chore lists, in its order. Empty for any other chore.
+    /// </summary>
+    private static List<Guid> ListedMembers(Chore chore) =>
+        chore.AssignmentType is "shared" or "round-robin"
+            ? ChoreAssignees.ParseUserIds(chore.AssignmentConfig).Distinct().ToList()
+            : new List<Guid>();
+
+    /// <summary>
+    /// Lists the members a shared or round-robin chore lists, by id and by name, in the order it
+    /// lists them. A shared chore has nobody next, so its members' names, joined, also stand in
+    /// for the single assignee name that apps without shared chores show.
+    /// </summary>
+    private static void ApplyMemberNames(
+        ChoreSummaryDto summary, Chore chore, Dictionary<(Guid TenantId, Guid UserId), string> memberNames)
+    {
+        summary.AssignedUserIds = ListedMembers(chore);
+        summary.AssignedUserNames = summary.AssignedUserIds
+            .Where(id => memberNames.ContainsKey((chore.TenantId, id)))
+            .Select(id => memberNames[(chore.TenantId, id)])
+            .ToList();
+        if (chore.AssignmentType == "shared")
+        {
+            summary.AssignedToUserName = summary.AssignedUserNames.Count > 0
+                ? string.Join(", ", summary.AssignedUserNames)
+                : null;
+        }
+    }
+
+    /// <summary>
     /// The names of the users a chore refers to, from the chore's own household and including
     /// deactivated users, who are left out of the member list but can still be assigned.
     /// </summary>
     private async Task<List<ChoreUserDto>> GetReferencedUsersAsync(Chore chore, CancellationToken cancellationToken)
     {
-        var ids = ParseAssignmentConfig(chore.AssignmentConfig?.Trim('"'));
+        var ids = ChoreAssignees.ParseUserIds(chore.AssignmentConfig?.Trim('"'));
         if (chore.NextExecutionAssignedToUserId is { } next)
             ids.Add(next);
         if (ids.Count == 0)
@@ -655,37 +744,13 @@ public class ChoreService : IChoreService
             .ToList();
     }
 
-    private List<Guid> ParseAssignmentConfig(string? config)
-    {
-        if (string.IsNullOrWhiteSpace(config))
-            return new List<Guid>();
-
-        // Try to parse as JSON array first (from UI), then fall back to CSV
-        if (config.StartsWith("["))
-        {
-            try
-            {
-                var guids = System.Text.Json.JsonSerializer.Deserialize<List<Guid>>(config);
-                return guids ?? new List<Guid>();
-            }
-            catch
-            {
-                // Fall through to CSV parsing
-            }
-        }
-
-        // CSV format: "guid1,guid2,guid3"
-        return config.Split(',', StringSplitOptions.RemoveEmptyEntries)
-            .Select(s => Guid.TryParse(s.Trim(), out var guid) ? guid : (Guid?)null)
-            .Where(g => g.HasValue)
-            .Select(g => g!.Value)
-            .ToList();
-    }
-
     /// <summary>
     /// An assignment as it's saved: one of the known types in its usual spelling, with no config
     /// when there's no type. Any other type is saved as none, which the request validators refuse
-    /// before it gets here.
+    /// before it gets here. A rotation's or a shared chore's list is saved as a JSON array with
+    /// each member once, where they first appear, since apps send back lists saved before
+    /// members were kept to once. One that lists nobody is unassigned, as picking nobody is in
+    /// the apps.
     /// </summary>
     private static (string? Type, string? Config) NormaliseAssignment(string? assignmentType, string? assignmentConfig)
     {
@@ -693,9 +758,37 @@ public class ChoreService : IChoreService
         {
             "specific-user" => "specific-user",
             "round-robin" => "round-robin",
+            "shared" => "shared",
             _ => null
         };
+        if (type is "round-robin" or "shared")
+        {
+            var ids = ChoreAssignees.ParseUserIds(assignmentConfig).Distinct().ToList();
+            return ids.Count == 0
+                ? (null, null)
+                : (type, System.Text.Json.JsonSerializer.Serialize(ids));
+        }
+
         return (type, type is null ? null : assignmentConfig);
+    }
+
+    /// <summary>
+    /// Refuses a rotation or a shared chore that lists more than
+    /// <see cref="ChoreAssignees.MaxListedUsers"/> members, counted once each.
+    /// </summary>
+    private static void EnsureAssignmentList(string? assignmentType, string? assignmentConfig)
+    {
+        if (assignmentType is not ("round-robin" or "shared"))
+            return;
+
+        if (ChoreAssignees.ParseUserIds(assignmentConfig).Distinct().Count() <= ChoreAssignees.MaxListedUsers)
+            return;
+
+        throw new ValidationException(new[]
+        {
+            new ValidationFailure(nameof(CreateChoreRequest.AssignmentConfig),
+                $"An assignment can list at most {ChoreAssignees.MaxListedUsers} members")
+        });
     }
 
     /// <summary>
@@ -710,8 +803,8 @@ public class ChoreService : IChoreService
                 : new List<Guid>();
         }
 
-        return assignmentType == "round-robin"
-            ? ParseAssignmentConfig(assignmentConfig)
+        return assignmentType is "round-robin" or "shared"
+            ? ChoreAssignees.ParseUserIds(assignmentConfig)
             : new List<Guid>();
     }
 
@@ -769,13 +862,14 @@ public class ChoreService : IChoreService
         if (chore.NextExecutionAssignedToUserId is not { } current)
             return false;
 
-        var rotation = ParseAssignmentConfig(chore.AssignmentConfig);
+        var rotation = ChoreAssignees.ParseUserIds(chore.AssignmentConfig);
         return rotation.SequenceEqual(previousRotation) || rotation.Contains(current);
     }
 
     private void SetInitialAssignment(Chore chore, string? assignmentType, string? assignmentConfig)
     {
-        if (string.IsNullOrEmpty(assignmentType))
+        // A shared chore is assigned to all of its members, so nobody is next.
+        if (string.IsNullOrEmpty(assignmentType) || assignmentType == "shared")
         {
             chore.NextExecutionAssignedToUserId = null;
             return;
@@ -792,7 +886,7 @@ public class ChoreService : IChoreService
         else if (assignmentType == "round-robin")
         {
             // For round-robin, assign to the first user in the list initially
-            var userIds = ParseAssignmentConfig(assignmentConfig);
+            var userIds = ChoreAssignees.ParseUserIds(assignmentConfig);
             chore.NextExecutionAssignedToUserId = userIds.FirstOrDefault();
             if (chore.NextExecutionAssignedToUserId == Guid.Empty)
             {

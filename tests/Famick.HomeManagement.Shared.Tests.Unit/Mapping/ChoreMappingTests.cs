@@ -118,16 +118,24 @@ public class ChoreMappingTests
     public void Chore_To_ChoreSummaryDto_MapsAllProperties()
     {
         var choreId = Guid.NewGuid();
+        var assigneeId = Guid.NewGuid();
         var chore = new Chore
         {
             Id = choreId,
             Name = "Vacuum",
             PeriodType = "daily",
             DueTime = new TimeOnly(7, 0),
+            AssignmentType = "specific-user",
+            NextExecutionAssignedToUserId = assigneeId,
             NextExecutionAssignedToUser = new User { FirstName = "Charlie", LastName = "Brown" }
         };
 
         var dto = ChoreMapper.ToSummaryDto(chore);
+
+        dto.AssignmentType.Should().Be("specific-user");
+        dto.NextExecutionAssignedToUserId.Should().Be(assigneeId);
+        dto.AssignedUserNames.Should().BeEmpty();
+        dto.AssignedUserIds.Should().BeEmpty();
 
         dto.DueTime.Should().Be(new TimeOnly(7, 0));
 

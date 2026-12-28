@@ -88,10 +88,13 @@ public class ChoreServiceAssignmentUsersTests : IDisposable
     [MemberData(nameof(Shapes))]
     public async Task Active_and_inactive_household_users_can_be_assigned(string type, Func<Guid, Guid, string> config)
     {
+        // A rotation is saved as a JSON list however it's sent; one user is saved as sent.
+        string Saved(Guid first, Guid second) => type == "round-robin" ? Rotation(first, second) : config(first, second);
+
         var created = await CreateAsync(type, config(_alice, _dave));
 
-        created.AssignmentConfig.Should().Be(config(_alice, _dave));
-        (await UpdateAsync(created.Id, type, config(_dave, _alice))).AssignmentConfig.Should().Be(config(_dave, _alice));
+        created.AssignmentConfig.Should().Be(Saved(_alice, _dave));
+        (await UpdateAsync(created.Id, type, config(_dave, _alice))).AssignmentConfig.Should().Be(Saved(_dave, _alice));
     }
 
     [Theory]
@@ -344,13 +347,41 @@ public class ChoreServiceAssignmentUsersTests : IDisposable
         await specific.Should().ThrowAsync<ValidationException>();
     }
 
-    [Fact]
-    public async Task A_user_named_twice_is_checked_once_either_way()
+    [Theory]
+    [InlineData("round-robin")]
+    [InlineData("shared")]
+    public async Task A_list_naming_a_user_twice_is_saved_with_them_once_where_they_first_appear(string type)
     {
-        (await CreateAsync("round-robin", Rotation(_alice, _alice))).NextExecutionAssignedToUserId.Should().Be(_alice);
+        (await CreateAsync(type, Rotation(_alice, _alice))).AssignmentConfig.Should().Be(Rotation(_alice));
+        (await CreateAsync(type, $"{_dave},{_alice},{_dave.ToString().ToUpperInvariant()}"))
+            .AssignmentConfig.Should().Be(Rotation(_dave, _alice));
 
-        var act = () => CreateAsync("round-robin", Rotation(_stranger, _stranger));
+        var act = () => CreateAsync(type, Rotation(_stranger, _stranger));
         await act.Should().ThrowAsync<ValidationException>();
+    }
+
+    [Fact]
+    public async Task Editing_a_rotation_saved_with_a_user_twice_keeps_the_turn_with_whoever_has_it()
+    {
+        // Lists like this were accepted before members were kept to once, and apps send back what they read.
+        var chore = await StoreAsync("round-robin", Rotation(_alice, _alice, _dave), assignee: _dave);
+
+        var edited = await UpdateAsync(chore.Id, "round-robin", Rotation(_alice, _alice, _dave));
+
+        edited.AssignmentConfig.Should().Be(Rotation(_alice, _dave));
+        edited.NextExecutionAssignedToUserId.Should().Be(_dave);
+    }
+
+    [Fact]
+    public async Task Dropping_a_repeat_from_a_rotation_keeps_a_next_assignee_from_outside_it()
+    {
+        // Dave was given the next turn by hand; the rotation itself is only Alice, written twice.
+        var chore = await StoreAsync("round-robin", Rotation(_alice, _alice), assignee: _dave);
+
+        var edited = await UpdateAsync(chore.Id, "round-robin", Rotation(_alice, _alice));
+
+        edited.AssignmentConfig.Should().Be(Rotation(_alice));
+        edited.NextExecutionAssignedToUserId.Should().Be(_dave);
     }
 
     // Spellings of an id that Guid.TryParse reads, and so the assignment would save.

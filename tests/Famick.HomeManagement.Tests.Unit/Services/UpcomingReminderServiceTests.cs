@@ -693,6 +693,107 @@ public class UpcomingReminderServiceTests : IDisposable
         result.Should().ContainSingle(r => r.Key.StartsWith("chore:"));
     }
 
+    private Guid SeedUser(bool active = true)
+    {
+        using var scope = _serviceProvider.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<HomeManagementDbContext>();
+        var id = Guid.NewGuid();
+        db.Users.Add(new User { Id = id, TenantId = TenantId, IsActive = active });
+        db.SaveChanges();
+        return id;
+    }
+
+    private void ShareChore(Guid choreId, string config)
+    {
+        using var scope = _serviceProvider.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<HomeManagementDbContext>();
+        var chore = db.Chores.Single(c => c.Id == choreId);
+        chore.AssignmentType = "shared";
+        chore.AssignmentConfig = config;
+        db.SaveChanges();
+    }
+
+    [Fact]
+    public async Task GetUpcoming_SharedChore_IsRemindedToEachOfItsMembers()
+    {
+        var other = SeedUser();
+        var dueDate = DateTime.UtcNow.Date.AddDays(2);
+        var choreId = SeedChore("weekly", (int)dueDate.DayOfWeek);
+        ShareChore(choreId, System.Text.Json.JsonSerializer.Serialize(new[] { other, UserId }));
+
+        foreach (var member in new[] { UserId, other })
+        {
+            using var scope = _serviceProvider.CreateScope();
+            var result = await CreateService(scope).GetUpcomingAsync(TenantId, member, days: 14);
+
+            result.Should().ContainSingle(r => r.Key == $"chore:{choreId}:{dueDate:yyyy-MM-dd}");
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetUpcoming_SharedChore_IsNotRemindedToSomeoneOutsideIt(bool commaSeparated)
+    {
+        var first = SeedUser();
+        var second = SeedUser();
+        var dueDate = DateTime.UtcNow.Date.AddDays(2);
+        var choreId = SeedChore("weekly", (int)dueDate.DayOfWeek);
+        ShareChore(choreId, commaSeparated
+            ? $"{first},{second}"
+            : System.Text.Json.JsonSerializer.Serialize(new[] { first, second }));
+
+        using var scope = _serviceProvider.CreateScope();
+        var result = await CreateService(scope).GetUpcomingAsync(TenantId, UserId, days: 14);
+
+        result.Should().NotContain(r => r.Key.StartsWith("chore:"));
+    }
+
+    [Fact]
+    public async Task GetUpcoming_SharedChore_IsRemindedOnlyToItsMembersStillActive()
+    {
+        var deactivated = SeedUser(active: false);
+        var outsider = SeedUser();
+        var dueDate = DateTime.UtcNow.Date.AddDays(2);
+        var choreId = SeedChore("weekly", (int)dueDate.DayOfWeek);
+        ShareChore(choreId, System.Text.Json.JsonSerializer.Serialize(new[] { deactivated, UserId }));
+
+        using var scope = _serviceProvider.CreateScope();
+        var service = CreateService(scope);
+
+        (await service.GetUpcomingAsync(TenantId, UserId, days: 14)).Should().ContainSingle(r => r.Key.StartsWith("chore:"));
+        (await service.GetUpcomingAsync(TenantId, outsider, days: 14)).Should().NotContain(r => r.Key.StartsWith("chore:"));
+    }
+
+    [Fact]
+    public async Task GetUpcoming_SharedChoreWhoseMembersAreAllGone_IsRemindedToEveryone()
+    {
+        // One member deactivated, one deleted (never a user here): the chore would otherwise
+        // remind nobody.
+        var deactivated = SeedUser(active: false);
+        var dueDate = DateTime.UtcNow.Date.AddDays(2);
+        var choreId = SeedChore("weekly", (int)dueDate.DayOfWeek);
+        ShareChore(choreId, System.Text.Json.JsonSerializer.Serialize(new[] { deactivated, Guid.NewGuid() }));
+
+        using var scope = _serviceProvider.CreateScope();
+        var result = await CreateService(scope).GetUpcomingAsync(TenantId, UserId, days: 14);
+
+        result.Should().ContainSingle(r => r.Key == $"chore:{choreId}:{dueDate:yyyy-MM-dd}");
+    }
+
+    [Fact]
+    public async Task GetUpcoming_SharedChoreWithNoMembersListed_IsRemindedToEveryone()
+    {
+        var dueDate = DateTime.UtcNow.Date.AddDays(2);
+        var choreId = SeedChore("weekly", (int)dueDate.DayOfWeek);
+        ShareChore(choreId, "[]");
+
+        using var scope = _serviceProvider.CreateScope();
+        var result = await CreateService(scope).GetUpcomingAsync(TenantId, UserId, days: 14);
+
+        result.Should().ContainSingle(r => r.Key.StartsWith("chore:"));
+    }
+
     [Fact]
     public async Task GetUpcoming_ChoreRemindersFollowTheChoreDuePreference_NotTheTaskOne()
     {

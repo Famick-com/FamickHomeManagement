@@ -74,7 +74,7 @@ public class UsersController : ApiControllerBase
     /// Gets the current user's profile (available to all authenticated users)
     /// </summary>
     [HttpGet("me")]
-    [Authorize] // Override policy - any authenticated user
+    [Authorize]
     [ProducesResponseType(typeof(ManagedUserDto), 200)]
     [ProducesResponseType(401)]
     public async Task<IActionResult> GetCurrentUser(CancellationToken cancellationToken)

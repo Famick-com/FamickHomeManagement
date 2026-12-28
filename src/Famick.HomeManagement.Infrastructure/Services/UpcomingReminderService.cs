@@ -101,7 +101,15 @@ public class UpcomingReminderService : IUpcomingReminderService
             reminders.AddRange(await BuildTaskRemindersAsync(tenantId, choreDues, now, windowEnd, timeZone, cancellationToken));
 
         if (wantsChores)
-            reminders.AddRange(BuildChoreReminders(choreDues, userId, now, windowEnd, _settings.DailyLocalHour, timeZone));
+        {
+            var activeUserIds = (await _db.Users
+                .AsNoTracking()
+                .Where(u => u.TenantId == tenantId && u.IsActive)
+                .Select(u => u.Id)
+                .ToListAsync(cancellationToken)).ToHashSet();
+            reminders.AddRange(BuildChoreReminders(
+                choreDues, userId, activeUserIds, now, windowEnd, _settings.DailyLocalHour, timeZone));
+        }
 
         // Only future reminders, ordered by fire time. (Individual builders already window-filter,
         // but this is the single authoritative guard.)
@@ -450,19 +458,20 @@ public class UpcomingReminderService : IUpcomingReminderService
     // ---- Chores due (one reminder per chore and due date) -----------------------------------
 
     /// <summary>
-    /// A reminder for each chore coming due, for the member it is assigned to, or for everyone when
-    /// it is unassigned. One with a due time fires then and is time-sensitive; one without fires
-    /// in the morning of its due date.
+    /// A reminder for each chore coming due, for the member it is assigned to, each active member
+    /// of a shared chore, or everyone when it is unassigned. See <see cref="ChoreAssignees.Reminds"/>.
+    /// One with a due time fires then and is time-sensitive; one without fires in the morning of
+    /// its due date.
     /// </summary>
     private static List<UpcomingReminderDto> BuildChoreReminders(
-        List<(Chore Chore, ChoreDue Due)> choreDues, Guid userId, DateTime now, DateTime windowEnd,
-        int digestHour, TimeZoneInfo timeZone)
+        List<(Chore Chore, ChoreDue Due)> choreDues, Guid userId, IReadOnlySet<Guid> activeUserIds,
+        DateTime now, DateTime windowEnd, int digestHour, TimeZoneInfo timeZone)
     {
         var result = new List<UpcomingReminderDto>();
 
         foreach (var (c, due) in choreDues)
         {
-            if (c.NextExecutionAssignedToUserId is { } assignee && assignee != userId) continue;
+            if (!ChoreAssignees.Reminds(c, userId, activeUserIds)) continue;
             if (due.IsOverdue(now)) continue; // counted in the task digest
 
             var dueDate = due.DueDate;
