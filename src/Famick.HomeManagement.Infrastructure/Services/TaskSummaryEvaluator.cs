@@ -57,7 +57,7 @@ public class TaskSummaryEvaluator : INotificationEvaluator
         var overdueChoreCount = chores.Count(c =>
             ChoreSchedule.Next(
                 ChoreScheduleInput.From(c),
-                ChoreSchedule.LastCompletionUtc(c.LogEntries),
+                ChoreSchedule.LastOccurrenceUtc(c.LogEntries),
                 now,
                 timeZone) is { } due
             && due.IsOverdue(now));

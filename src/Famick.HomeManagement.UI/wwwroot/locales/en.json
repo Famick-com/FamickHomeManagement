@@ -1195,7 +1195,7 @@
     "manualDueTimeHelp": "Set a time to make this a one-off: due once, until it's done",
     "trackDateOnlyHelp": "Only track the date, ignore time of day",
     "rollover": "Rollover missed executions",
-    "rolloverHelp": "If missed, marks as overdue until completed",
+    "rolloverHelp": "If missed, moves to today instead of showing as overdue",
     "assignment": "Assignment",
     "assignmentType": "Assignment Type",
     "assignmentType.roundRobin": "Round Robin",
@@ -2772,6 +2772,9 @@
         "untracked": "Untracked Items",
         "generate": "Add to Shopping List",
         "selectList": "Select Shopping List",
+        "added": "Needed items added to {0}",
+        "alreadyOnList": "{0} already has everything this week needs",
+        "nothingNeeded": "Everything this week needs is in stock",
         "batchCovered": "Covered by Batch",
         "fromBatchSource": "From {0}'s {1}",
         "partiallyCovered": "({0} covered by batch)"

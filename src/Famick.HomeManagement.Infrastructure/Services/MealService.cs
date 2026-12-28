@@ -1,6 +1,7 @@
 using Famick.HomeManagement.Core.DTOs.MealPlanner;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Core.Mapping;
+using Famick.HomeManagement.Core.Scheduling;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Data;
@@ -14,15 +15,28 @@ public class MealService : IMealService
     private readonly HomeManagementDbContext _context;
     private readonly IAllergenWarningService _allergenWarningService;
     private readonly ILogger<MealService> _logger;
+    private readonly TimeProvider _time;
 
+    // DI uses this one, since no TimeProvider is registered; tests pass a clock to the other.
     public MealService(
         HomeManagementDbContext context,
         IAllergenWarningService allergenWarningService,
         ILogger<MealService> logger)
+        : this(context, allergenWarningService, logger, TimeProvider.System)
+    {
+    }
+
+    // A clock to read today from; DI would pick this one only if a TimeProvider were registered.
+    public MealService(
+        HomeManagementDbContext context,
+        IAllergenWarningService allergenWarningService,
+        ILogger<MealService> logger,
+        TimeProvider time)
     {
         _context = context;
         _allergenWarningService = allergenWarningService;
         _logger = logger;
+        _time = time;
     }
 
     public async Task<MealDto> CreateAsync(CreateMealRequest request, CancellationToken ct = default)
@@ -124,7 +138,7 @@ public class MealService : IMealService
             ?? throw new KeyNotFoundException($"Meal with ID {id} not found");
 
         // Check if referenced by current or future meal plan entries
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var today = await HouseholdTodayAsync(ct);
         var currentWeekStart = today.AddDays(-(int)today.DayOfWeek + (int)System.DayOfWeek.Monday);
         if (today.DayOfWeek == System.DayOfWeek.Sunday) currentWeekStart = currentWeekStart.AddDays(-7);
 
@@ -209,7 +223,7 @@ public class MealService : IMealService
             .ToListAsync(ct);
 
         // Recent (used in last 4 weeks)
-        var fourWeeksAgo = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-28));
+        var fourWeeksAgo = (await HouseholdTodayAsync(ct)).AddDays(-28);
         var recentMealIds = await _context.MealPlanEntries
             .Where(e => e.MealId.HasValue && e.MealPlan.WeekStartDate >= fourWeeksAgo)
             .Select(e => e.MealId!.Value)
@@ -287,6 +301,19 @@ public class MealService : IMealService
             ?? throw new KeyNotFoundException($"Meal with ID {id} not found");
 
         return MapToDto(meal);
+    }
+
+    /// <summary>
+    /// The household's date, not UTC's: a US evening is already tomorrow in UTC, and on a Sunday
+    /// evening already next week.
+    /// </summary>
+    private async Task<DateOnly> HouseholdTodayAsync(CancellationToken ct)
+    {
+        var timeZoneId = await _context.Tenants
+            .Where(t => t.Id == _context.EffectiveTenantId)
+            .Select(t => t.TimeZoneId)
+            .FirstOrDefaultAsync(ct);
+        return HouseholdTimeZone.LocalDate(_time.GetUtcNow().UtcDateTime, HouseholdTimeZone.Resolve(timeZoneId));
     }
 
     #endregion

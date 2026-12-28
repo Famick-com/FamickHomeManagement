@@ -13,14 +13,17 @@ namespace Famick.HomeManagement.Infrastructure.Services;
 public class ChoreService : IChoreService
 {
     private readonly HomeManagementDbContext _context;
+    private readonly ITenantProvider _tenantProvider;
     private readonly ILogger<ChoreService> _logger;
     private readonly Dictionary<Guid, TimeZoneInfo> _timeZones = new();
 
     public ChoreService(
         HomeManagementDbContext context,
+        ITenantProvider tenantProvider,
         ILogger<ChoreService> logger)
     {
         _context = context;
+        _tenantProvider = tenantProvider;
         _logger = logger;
     }
 
@@ -225,6 +228,9 @@ public class ChoreService : IChoreService
 
         var trackedTime = request.TrackedTime ?? DateTime.UtcNow;
 
+        // Neither app says who did it, so it's whoever is signed in unless the request names someone.
+        var doneByUserId = request.DoneByUserId ?? _tenantProvider.UserId;
+
         // Create log entry
         var log = new ChoreLog
         {
@@ -232,7 +238,7 @@ public class ChoreService : IChoreService
             TenantId = chore.TenantId,
             ChoreId = choreId,
             TrackedTime = trackedTime,
-            DoneByUserId = request.DoneByUserId,
+            DoneByUserId = doneByUserId,
             Undone = false,
             Skipped = false
         };
@@ -245,10 +251,10 @@ public class ChoreService : IChoreService
         //     await _stockService.ConsumeAsync(chore.ProductId.Value, chore.ProductAmount.Value, cancellationToken);
         // }
 
-        // Update next execution assignment if using round-robin
+        // Round-robin moves on from whoever did this one, not from the completion before it.
         if (chore.AssignmentType == "round-robin")
         {
-            await AssignNextExecutionAsync(choreId, null, cancellationToken);
+            AdvanceRotation(chore, doneByUserId);
         }
 
         await _context.SaveChangesAsync(cancellationToken);
@@ -276,6 +282,11 @@ public class ChoreService : IChoreService
             throw new EntityNotFoundException(nameof(ChoreLog), logId);
         }
 
+        if (!log.Undone)
+        {
+            await RewindRotationAsync(log, cancellationToken);
+        }
+
         log.Undone = true;
         log.UndoneTimestamp = DateTime.UtcNow;
 
@@ -299,16 +310,36 @@ public class ChoreService : IChoreService
             throw new EntityNotFoundException(nameof(Chore), choreId);
         }
 
+        // A skip handles the occurrence that's due, so the schedule moves on from it as it would
+        // from a completion. The server works it out rather than taking one from the request,
+        // since it drives the schedule. An overdue occurrence counts as handled now, as a
+        // completion would, so the chore moves to its next occurrence after today rather than to
+        // one that's also already past.
+        var lastExecution = await GetLastExecutionTimeAsync(choreId, cancellationToken);
+        DateTime? scheduledExecutionTime = null;
+        if (await NextDueAsync(chore, lastExecution, cancellationToken) is { } due)
+        {
+            var now = DateTime.UtcNow;
+            scheduledExecutionTime = due.DueAtUtc > now ? due.DueAtUtc : now;
+        }
+
         var log = new ChoreLog
         {
             Id = Guid.NewGuid(),
             TenantId = chore.TenantId,
             ChoreId = choreId,
             Skipped = true,
-            ScheduledExecutionTime = request.ScheduledExecutionTime
+            ScheduledExecutionTime = scheduledExecutionTime
         };
 
         _context.ChoresLog.Add(log);
+
+        // Nobody did a skipped turn, so the rotation moves on from whoever it was assigned to.
+        if (chore.AssignmentType == "round-robin")
+        {
+            AdvanceRotation(chore, null);
+        }
+
         await _context.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation("Skipped chore: {ChoreId}", choreId);
@@ -398,21 +429,7 @@ public class ChoreService : IChoreService
                 .OrderByDescending(cl => cl.CreatedAt)
                 .FirstOrDefaultAsync(cancellationToken);
 
-            var lastUserId = lastLog?.DoneByUserId;
-
-            // Find next user in round-robin sequence
-            int nextIndex;
-            if (lastUserId.HasValue && userIds.Contains(lastUserId.Value))
-            {
-                var currentIndex = userIds.IndexOf(lastUserId.Value);
-                nextIndex = (currentIndex + 1) % userIds.Count;
-            }
-            else
-            {
-                nextIndex = 0; // Start from beginning
-            }
-
-            chore.NextExecutionAssignedToUserId = userIds[nextIndex];
+            chore.NextExecutionAssignedToUserId = NextInRotation(userIds, lastLog?.DoneByUserId);
             await _context.SaveChangesAsync(cancellationToken);
         }
     }
@@ -441,16 +458,93 @@ public class ChoreService : IChoreService
     }
 
     // Private helper methods
+
+    /// <summary>
+    /// The latest occurrence the schedule moves on from, done or skipped. See
+    /// <see cref="ChoreSchedule.LastOccurrenceUtc"/>, which this matches in the database.
+    /// </summary>
     private async Task<DateTime?> GetLastExecutionTimeAsync(
         Guid choreId,
         CancellationToken cancellationToken)
     {
-        var lastLog = await _context.ChoresLog
-            .Where(cl => cl.ChoreId == choreId && !cl.Undone && !cl.Skipped && cl.TrackedTime.HasValue)
-            .OrderByDescending(cl => cl.TrackedTime)
-            .FirstOrDefaultAsync(cancellationToken);
+        return await _context.ChoresLog
+            .Where(cl => cl.ChoreId == choreId && !cl.Undone)
+            .Select(cl => cl.Skipped ? cl.ScheduledExecutionTime : cl.TrackedTime)
+            .MaxAsync(cancellationToken);
+    }
 
-        return lastLog?.TrackedTime;
+    /// <summary>
+    /// Hands a round-robin chore to the next person after a completion or a skip: the one after
+    /// whoever did it, or after whoever it was assigned to when that isn't someone in the
+    /// rotation (a skip, or someone outside it doing it).
+    /// </summary>
+    private void AdvanceRotation(Chore chore, Guid? doneByUserId)
+    {
+        var userIds = ParseAssignmentConfig(chore.AssignmentConfig);
+        if (userIds.Count == 0)
+        {
+            chore.NextExecutionAssignedToUserId = null;
+            return;
+        }
+
+        var from = doneByUserId is { } doer && userIds.Contains(doer)
+            ? doer
+            : chore.NextExecutionAssignedToUserId;
+        chore.NextExecutionAssignedToUserId = NextInRotation(userIds, from);
+    }
+
+    /// <summary>
+    /// Puts a round-robin chore's rotation back when its latest completion or skip is undone:
+    /// to whoever did the completion, or one step back for a skip. An older entry being undone
+    /// leaves the rotation alone, since later turns have moved it on since.
+    /// </summary>
+    /// <remarks>
+    /// Only an entry whose advance is known is rewound. A completion with nobody recorded, or a
+    /// skip with no occurrence, was saved before completions and skips moved the rotation on, so
+    /// stepping back for it would take the turn from the right person.
+    /// </remarks>
+    private async Task RewindRotationAsync(ChoreLog log, CancellationToken cancellationToken)
+    {
+        if (log.Skipped ? log.ScheduledExecutionTime is null : log.DoneByUserId is null)
+            return;
+
+        var chore = await _context.Chores.FindAsync(new object[] { log.ChoreId }, cancellationToken);
+        if (chore?.AssignmentType != "round-robin")
+            return;
+
+        var latestId = await _context.ChoresLog
+            .Where(cl => cl.ChoreId == log.ChoreId && !cl.Undone)
+            .OrderByDescending(cl => cl.CreatedAt)
+            .Select(cl => cl.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (latestId != log.Id)
+            return;
+
+        var userIds = ParseAssignmentConfig(chore.AssignmentConfig);
+        if (userIds.Count == 0)
+            return;
+
+        if (!log.Skipped && log.DoneByUserId is { } doer && userIds.Contains(doer))
+        {
+            chore.NextExecutionAssignedToUserId = doer;
+        }
+        else if (chore.NextExecutionAssignedToUserId is { } current && userIds.Contains(current))
+        {
+            var index = userIds.IndexOf(current);
+            chore.NextExecutionAssignedToUserId = userIds[(index - 1 + userIds.Count) % userIds.Count];
+        }
+    }
+
+    /// <summary>
+    /// The person after <paramref name="from"/> in the rotation, or the first person when
+    /// <paramref name="from"/> isn't in it.
+    /// </summary>
+    private static Guid NextInRotation(List<Guid> userIds, Guid? from)
+    {
+        if (from is { } current && userIds.Contains(current))
+            return userIds[(userIds.IndexOf(current) + 1) % userIds.Count];
+
+        return userIds[0];
     }
 
     private async Task<ChoreDue?> NextDueAsync(

@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Famick.HomeManagement.Core.DTOs.MealPlanner;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Core.Validators.MealPlanner;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Services;
 using Famick.HomeManagement.Web.Shared;
@@ -246,7 +247,6 @@ public class MealPlansControllerTests
         _mockService = new Mock<IMealPlanService>();
         _mockCreateEntryValidator = new Mock<IValidator<CreateMealPlanEntryRequest>>();
         var mockUpdateEntryValidator = new Mock<IValidator<UpdateMealPlanEntryRequest>>();
-        var mockGenerateValidator = new Mock<IValidator<GenerateShoppingListRequest>>();
         var mockTenantProvider = new Mock<ITenantProvider>();
         mockTenantProvider.Setup(t => t.TenantId).Returns(Guid.NewGuid());
         var logger = new Mock<ILogger<MealPlansController>>();
@@ -258,7 +258,7 @@ public class MealPlansControllerTests
             _mockService.Object,
             _mockCreateEntryValidator.Object,
             mockUpdateEntryValidator.Object,
-            mockGenerateValidator.Object,
+            new GenerateShoppingListRequestValidator(),
             mockCreateBatchCookItemValidator.Object,
             mockLinkBatchCookItemValidator.Object,
             Mock.Of<IFeatureFlagService>(),
@@ -354,6 +354,39 @@ public class MealPlansControllerTests
         var result = await _controller.GetTodaysMeals(CancellationToken.None);
 
         result.Should().BeOfType<OkObjectResult>();
+    }
+
+    [Fact]
+    public async Task GenerateShoppingList_PreviewsWithoutAListOrABody()
+    {
+        _mockService.Setup(s => s.GenerateShoppingListAsync(It.IsAny<Guid>(), It.IsAny<GenerateShoppingListRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ShoppingListPreviewDto());
+
+        (await _controller.GenerateShoppingList(Guid.NewGuid(), null, CancellationToken.None))
+            .Should().BeOfType<OkObjectResult>();
+        (await _controller.GenerateShoppingList(Guid.NewGuid(), new GenerateShoppingListRequest(), CancellationToken.None))
+            .Should().BeOfType<OkObjectResult>();
+    }
+
+    [Fact]
+    public async Task AddToShoppingList_WithoutAList_IsRefused()
+    {
+        var result = await _controller.AddToShoppingList(Guid.NewGuid(), new GenerateShoppingListRequest(), CancellationToken.None);
+
+        result.Should().BeOfType<BadRequestObjectResult>();
+        _mockService.Verify(s => s.AddToShoppingListAsync(It.IsAny<Guid>(), It.IsAny<GenerateShoppingListRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task AddToShoppingList_MissingPlanOrList_Returns404()
+    {
+        _mockService.Setup(s => s.AddToShoppingListAsync(It.IsAny<Guid>(), It.IsAny<GenerateShoppingListRequest>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new KeyNotFoundException());
+
+        var result = await _controller.AddToShoppingList(
+            Guid.NewGuid(), new GenerateShoppingListRequest { ShoppingListId = Guid.NewGuid() }, CancellationToken.None);
+
+        result.Should().BeOfType<NotFoundObjectResult>();
     }
 }
 

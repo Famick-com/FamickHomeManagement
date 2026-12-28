@@ -1,6 +1,8 @@
 using Famick.HomeManagement.Core.DTOs.MealPlanner;
+using Famick.HomeManagement.Core.DTOs.ShoppingLists;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Core.Mapping;
+using Famick.HomeManagement.Core.Scheduling;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -12,16 +14,33 @@ public class MealPlanService : IMealPlanService
 {
     private readonly HomeManagementDbContext _context;
     private readonly IAllergenWarningService _allergenWarningService;
+    private readonly IShoppingListService _shoppingListService;
     private readonly ILogger<MealPlanService> _logger;
+    private readonly TimeProvider _time;
 
+    // DI uses this one, since no TimeProvider is registered; tests pass a clock to the other.
     public MealPlanService(
         HomeManagementDbContext context,
         IAllergenWarningService allergenWarningService,
+        IShoppingListService shoppingListService,
         ILogger<MealPlanService> logger)
+        : this(context, allergenWarningService, shoppingListService, logger, TimeProvider.System)
+    {
+    }
+
+    // A clock to read today from; DI would pick this one only if a TimeProvider were registered.
+    public MealPlanService(
+        HomeManagementDbContext context,
+        IAllergenWarningService allergenWarningService,
+        IShoppingListService shoppingListService,
+        ILogger<MealPlanService> logger,
+        TimeProvider time)
     {
         _context = context;
         _allergenWarningService = allergenWarningService;
+        _shoppingListService = shoppingListService;
         _logger = logger;
+        _time = time;
     }
 
     public async Task<MealPlanDto> GetOrCreateForWeekAsync(DateOnly weekStartDate, CancellationToken ct = default)
@@ -200,6 +219,10 @@ public class MealPlanService : IMealPlanService
         _logger.LogInformation("Deleted entry {EntryId} from meal plan {MealPlanId} (batchAction={BatchAction})", entryId, planId, batchAction);
     }
 
+    /// <summary>
+    /// What the week's meals need, split into what to buy, what's in stock and what can't be
+    /// checked. Nothing is added to a list, so the request's list id isn't needed or read.
+    /// </summary>
     public async Task<ShoppingListPreviewDto> GenerateShoppingListAsync(
         Guid planId, GenerateShoppingListRequest request, CancellationToken ct = default)
     {
@@ -397,6 +420,69 @@ public class MealPlanService : IMealPlanService
         return preview;
     }
 
+    /// <summary>
+    /// Adds what the week's meals need to a shopping list: what stock is short of, or the full
+    /// amount with <see cref="GenerateShoppingListRequest.IncludeInStock"/>. Untracked items have
+    /// no product to add, and batch-covered ones aren't needed.
+    /// </summary>
+    public async Task<MealPlanShoppingListResultDto> AddToShoppingListAsync(
+        Guid planId, GenerateShoppingListRequest request, CancellationToken ct = default)
+    {
+        var list = await _shoppingListService.GetListByIdAsync(request.ShoppingListId, includeItems: true, ct)
+            ?? throw new KeyNotFoundException($"Shopping list with ID {request.ShoppingListId} not found");
+
+        var preview = await GenerateShoppingListAsync(planId, request, ct);
+
+        var toBuy = request.IncludeInStock
+            ? preview.NeededItems.Concat(preview.InStockItems).Select(i => (i.ProductId, Amount: i.Quantity))
+            : preview.NeededItems.Select(i => (i.ProductId, Amount: i.Quantity - (i.CurrentStock ?? 0)));
+
+        var result = new MealPlanShoppingListResultDto { ShoppingListId = list.Id };
+        foreach (var (productId, amount) in toBuy)
+        {
+            if (productId is not { } id || amount <= 0)
+                continue;
+
+            // What is on the list and not yet bought already covers part of it, so adding the same
+            // week twice adds nothing the second time.
+            var openItems = list.Items.Where(i => i.ProductId == id && !i.IsPurchased).ToList();
+            var onList = openItems.Sum(i => Math.Max(i.Amount - i.PurchasedQuantity, 0m));
+            var toAdd = amount - onList;
+            if (toAdd <= 0)
+            {
+                result.AlreadyOnListCount++;
+                continue;
+            }
+
+            var openItem = openItems.FirstOrDefault();
+            if (openItem != null)
+            {
+                // From what was bought, if more than the amount, so an over-bought item's extra
+                // doesn't eat the top-up.
+                await _shoppingListService.UpdateItemAsync(openItem.Id, new UpdateShoppingListItemRequest
+                {
+                    Amount = Math.Max(openItem.Amount, openItem.PurchasedQuantity) + toAdd,
+                    Note = openItem.Note
+                }, ct);
+            }
+            else
+            {
+                await _shoppingListService.AddItemAsync(list.Id, new AddShoppingListItemRequest
+                {
+                    ProductId = id,
+                    Amount = toAdd
+                }, ct);
+            }
+
+            result.AddedCount++;
+        }
+
+        _logger.LogInformation("Added meal plan {MealPlanId} to shopping list {ShoppingListId}: {Added} added, {AlreadyOnList} already on the list",
+            planId, list.Id, result.AddedCount, result.AlreadyOnListCount);
+
+        return result;
+    }
+
     public async Task<MealPlanNutritionDto> GetNutritionAsync(Guid planId, CancellationToken ct = default)
     {
         var plan = await GetPlanWithIncludes()
@@ -442,7 +528,12 @@ public class MealPlanService : IMealPlanService
 
     public async Task<TodaysMealsDto> GetTodaysMealsAsync(CancellationToken ct = default)
     {
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        // The household's date, not UTC's: a US evening is already tomorrow in UTC.
+        var timeZoneId = await _context.Tenants
+            .Where(t => t.Id == _context.EffectiveTenantId)
+            .Select(t => t.TimeZoneId)
+            .FirstOrDefaultAsync(ct);
+        var today = HouseholdTimeZone.LocalDate(_time.GetUtcNow().UtcDateTime, HouseholdTimeZone.Resolve(timeZoneId));
         var dayOfWeek = ((int)today.DayOfWeek + 6) % 7; // Convert to Monday=0
         var weekStart = today.AddDays(-dayOfWeek);
 

@@ -57,12 +57,25 @@ public sealed record ChoreDue(DateOnly DueDate, TimeOnly? DueTime, DateTime DueA
 public static class ChoreSchedule
 {
     /// <summary>
-    /// The latest completion that counts toward the schedule: not undone, not a skip, and with
-    /// a recorded time.
+    /// The latest occurrence that counts toward the schedule, done or skipped: a completion's
+    /// recorded time, or the occurrence a skip was for. Undone entries don't count.
     /// </summary>
-    public static DateTime? LastCompletionUtc(IEnumerable<ChoreLog>? log) =>
-        log?.Where(l => !l.Undone && !l.Skipped && l.TrackedTime.HasValue)
-            .Max(l => l.TrackedTime);
+    /// <remarks>
+    /// A skip handles the occurrence it was for just as a completion would, so the next due date
+    /// moves on from it. Skips recorded before skips kept their occurrence have none, and are
+    /// left out as they always were.
+    /// </remarks>
+    public static DateTime? LastOccurrenceUtc(IEnumerable<ChoreLog>? log) =>
+        log?.Where(l => !l.Undone)
+            .Select(OccurrenceUtc)
+            .Max();
+
+    /// <summary>
+    /// When a log entry says the chore was handled: the completion time, or the occurrence a
+    /// skip was for. Null when it has neither.
+    /// </summary>
+    public static DateTime? OccurrenceUtc(ChoreLog entry) =>
+        entry.Skipped ? entry.ScheduledExecutionTime : entry.TrackedTime;
 
     /// <summary>
     /// Keeps a chore's start date and due time consistent as they are saved.
@@ -95,8 +108,29 @@ public static class ChoreSchedule
     /// <remarks>
     /// A manual chore has no schedule, so it has no due date unless it's a one-off that hasn't
     /// been done yet. See <see cref="IsOneOff"/>.
+    /// A date at the edge of the calendar has no next occurrence to step to, and is treated as no
+    /// due date rather than thrown on: one bad chore would otherwise break the chore list, the
+    /// daily summary and the reminder feed for the whole household.
     /// </remarks>
     public static ChoreDue? Next(
+        ChoreScheduleInput chore,
+        DateTime? lastCompletionUtc,
+        DateTime nowUtc,
+        TimeZoneInfo timeZone)
+    {
+        try
+        {
+            return NextOrThrow(chore, lastCompletionUtc, nowUtc, timeZone);
+        }
+        catch (ArgumentException)
+        {
+            // Out-of-range dates throw ArgumentOutOfRangeException, and converting a time the
+            // zone can't represent throws ArgumentException.
+            return null;
+        }
+    }
+
+    private static ChoreDue? NextOrThrow(
         ChoreScheduleInput chore,
         DateTime? lastCompletionUtc,
         DateTime nowUtc,

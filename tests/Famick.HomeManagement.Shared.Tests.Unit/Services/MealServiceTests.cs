@@ -285,4 +285,35 @@ public class MealServiceTests : IDisposable
         result.Favorites.Should().NotBeEmpty();
         result.Favorites[0].Name.Should().Be("Favorite Meal");
     }
+
+    [Fact]
+    public async Task DeleteAsync_UsesTheHouseholdsWeekNotUtcs()
+    {
+        // Sunday 13 December, 10 PM in New York: already Monday the 14th, a new week, in UTC. A meal
+        // on this week's plan is still in use.
+        _context.Tenants.Add(new Tenant { Id = _tenantId, Name = "Test Home", TimeZoneId = "America/New_York" });
+        var meal = new Meal { Id = Guid.NewGuid(), TenantId = _tenantId, Name = "Tacos" };
+        var mealType = new MealType { Id = Guid.NewGuid(), TenantId = _tenantId, Name = "Dinner", SortOrder = 0 };
+        var plan = new MealPlan { Id = Guid.NewGuid(), TenantId = _tenantId, WeekStartDate = new DateOnly(2026, 12, 7) };
+        _context.Meals.Add(meal);
+        _context.MealTypes.Add(mealType);
+        _context.MealPlans.Add(plan);
+        _context.Set<MealPlanEntry>().Add(new MealPlanEntry
+        {
+            Id = Guid.NewGuid(), MealPlanId = plan.Id, MealId = meal.Id, MealTypeId = mealType.Id, DayOfWeek = 6, SortOrder = 0
+        });
+        await _context.SaveChangesAsync();
+
+        var clock = new ManualClock(new DateTimeOffset(2026, 12, 14, 3, 0, 0, TimeSpan.Zero));
+        var service = new MealService(_context, _allergenWarningService.Object, new Mock<ILogger<MealService>>().Object, clock);
+
+        var act = () => service.DeleteAsync(meal.Id);
+
+        await act.Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    private sealed class ManualClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
 }

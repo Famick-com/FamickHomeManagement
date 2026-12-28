@@ -5,6 +5,7 @@ using Famick.HomeManagement.Infrastructure.Services;
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Famick.HomeManagement.FeatureFlags;
 using FlagNames = Famick.HomeManagement.FeatureFlags.FeatureFlags;
 using Famick.HomeManagement.Web.Shared.Authorization;
@@ -191,9 +192,34 @@ public class MealPlansController : ApiControllerBase
         }
     }
 
+    /// <summary>
+    /// Previews what the week's meals need. No list is involved, so the body is optional and a
+    /// list id in it, as older callers send, is ignored.
+    /// </summary>
     [HttpPost("{id:guid}/generate-shopping-list")]
     [Authorize(Policy = "RequireEditor")]
     public async Task<IActionResult> GenerateShoppingList(
+        Guid id,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] GenerateShoppingListRequest? request,
+        CancellationToken ct)
+    {
+        try
+        {
+            var result = await _service.GenerateShoppingListAsync(id, request ?? new GenerateShoppingListRequest(), ct);
+            return ApiResponse(result);
+        }
+        catch (KeyNotFoundException)
+        {
+            return NotFoundResponse();
+        }
+    }
+
+    /// <summary>
+    /// Adds what the week's meals need to a shopping list.
+    /// </summary>
+    [HttpPost("{id:guid}/add-to-shopping-list")]
+    [Authorize(Policy = "RequireEditor")]
+    public async Task<IActionResult> AddToShoppingList(
         Guid id,
         [FromBody] GenerateShoppingListRequest request,
         CancellationToken ct)
@@ -204,7 +230,7 @@ public class MealPlansController : ApiControllerBase
 
         try
         {
-            var result = await _service.GenerateShoppingListAsync(id, request, ct);
+            var result = await _service.AddToShoppingListAsync(id, request, ct);
             return ApiResponse(result);
         }
         catch (KeyNotFoundException)
