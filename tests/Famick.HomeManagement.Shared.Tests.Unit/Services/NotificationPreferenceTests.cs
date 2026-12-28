@@ -4,6 +4,8 @@ using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Configuration;
 using Famick.HomeManagement.Infrastructure.Data;
 using Famick.HomeManagement.Infrastructure.Services;
+using Famick.HomeManagement.Messaging.Interfaces;
+using Famick.HomeManagement.Messaging.Services;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -75,7 +77,8 @@ public class NotificationPreferenceTests : IDisposable
     [Fact]
     public async Task ChoreDueOffersOnlyThePhoneAlert()
     {
-        var service = new NotificationService(_context, NullLogger<NotificationService>.Instance);
+        var service = new NotificationService(_context, NullLogger<NotificationService>.Instance,
+            sms: Mock.Of<ISmsService>());
 
         var preferences = await service.GetPreferencesAsync(Guid.NewGuid());
 
@@ -92,6 +95,28 @@ public class NotificationPreferenceTests : IDisposable
         expiry.SupportsEmail.Should().BeTrue();
         expiry.SupportsInApp.Should().BeTrue();
         expiry.SupportsSms.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task AServerWithOnlyTheNoOpSmsSenderOffersNoTextMessages()
+    {
+        var userId = Guid.NewGuid();
+        _context.NotificationPreferences.Add(new NotificationPreference
+        {
+            UserId = userId,
+            MessageType = MessageType.Expiry,
+            PushEnabled = true,
+            SmsEnabled = true
+        });
+        await _context.SaveChangesAsync();
+        var service = new NotificationService(_context, NullLogger<NotificationService>.Instance,
+            sms: new NullSmsService(NullLogger<NullSmsService>.Instance));
+
+        var preferences = await service.GetPreferencesAsync(userId);
+
+        preferences.Should().OnlyContain(p => !p.SupportsSms);
+        // What was saved is kept, for a server that gets a sender later
+        preferences.Single(p => p.MessageType == MessageType.Expiry).SmsEnabled.Should().BeTrue();
     }
 
     [Fact]

@@ -53,6 +53,7 @@
     <MudNavGroup Title="@L["nav.household"]" Icon="@Icons.Material.Filled.FamilyRestroom" Expanded="@_householdExpanded" ExpandedChanged="@(e => OnExpandedChanged("household", e))">
         @GatedNavLink("/contacts", Icons.Material.Filled.Contacts, L["nav.contacts"], "contacts")
         @GatedNavLink("/chores", Icons.Material.Filled.CleaningServices, L["nav.chores"], "chores")
+        @GatedNavLink("/todos", Icons.Material.Filled.Checklist, L["nav.tasks"], "todos")
         @GatedNavLink("/equipment", Icons.Material.Filled.Build, L["nav.equipment"], "equipment")
         @GatedNavLink("/storage", Icons.Material.Filled.Inventory2, L["nav.storageBins"], "storagebins")
     </MudNavGroup>

@@ -8,6 +8,7 @@
 @using Famick.HomeManagement.Core.DTOs.MealPlanner
 @using Famick.HomeManagement.Core.DTOs.Tenant
 @using Famick.HomeManagement.Core.Scheduling
+@using System.Globalization
 
 <MudText Typo="Typo.h4" Class="mb-4">@L["mealPlanner.title"]</MudText>
 
@@ -85,6 +86,11 @@ else
     [CascadingParameter(Name = "CanEdit")]
     private bool CanEdit { get; set; }
 
+    // The week to open on (yyyy-MM-dd), set when Select a Meal sends the user back. Without it the
+    // planner opens on this week.
+    [SupplyParameterFromQuery]
+    public string? Week { get; set; }
+
     private bool _isCheckingOnboarding = true;
     private bool _showOnboarding;
     private bool _isLoading;
@@ -95,12 +101,29 @@ else
     private TimeZoneInfo? _householdZone;
     private MealPlanDto? _plan;
     private List<MealTypeDto> _mealTypes = new();
+    private bool _initialized;
+    private string? _appliedWeek;
 
     protected override async Task OnInitializedAsync()
     {
         await LoadTodayAsync();
-        _weekStart = GetCurrentWeekStart();
+        _appliedWeek = Week;
+        _weekStart = GetRequestedWeekStart();
         await CheckOnboardingAsync();
+        _initialized = true;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // Same page, new query (the menu's Meal Planner link from ?week=...): follow it
+        if (!_initialized || Week == _appliedWeek) return;
+
+        _appliedWeek = Week;
+        _weekStart = GetRequestedWeekStart();
+        if (!_showOnboarding)
+        {
+            await LoadDataAsync();
+        }
     }
 
     private async Task LoadTodayAsync()
@@ -227,9 +250,16 @@ else
         return _weekStart == GetCurrentWeekStart();
     }
 
-    private DateOnly GetCurrentWeekStart()
+    private DateOnly GetCurrentWeekStart() => WeekStartOf(_today);
+
+    private DateOnly GetRequestedWeekStart() =>
+        DateOnly.TryParseExact(Week, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var week)
+            ? WeekStartOf(week)
+            : GetCurrentWeekStart();
+
+    private static DateOnly WeekStartOf(DateOnly date)
     {
-        var dayOfWeek = ((int)_today.DayOfWeek + 6) % 7; // Monday=0
-        return _today.AddDays(-dayOfWeek);
+        var dayOfWeek = ((int)date.DayOfWeek + 6) % 7; // Monday=0
+        return date.AddDays(-dayOfWeek);
     }
 }

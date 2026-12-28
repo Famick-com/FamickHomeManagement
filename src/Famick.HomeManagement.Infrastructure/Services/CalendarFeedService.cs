@@ -1,6 +1,7 @@
 using Famick.HomeManagement.Core.DTOs.Calendar;
 using Famick.HomeManagement.Core.Exceptions;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Core.Scheduling;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Data;
@@ -152,16 +153,15 @@ public class CalendarFeedService : ICalendarFeedService
     #region Private Methods
 
     /// <summary>
-    /// An all-day event's date in the household's zone: the local midnight nearest its stored
-    /// start. Its stored start is midnight where it was made, so the UTC date is a day early east
-    /// of UTC.
+    /// An all-day event's dates in the household's zone, as the calendars place them, with the
+    /// exclusive end ICS wants.
     /// </summary>
-    private static DateOnly AllDayDate(DateTime startUtc, TimeZoneInfo timeZone) =>
-        DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(
-            DateTime.SpecifyKind(startUtc, DateTimeKind.Utc), timeZone).AddHours(12));
-
-    private static int AllDayLength(Domain.Entities.CalendarEvent evt) =>
-        Math.Max(1, (int)Math.Round((evt.EndTimeUtc - evt.StartTimeUtc).TotalDays));
+    private static (DateOnly Start, DateOnly EndExclusive) AllDayDates(Domain.Entities.CalendarEvent evt, TimeZoneInfo timeZone)
+    {
+        var (first, last) = AllDaySpan.Of(evt.StartTimeUtc, evt.EndTimeUtc, isExternal: false,
+            isRecurring: !string.IsNullOrEmpty(evt.RecurrenceRule), timeZone);
+        return (first, last.AddDays(1));
+    }
 
     /// <summary>
     /// The start of the occurrence a deleted exception belongs to, as the series now expands.
@@ -230,12 +230,12 @@ public class CalendarFeedService : ICalendarFeedService
                 Description = evt.Description,
                 Location = evt.Location,
                 DtStart = evt.IsAllDay
-                    ? new CalDateTime(AllDayDate(evt.StartTimeUtc, timeZone))
+                    ? new CalDateTime(AllDayDates(evt, timeZone).Start)
                     : localTimes
                         ? RecurrenceExpander.InZone(evt.StartTimeUtc, timeZone)
                         : new CalDateTime(evt.StartTimeUtc, "UTC"),
                 DtEnd = evt.IsAllDay
-                    ? new CalDateTime(AllDayDate(evt.StartTimeUtc, timeZone).AddDays(AllDayLength(evt)))
+                    ? new CalDateTime(AllDayDates(evt, timeZone).EndExclusive)
                     : localTimes
                         ? RecurrenceExpander.InZone(evt.EndTimeUtc, timeZone)
                         : new CalDateTime(evt.EndTimeUtc, "UTC"),
@@ -266,7 +266,7 @@ public class CalendarFeedService : ICalendarFeedService
                 {
                     var occurrence = OccurrenceFor(evt, exception, timeZone);
                     icalEvent.ExceptionDates.Add(evt.IsAllDay
-                        ? new CalDateTime(AllDayDate(occurrence, timeZone))
+                        ? new CalDateTime(AllDaySpan.FirstDate(occurrence, isExternal: false, timeZone))
                         : localTimes
                             ? RecurrenceExpander.InZone(occurrence, timeZone)
                             : new CalDateTime(occurrence, "UTC"));

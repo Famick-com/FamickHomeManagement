@@ -9,7 +9,7 @@
 
 <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-4">
     <MudIconButton Icon="@Icons.Material.Filled.ArrowBack"
-                   OnClick="@(() => Navigation.NavTo("/meal-planner"))" />
+                   OnClick="@(() => Navigation.NavTo(PlannerUrl()))" />
     <MudText Typo="Typo.h5">
         @L["mealPlanner.selection.title"] — @_mealTypeName, @_dayName
     </MudText>
@@ -292,7 +292,7 @@
             if (result.IsSuccess)
             {
                 Snackbar.Add(L["mealPlanner.selection.mealAdded"], Severity.Success);
-                Navigation.NavTo("/meal-planner");
+                Navigation.NavTo(PlannerUrl());
             }
             else if (result.StatusCode == 409)
             {
@@ -329,7 +329,7 @@
             if (result.IsSuccess)
             {
                 Snackbar.Add(L["mealPlanner.selection.noteAdded"], Severity.Success);
-                Navigation.NavTo("/meal-planner");
+                Navigation.NavTo(PlannerUrl());
             }
             else if (result.StatusCode == 409)
             {
@@ -345,6 +345,11 @@
             _isSaving = false;
         }
     }
+
+    // Back to the week this slot belongs to, so planning next week doesn't land on this one
+    private string PlannerUrl() => _currentPlan != null
+        ? $"/meal-planner?week={_currentPlan.WeekStartDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}"
+        : "/meal-planner";
 
     private async Task OpenCreateMealDialog()
     {

@@ -142,6 +142,11 @@
     </DialogActions>
 </MudDialog>
 
+@* Which occurrences of a repeating event a save or delete applies to, asked when it happens *@
+<RecurrenceEditScopeDialog @bind-Visible="_scopeDialogVisible"
+                           IsDelete="_scopeIsDelete"
+                           OnScopeSelected="HandleScopeSelected" />
+
 @code {
     [CascadingParameter(Name = "CanEdit")]
     private bool CanEdit { get; set; }
@@ -156,16 +161,29 @@
     [Parameter] public CalendarEventDto? Event { get; set; }
 
     /// <summary>
-    /// For recurring event edits: the occurrence start time being edited.
+    /// For recurring event edits: the occurrence start time being edited. With it, saving or
+    /// deleting asks which occurrences the change applies to.
     /// </summary>
     [Parameter] public DateTime? OccurrenceStartTimeUtc { get; set; }
 
     /// <summary>
-    /// For recurring event edits: the selected edit scope.
+    /// For recurring event edits: an edit scope already chosen, so saving or deleting doesn't ask.
     /// </summary>
     [Parameter] public RecurrenceEditScope? EditScope { get; set; }
 
+    /// <summary>
+    /// For a new event: the times to start with, such as a slot from Find Available Time. Without
+    /// them a new event starts at the next hour.
+    /// </summary>
+    [Parameter] public DateTime? InitialStartTimeUtc { get; set; }
+
+    [Parameter] public DateTime? InitialEndTimeUtc { get; set; }
+
     private bool IsEdit => Event != null;
+
+    // Asking for the scope only makes sense for an occurrence: without one, a change is to the series
+    private bool AsksForScope =>
+        IsEdit && !string.IsNullOrEmpty(Event!.RecurrenceRule) && OccurrenceStartTimeUtc.HasValue && !EditScope.HasValue;
 
     private MudForm _form = null!;
     private bool _isSaving;
@@ -176,7 +194,10 @@
     private DateTime? _endDate;
     private TimeSpan? _endTime;
     private DateTime? _recurrenceEndDate;
+    private DateTime? _loadedRecurrenceEndDate;
     private string _defaultEventColor = "#4CAF50";
+    private bool _scopeDialogVisible;
+    private bool _scopeIsDelete;
 
     public static readonly List<(string Hex, string Name)> EventColors = new()
     {
@@ -244,22 +265,33 @@
             _startTime = Event.StartTimeUtc.ToLocalTime().TimeOfDay;
             _endDate = Event.EndTimeUtc.ToLocalTime().Date;
             _endTime = Event.EndTimeUtc.ToLocalTime().TimeOfDay;
-            _recurrenceEndDate = Event.RecurrenceEndDate;
+            if (Event.IsAllDay)
+            {
+                // An all-day end is the midnight after its last day; one saved before that rule has
+                // a time on the last day. Either way the last day is the one before the end.
+                var lastDay = Event.EndTimeUtc.ToLocalTime().AddTicks(-1).Date;
+                _endDate = lastDay < _startDate ? _startDate : lastDay;
+            }
+            _recurrenceEndDate = Event.RecurrenceEndDate?.ToLocalTime().Date;
+            _loadedRecurrenceEndDate = _recurrenceEndDate;
         }
         else
         {
             var now = DateTime.Now;
             var nextHour = now.AddHours(1).Date.AddHours(now.Hour + 1);
+            var start = InitialStartTimeUtc?.ToLocalTime() ?? nextHour;
+            var end = InitialEndTimeUtc?.ToLocalTime() ?? start.AddHours(1);
             _model = new CreateCalendarEventRequest
             {
                 Color = _defaultEventColor,
                 ReminderMinutesBefore = DefaultReminderMinutes
             };
-            _startDate = nextHour.Date;
-            _startTime = nextHour.TimeOfDay;
-            _endDate = nextHour.Date;
-            _endTime = nextHour.AddHours(1).TimeOfDay;
+            _startDate = start.Date;
+            _startTime = start.TimeOfDay;
+            _endDate = end.Date;
+            _endTime = end.TimeOfDay;
             _recurrenceEndDate = null;
+            _loadedRecurrenceEndDate = null;
         }
     }
 
@@ -303,16 +335,35 @@
         await _form.Validate();
         if (!_form.IsValid) return;
 
+        if (AsksForScope)
+        {
+            _scopeIsDelete = false;
+            _scopeDialogVisible = true;
+            return;
+        }
+
+        await SaveAsync(EditScope);
+    }
+
+    private async Task SaveAsync(RecurrenceEditScope? scope)
+    {
         _isSaving = true;
         try
         {
-            // Build UTC datetimes from local date/time pickers
+            // Build UTC datetimes from local date/time pickers. An all-day event runs from local
+            // midnight of its first day to the midnight after its last; the hidden time pickers
+            // don't count.
             var startLocal = (_startDate ?? DateTime.Today).Add(_startTime ?? TimeSpan.Zero);
             var endLocal = (_endDate ?? DateTime.Today).Add(_endTime ?? TimeSpan.FromHours(1));
+            if (_model.IsAllDay)
+            {
+                startLocal = (_startDate ?? DateTime.Today).Date;
+                endLocal = ((_endDate ?? startLocal) < startLocal ? startLocal : (_endDate ?? startLocal)).Date.AddDays(1);
+            }
 
             _model.StartTimeUtc = startLocal.ToUniversalTime();
             _model.EndTimeUtc = endLocal.ToUniversalTime();
-            _model.RecurrenceEndDate = _recurrenceEndDate?.ToUniversalTime();
+            _model.RecurrenceEndDate = RecurrenceEndUtc();
 
             if (IsEdit)
             {
@@ -329,7 +380,7 @@
                     ReminderMinutesBefore = _model.ReminderMinutesBefore,
                     Color = _model.Color,
                     Members = _model.Members,
-                    EditScope = EditScope,
+                    EditScope = scope,
                     OccurrenceStartTimeUtc = OccurrenceStartTimeUtc
                 };
 
@@ -376,43 +427,70 @@
     {
         if (Event == null) return;
 
-        var isRecurring = !string.IsNullOrEmpty(Event.RecurrenceRule);
+        if (AsksForScope)
+        {
+            // Which occurrences first, then confirm that
+            _scopeIsDelete = true;
+            _scopeDialogVisible = true;
+            return;
+        }
 
+        var isRecurring = !string.IsNullOrEmpty(Event.RecurrenceRule);
         if (!isRecurring)
         {
-            // Non-recurring: confirm and delete
-            var confirmed = await DialogService.ShowMessageBoxAsync(
-                L["confirmations.deleteTitle"],
-                L["calendar.event.confirmDelete"],
-                yesText: L["common.delete"],
-                cancelText: L["common.cancel"]);
-
-            if (confirmed != true) return;
-
-            await ExecuteDelete(null, null);
+            await ConfirmAndDeleteAsync(null, null);
+        }
+        else if (EditScope.HasValue)
+        {
+            await ConfirmAndDeleteAsync(EditScope.Value, OccurrenceStartTimeUtc);
         }
         else
         {
-            // Recurring: use scope from the parent page if available, otherwise prompt
-            if (EditScope.HasValue)
-            {
-                await ExecuteDelete(EditScope.Value, OccurrenceStartTimeUtc);
-            }
-            else
-            {
-                // Prompt for scope via the parent's scope dialog is preferred,
-                // but as a fallback, ask directly
-                var confirmed = await DialogService.ShowMessageBoxAsync(
-                    L["confirmations.deleteTitle"],
-                    L["calendar.event.confirmDelete"],
-                    yesText: L["common.delete"],
-                    cancelText: L["common.cancel"]);
-
-                if (confirmed != true) return;
-
-                await ExecuteDelete(RecurrenceEditScope.EntireSeries, null);
-            }
+            // Opened without an occurrence (from a link): the whole series
+            await ConfirmAndDeleteAsync(RecurrenceEditScope.EntireSeries, null);
         }
+    }
+
+    private async Task HandleScopeSelected(RecurrenceEditScope scope)
+    {
+        if (_scopeIsDelete)
+            await ConfirmAndDeleteAsync(scope, OccurrenceStartTimeUtc);
+        else
+            await SaveAsync(scope);
+    }
+
+    private async Task ConfirmAndDeleteAsync(RecurrenceEditScope? scope, DateTime? occurrenceStart)
+    {
+        var message = scope switch
+        {
+            RecurrenceEditScope.ThisOccurrence => L["calendar.editScope.confirmDeleteThisOccurrence"],
+            RecurrenceEditScope.ThisAndFuture => L["calendar.editScope.confirmDeleteThisAndFuture"],
+            RecurrenceEditScope.EntireSeries => L["calendar.editScope.confirmDeleteEntireSeries"],
+            _ => L["calendar.event.confirmDelete"]
+        };
+
+        var confirmed = await DialogService.ShowMessageBoxAsync(
+            L["confirmations.deleteTitle"],
+            message,
+            yesText: L["common.delete"],
+            cancelText: L["common.cancel"]);
+
+        if (confirmed != true) return;
+
+        await ExecuteDelete(scope, occurrenceStart);
+    }
+
+    /// <summary>
+    /// The series' last moment: the end of the Ends on day, so an occurrence that day is kept. An
+    /// end left as it was is sent back as stored, since one set by splitting a series can fall
+    /// mid-day.
+    /// </summary>
+    private DateTime? RecurrenceEndUtc()
+    {
+        if (IsEdit && _recurrenceEndDate == _loadedRecurrenceEndDate)
+            return Event!.RecurrenceEndDate;
+
+        return _recurrenceEndDate?.Date.AddDays(1).AddSeconds(-1).ToUniversalTime();
     }
 
     private async Task ExecuteDelete(RecurrenceEditScope? scope, DateTime? occurrenceStart)

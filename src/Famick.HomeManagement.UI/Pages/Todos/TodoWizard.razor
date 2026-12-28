@@ -54,7 +54,9 @@ else
                 break;
             case TaskType.Product:
                 @* RelatedEntityId may be null for new products from shopping *@
-                <ProductDetail Id="@CurrentTodo.RelatedEntityId"
+                @* Keyed by the product, so one made here reloads as that product *@
+                <ProductDetail @key="ProductDetailKey"
+                               Id="@CurrentTodo.RelatedEntityId"
                                SuppressNavigation="true"
                                OnSaveComplete="HandleProductSaved" />
                 break;
@@ -95,6 +97,8 @@ else
 
     private TodoItemDto CurrentTodo => _todos[_currentIndex];
 
+    private string ProductDetailKey => $"{CurrentTodo.Id}:{CurrentTodo.RelatedEntityId}";
+
     protected override async Task OnInitializedAsync()
     {
         await LoadTodosAsync();
@@ -124,23 +128,31 @@ else
 
     private async Task HandleSaved()
     {
-        await MarkCurrentTodoComplete();
-        AdvanceToNext();
+        if (await MarkCurrentTodoComplete())
+            AdvanceToNext();
     }
 
     private async Task HandleProductSaved(Guid productId)
     {
-        await MarkCurrentTodoComplete();
-        AdvanceToNext();
+        // A product made here is the task's from now on, so trying again after a failed complete
+        // edits it rather than making a second one
+        CurrentTodo.RelatedEntityId ??= productId;
+
+        if (await MarkCurrentTodoComplete())
+            AdvanceToNext();
     }
 
     private async Task HandleEquipmentSaved(Guid equipmentId)
     {
-        await MarkCurrentTodoComplete();
-        AdvanceToNext();
+        if (await MarkCurrentTodoComplete())
+            AdvanceToNext();
     }
 
-    private async Task MarkCurrentTodoComplete()
+    /// <summary>
+    /// Marks the current task complete. One that couldn't be, such as a Viewer's, says so and stays
+    /// in the list rather than vanishing until the page is reloaded.
+    /// </summary>
+    private async Task<bool> MarkCurrentTodoComplete()
     {
         var todoId = CurrentTodo.Id;
 
@@ -151,12 +163,19 @@ else
             {
                 _completedTodoIds.Add(todoId);
                 _completedCount++;
+                return true;
             }
+
+            Snackbar.Add(result.StatusCode == 403
+                ? L["common.viewerNoPermission"]
+                : result.ErrorMessage ?? L["errors.generic"], Severity.Error);
         }
         catch (Exception)
         {
-            // Continue anyway - don't block the user
+            Snackbar.Add(L["errors.generic"], Severity.Error);
         }
+
+        return false;
     }
 
     private void AdvanceToNext()
@@ -204,8 +223,8 @@ else
     private async Task HandleCompleteWithoutChanges()
     {
         // Mark the todo as complete without saving any changes
-        await MarkCurrentTodoComplete();
-        AdvanceToNext();
+        if (await MarkCurrentTodoComplete())
+            AdvanceToNext();
     }
 
     private void GoToDashboard()

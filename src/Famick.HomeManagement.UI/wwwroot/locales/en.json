@@ -315,8 +315,6 @@
     "celebrationTitle": "All Done!",
     "celebrationMessage": "You've completed all {0} pending tasks.",
     "returnToDashboard": "Return to Dashboard",
-    "completionNote": "Completion Note",
-    "completionNotePlaceholder": "Add any notes about how you completed this task...",
     "stockEntryNotFound": "Stock entry not found or has been deleted.",
     "skipThis": "Skip This Task",
     "noRelatedEntity": "No related item found for this task.",
@@ -1302,6 +1300,12 @@
     "MudTablePager_LastPage": "Last page",
     "MudTablePager_NextPage": "Next page",
     "MudTablePager_PreviousPage": "Previous page"
+  },
+  "storeIntegration": {
+    "aisle": "Aisle",
+    "connect": "Connect",
+    "inStock": "In Stock",
+    "outOfStock": "Out of Stock"
   },
   "productLookup": {
     "title": "Search Product Database",
@@ -2538,7 +2542,10 @@
       "deleteTitle": "Delete Recurring Event",
       "thisOccurrence": "This occurrence only",
       "thisAndFuture": "This and future occurrences",
-      "entireSeries": "Entire series"
+      "entireSeries": "Entire series",
+      "confirmDeleteThisOccurrence": "Delete this occurrence of the event?",
+      "confirmDeleteThisAndFuture": "Delete this and all later occurrences of the event?",
+      "confirmDeleteEntireSeries": "Delete every occurrence of this event? This action cannot be undone."
     },
     "subscriptions": {
       "title": "External Calendars",

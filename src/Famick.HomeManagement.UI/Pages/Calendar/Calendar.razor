@@ -95,7 +95,7 @@ else
             @for (var d = 0; d < 7; d++)
             {
                 var date = _rangeStart.AddDays(d);
-                var dayEvents = _events.Where(e => e.StartTimeUtc.ToLocalTime().Date == date).ToList();
+                var dayEvents = _events.Where(e => CalendarDay.Of(e) == date).ToList();
                 <MudItem xs="12" sm="6" md="2">
                     <MudPaper Class="pa-2" Elevation="0" Style="min-height: 120px; background: var(--mud-palette-background-grey);">
                         <MudText Typo="Typo.caption" Style="@(date == DateTime.Today ? "font-weight: 700; color: var(--mud-palette-primary);" : "")" Class="mb-1">
@@ -173,7 +173,7 @@ else
                 var date = gridStart.AddDays(i);
                 var isCurrentMonth = date.Month == _rangeStart.Month;
                 var isToday = date == DateTime.Today;
-                var dayEvents = _events.Where(e => e.StartTimeUtc.ToLocalTime().Date == date).ToList();
+                var dayEvents = _events.Where(e => CalendarDay.Of(e) == date).ToList();
 
                 <div style="@($"min-height: 80px; padding: 4px; background: {(isCurrentMonth ? "var(--mud-palette-background-grey)" : "transparent")}; border-radius: 4px; cursor: pointer; opacity: {(isCurrentMonth ? "1" : "0.4")};")"
                      @onclick="@(() => { if (dayEvents.Count > 0) ViewEvent(dayEvents[0]); })">
@@ -207,13 +207,9 @@ else
 <CalendarEventDialog @bind-Visible="_eventDialogVisible"
                      Event="_editingEvent"
                      OccurrenceStartTimeUtc="_editingOccurrenceStart"
-                     EditScope="_editScope"
+                     InitialStartTimeUtc="_newEventStart"
+                     InitialEndTimeUtc="_newEventEnd"
                      OnSave="HandleEventSaved" />
-
-@* Recurrence Edit Scope Dialog *@
-<RecurrenceEditScopeDialog @bind-Visible="_scopeDialogVisible"
-                           IsDelete="_scopeIsDelete"
-                           OnScopeSelected="HandleScopeSelected" />
 
 @* Guided set-up for subscribing to a work or other calendar *@
 <AddCalendarSubscriptionDialog @bind-Visible="_addSubscriptionVisible" OnAdded="@(_ => LoadEventsAsync())" />
@@ -237,17 +233,12 @@ else
     private List<CalendarOccurrenceDto> _events = new();
     private IEnumerable<IGrouping<DateTime, CalendarOccurrenceDto>> _groupedEvents = Enumerable.Empty<IGrouping<DateTime, CalendarOccurrenceDto>>();
 
-    // Event dialog state
+    // Event dialog state. A repeating event's dialog asks which occurrences when saving or deleting.
     private bool _eventDialogVisible;
     private CalendarEventDto? _editingEvent;
     private DateTime? _editingOccurrenceStart;
-    private RecurrenceEditScope? _editScope;
-
-    // Scope dialog state
-    private bool _scopeDialogVisible;
-    private bool _scopeIsDelete;
-    private CalendarOccurrenceDto? _pendingOccurrence;
-    private Action<RecurrenceEditScope>? _scopeCallback;
+    private DateTime? _newEventStart;
+    private DateTime? _newEventEnd;
 
     // Find slots dialog
     private bool _findSlotsVisible;
@@ -265,7 +256,6 @@ else
             {
                 _editingEvent = result.Data;
                 _editingOccurrenceStart = null;
-                _editScope = null;
                 _eventDialogVisible = true;
             }
         }
@@ -326,7 +316,13 @@ else
             if (result.IsSuccess && result.Data != null)
             {
                 _events = result.Data.OrderBy(e => e.StartTimeUtc).ToList();
-                _groupedEvents = _events.GroupBy(e => e.StartTimeUtc.ToLocalTime().Date);
+                // An all-day event the day after the range overlaps its last evening in UTC, so the
+                // agenda stops at the range's last day
+                _groupedEvents = _events
+                    .GroupBy(CalendarDay.Of)
+                    .Where(g => g.Key <= _rangeEnd)
+                    .OrderBy(g => g.Key)
+                    .ToList();
             }
         }
         catch (Exception ex)
@@ -393,7 +389,8 @@ else
     {
         _editingEvent = null;
         _editingOccurrenceStart = null;
-        _editScope = null;
+        _newEventStart = null;
+        _newEventEnd = null;
         _eventDialogVisible = true;
     }
 
@@ -405,35 +402,9 @@ else
         var result = await ApiClient.GetAsync<CalendarEventDto>($"api/v1/calendar/events/{occurrence.EventId}");
         if (!result.IsSuccess || result.Data == null) return;
 
-        var evt = result.Data;
-
-        if (!string.IsNullOrEmpty(evt.RecurrenceRule) && CanEdit)
-        {
-            // For recurring events, ask for scope
-            _pendingOccurrence = occurrence;
-            _scopeIsDelete = false;
-            _scopeCallback = async scope =>
-            {
-                _editingEvent = evt;
-                _editingOccurrenceStart = occurrence.OriginalStartTimeUtc;
-                _editScope = scope;
-                _eventDialogVisible = true;
-                StateHasChanged();
-            };
-            _scopeDialogVisible = true;
-        }
-        else
-        {
-            _editingEvent = evt;
-            _editingOccurrenceStart = null;
-            _editScope = null;
-            _eventDialogVisible = true;
-        }
-    }
-
-    private void HandleScopeSelected(RecurrenceEditScope scope)
-    {
-        _scopeCallback?.Invoke(scope);
+        _editingEvent = result.Data;
+        _editingOccurrenceStart = string.IsNullOrEmpty(result.Data.RecurrenceRule) ? null : occurrence.OriginalStartTimeUtc;
+        _eventDialogVisible = true;
     }
 
     private async Task HandleEventSaved()
@@ -446,7 +417,8 @@ else
         // Open create dialog pre-filled with the selected slot times
         _editingEvent = null;
         _editingOccurrenceStart = null;
-        _editScope = null;
+        _newEventStart = slot.StartTimeUtc;
+        _newEventEnd = slot.EndTimeUtc;
         _eventDialogVisible = true;
     }
 

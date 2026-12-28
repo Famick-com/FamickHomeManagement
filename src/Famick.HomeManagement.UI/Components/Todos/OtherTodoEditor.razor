@@ -16,12 +16,6 @@
         </MudText>
     }
 
-    <MudTextField @bind-Value="_completionNote"
-                  Label="@L["todos.completionNote"]"
-                  Placeholder="@L["todos.completionNotePlaceholder"]"
-                  Variant="Variant.Outlined"
-                  Lines="3" />
-
     <MudButton Variant="Variant.Filled"
                Color="Color.Primary"
                StartIcon="@Icons.Material.Filled.CheckCircle"
@@ -43,7 +37,6 @@
     [Parameter]
     public EventCallback OnSaved { get; set; }
 
-    private string? _completionNote;
     private bool _isSaving;
 
     private async Task HandleComplete()

@@ -153,6 +153,44 @@ public class CalendarHouseholdTimeZoneTests
         ics.Should().Contain($"DTEND;VALUE=DATE:{localDay.AddDays(1):yyyyMMdd}");
     }
 
+    private static readonly DateTime TenDaysOut = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(10), DateTimeKind.Unspecified);
+
+    private static CalendarEvent AllDay(string title, DateTime localStart, DateTime localEnd, string? rule = null)
+    {
+        var evt = Event(title, TimeZoneInfo.ConvertTimeToUtc(localStart, NewYork), rule);
+        evt.IsAllDay = true;
+        evt.EndTimeUtc = TimeZoneInfo.ConvertTimeToUtc(localEnd, NewYork);
+        return evt;
+    }
+
+    [Fact]
+    public async Task The_feed_keeps_an_all_day_event_saved_with_a_time_left_over_on_its_date()
+    {
+        var ics = await FeedAsync("America/New_York", AllDay("Errands", TenDaysOut.AddHours(14), TenDaysOut.AddHours(15)));
+
+        ics.Should().Contain($"DTSTART;VALUE=DATE:{TenDaysOut:yyyyMMdd}");
+        ics.Should().Contain($"DTEND;VALUE=DATE:{TenDaysOut.AddDays(1):yyyyMMdd}");
+    }
+
+    [Fact]
+    public async Task The_feed_ends_a_multi_day_all_day_event_the_day_after_its_last()
+    {
+        var ics = await FeedAsync("America/New_York", AllDay("Trip", TenDaysOut, TenDaysOut.AddDays(3)));
+
+        ics.Should().Contain($"DTSTART;VALUE=DATE:{TenDaysOut:yyyyMMdd}");
+        ics.Should().Contain($"DTEND;VALUE=DATE:{TenDaysOut.AddDays(3):yyyyMMdd}");
+    }
+
+    [Fact]
+    public async Task The_feed_sends_an_all_day_series_as_dates()
+    {
+        var ics = await FeedAsync("America/New_York", AllDay("Bin day", TenDaysOut, TenDaysOut.AddDays(1), "FREQ=WEEKLY"));
+
+        ics.Should().Contain($"DTSTART;VALUE=DATE:{TenDaysOut:yyyyMMdd}");
+        ics.Should().Contain($"DTEND;VALUE=DATE:{TenDaysOut.AddDays(1):yyyyMMdd}");
+        ics.Should().Contain("RRULE:FREQ=WEEKLY");
+    }
+
     [Fact]
     public async Task The_feed_sends_a_series_in_the_households_zone_with_its_deleted_occurrences()
     {

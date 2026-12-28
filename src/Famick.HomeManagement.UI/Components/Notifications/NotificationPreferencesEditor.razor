@@ -19,7 +19,10 @@
                     <th style="text-align: center;">@L["notifications.preferences.email"]</th>
                     <th style="text-align: center;">@L["notifications.preferences.push"]</th>
                     <th style="text-align: center;">@L["notifications.preferences.inApp"]</th>
-                    <th style="text-align: center;">@L["notifications.preferences.sms"]</th>
+                    @if (ShowSms)
+                    {
+                        <th style="text-align: center;">@L["notifications.preferences.sms"]</th>
+                    }
                 </tr>
             </thead>
             <tbody>
@@ -48,14 +51,17 @@
                                            Color="Color.Primary" />
                             }
                         </td>
-                        <td style="text-align: center;">
-                            @if (pref.SupportsSms)
-                            {
-                                <MudSwitch T="bool" Value="@pref.SmsEnabled"
-                                           ValueChanged="@(val => OnPreferenceChanged(pref, "sms", val))"
-                                           Color="Color.Primary" />
-                            }
-                        </td>
+                        @if (ShowSms)
+                        {
+                            <td style="text-align: center;">
+                                @if (pref.SupportsSms)
+                                {
+                                    <MudSwitch T="bool" Value="@pref.SmsEnabled"
+                                               ValueChanged="@(val => OnPreferenceChanged(pref, "sms", val))"
+                                               Color="Color.Primary" />
+                                }
+                            </td>
+                        }
                     </tr>
                 }
             </tbody>
@@ -66,6 +72,9 @@
 @code {
     private List<NotificationPreferenceDto> _preferences = new();
     private bool _isLoading = true;
+
+    // Only a server that can send text messages offers them
+    private bool ShowSms => _preferences.Any(p => p.SupportsSms);
 
     protected override async Task OnInitializedAsync()
     {

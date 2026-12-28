@@ -97,7 +97,9 @@ Both entries are already present in `config.example.json` with `enabled: false`.
 
    One DLL backs both plugins — you do not download it twice.
 
-3. Register an app at <https://developer.kroger.com/manage/apps> to get a Client ID and Client Secret. The `product.compact` scope is sufficient for price/availability and product lookups.
+3. Register an app at <https://developer.kroger.com/manage/apps> to get a Client ID and Client Secret. The `product.compact` scope is sufficient for price/availability and product lookups. To link a shopping cart as well, the app also needs:
+   - the `cart.basic:write` scope, and
+   - `https://<your-server>/settings/store-integrations/oauth-callback` registered as a redirect URI, where `<your-server>` is the address you open Home Management at. The Kroger sign-in for the cart returns there.
 4. Edit `data/plugins/config.json` and update the Kroger entries — flip `enabled` to `true` on the plugin(s) you want and fill in the **same** credentials on each:
 
    ```json
