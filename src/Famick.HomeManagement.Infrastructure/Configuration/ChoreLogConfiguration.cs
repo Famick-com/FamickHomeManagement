@@ -55,6 +55,16 @@ namespace Famick.HomeManagement.Infrastructure.Configuration
                 .HasColumnName("scheduled_execution_time")
                 .HasColumnType("timestamp with time zone");
 
+            builder.Property(cl => cl.AssignmentChanged)
+                .HasColumnName("assignment_changed")
+                .HasColumnType("smallint")
+                .IsRequired()
+                .HasDefaultValue(0);
+
+            builder.Property(cl => cl.PreviousAssignedToUserId)
+                .HasColumnName("previous_assigned_to_user_id")
+                .HasColumnType("uuid");
+
             builder.Property(cl => cl.CreatedAt)
                 .HasColumnName("created_at")
                 .HasColumnType("timestamp with time zone")

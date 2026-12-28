@@ -77,6 +77,7 @@ public class ControllerRolePolicyTests
         { typeof(MealPlansController), nameof(MealPlansController.DeleteEntry) },
         { typeof(MealPlansController), nameof(MealPlansController.Delete) },
         { typeof(MealPlansController), nameof(MealPlansController.GenerateShoppingList) },
+        { typeof(MealPlansController), nameof(MealPlansController.AddToShoppingList) },
         { typeof(WizardController), nameof(WizardController.SaveHouseholdInfo) },
         { typeof(WizardController), nameof(WizardController.SaveHomeStatistics) },
         { typeof(WizardController), nameof(WizardController.SaveMaintenanceItems) },

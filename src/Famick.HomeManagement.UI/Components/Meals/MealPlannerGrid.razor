@@ -22,7 +22,7 @@
                     @for (int d = 0; d < 7; d++)
                     {
                         var dayDate = Plan.WeekStartDate.AddDays(d);
-                        var isToday = dayDate == DateOnly.FromDateTime(DateTime.UtcNow);
+                        var isToday = dayDate == Today;
                         <th style="min-width: 140px; @(isToday ? "background: var(--mud-palette-primary-lighten); color: var(--mud-palette-primary-text);" : "")">
                             @GetDayName(d)<br />
                             <small>@dayDate.ToString("MMM d")</small>
@@ -132,6 +132,12 @@
     [Parameter]
     public MealPlanDto? Plan { get; set; }
 
+    /// <summary>
+    /// The household's date, so the highlighted day matches the household's calendar rather than UTC's.
+    /// </summary>
+    [Parameter, EditorRequired]
+    public DateOnly Today { get; set; }
+
     [Parameter]
     public List<MealTypeDto> MealTypes { get; set; } = new();
 
@@ -152,10 +158,9 @@
     protected override void OnInitialized()
     {
         // Default to today's tab on mobile
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
         if (Plan != null)
         {
-            var diff = today.DayNumber - Plan.WeekStartDate.DayNumber;
+            var diff = Today.DayNumber - Plan.WeekStartDate.DayNumber;
             if (diff >= 0 && diff < 7)
                 _activeDayIndex = diff;
         }

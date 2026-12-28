@@ -6,6 +6,8 @@
 @inject ISnackbar Snackbar
 @inject ILocalizer L
 @using Famick.HomeManagement.Core.DTOs.MealPlanner
+@using Famick.HomeManagement.Core.DTOs.Tenant
+@using Famick.HomeManagement.Core.Scheduling
 
 <MudText Typo="Typo.h4" Class="mb-4">@L["mealPlanner.title"]</MudText>
 
@@ -43,6 +45,7 @@ else
         <MudGrid>
             <MudItem xs="12" md="9">
                 <MealPlannerGrid Plan="@_plan"
+                                 Today="@_today"
                                  MealTypes="@_mealTypes"
                                  CanEdit="@CanEdit"
                                  OnEntryAdded="OnEntryChanged"
@@ -86,13 +89,47 @@ else
     private bool _showOnboarding;
     private bool _isLoading;
     private DateOnly _weekStart;
+    // The household's date, as chores and the calendar use, not UTC's: a US evening is already
+    // tomorrow in UTC. The browser's zone is only a stand-in if the household can't be read.
+    private DateOnly _today = DateOnly.FromDateTime(DateTime.Now);
+    private TimeZoneInfo? _householdZone;
     private MealPlanDto? _plan;
     private List<MealTypeDto> _mealTypes = new();
 
     protected override async Task OnInitializedAsync()
     {
+        await LoadTodayAsync();
         _weekStart = GetCurrentWeekStart();
         await CheckOnboardingAsync();
+    }
+
+    private async Task LoadTodayAsync()
+    {
+        try
+        {
+            var result = await ApiClient.GetAsync<TenantDto>("api/v1/tenant");
+            if (result.IsSuccess && result.Data != null)
+            {
+                _householdZone = HouseholdTimeZone.Resolve(result.Data.TimeZoneId);
+            }
+        }
+        catch
+        {
+            // Keep the browser's date
+        }
+
+        RefreshToday();
+    }
+
+    /// <summary>
+    /// Re-reads today in the household's zone, so a page left open past midnight highlights the
+    /// right day. The week being looked at stays where it is.
+    /// </summary>
+    private void RefreshToday()
+    {
+        _today = _householdZone is { } zone
+            ? HouseholdTimeZone.LocalDate(DateTime.UtcNow, zone)
+            : DateOnly.FromDateTime(DateTime.Now);
     }
 
     private async Task CheckOnboardingAsync()
@@ -129,6 +166,7 @@ else
 
     private async Task LoadDataAsync()
     {
+        RefreshToday();
         _isLoading = true;
         try
         {
@@ -189,10 +227,9 @@ else
         return _weekStart == GetCurrentWeekStart();
     }
 
-    private static DateOnly GetCurrentWeekStart()
+    private DateOnly GetCurrentWeekStart()
     {
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        var dayOfWeek = ((int)today.DayOfWeek + 6) % 7; // Monday=0
-        return today.AddDays(-dayOfWeek);
+        var dayOfWeek = ((int)_today.DayOfWeek + 6) % 7; // Monday=0
+        return _today.AddDays(-dayOfWeek);
     }
 }

@@ -8,7 +8,6 @@
 @inject ILocalizer L
 @using Famick.HomeManagement.Core.DTOs.Chores
 @using Famick.HomeManagement.Core.DTOs.Tenant
-@using Famick.HomeManagement.Core.DTOs.Users
 @using Famick.HomeManagement.Core.Scheduling
 @using System.Text.Json
 
@@ -109,17 +108,16 @@ else
                                        Clearable="true"
                                        Disabled="@(!CanEdit)" />
 
-                        <MudCheckBox @bind-Value="_model.TrackDateOnly"
-                                     Label="@L["chores.trackDateOnly"]"
-                                     Color="Color.Primary"
-                                     Disabled="@(!CanEdit)" />
-                        <MudText Typo="Typo.caption" Color="Color.Secondary" Class="ml-8 mt-n2">@L["chores.trackDateOnlyHelp"]</MudText>
-
-                        <MudCheckBox @bind-Value="_model.Rollover"
-                                     Label="@L["chores.rollover"]"
-                                     Color="Color.Primary"
-                                     Disabled="@(!CanEdit)" />
-                        <MudText Typo="Typo.caption" Color="Color.Secondary" Class="ml-8 mt-n2">@L["chores.rolloverHelp"]</MudText>
+                        @* A one-off stays on its date until it's done, so rollover only applies to
+                           recurring chores. A manual chore keeps whatever it has saved. *@
+                        @if (_model.PeriodType != "manually")
+                        {
+                            <MudCheckBox @bind-Value="_model.Rollover"
+                                         Label="@L["chores.rollover"]"
+                                         Color="Color.Primary"
+                                         Disabled="@(!CanEdit)" />
+                            <MudText Typo="Typo.caption" Color="Color.Secondary" Class="ml-8 mt-n2">@L["chores.rolloverHelp"]</MudText>
+                        }
 
                         @* Assignment Section *@
                         <MudDivider Class="my-2" />
@@ -141,10 +139,10 @@ else
                                        Label="@L["chores.assignedUsers"]"
                                        Variant="Variant.Outlined"
                                        Disabled="@(!CanEdit)"
-                                       ToStringFunc="@(id => _users.FirstOrDefault(u => u.Id == id)?.FirstName + " " + _users.FirstOrDefault(u => u.Id == id)?.LastName)">
+                                       ToStringFunc="@(id => _users.FirstOrDefault(u => u.Id == id)?.DisplayName)">
                                 @foreach (var user in _users)
                                 {
-                                    <MudSelectItem T="Guid" Value="@user.Id">@user.FirstName @user.LastName</MudSelectItem>
+                                    <MudSelectItem T="Guid" Value="@user.Id">@user.DisplayName</MudSelectItem>
                                 }
                             </MudSelect>
                         }
@@ -157,35 +155,9 @@ else
                                        Disabled="@(!CanEdit)">
                                 @foreach (var user in _users)
                                 {
-                                    <MudSelectItem T="Guid?" Value="@user.Id">@user.FirstName @user.LastName</MudSelectItem>
+                                    <MudSelectItem T="Guid?" Value="@user.Id">@user.DisplayName</MudSelectItem>
                                 }
                             </MudSelect>
-                        }
-
-                        @* Product Consumption Section *@
-                        <MudDivider Class="my-2" />
-                        <MudText Typo="Typo.subtitle1" Class="mb-2">@L["chores.productConsumption"]</MudText>
-
-                        <MudCheckBox @bind-Value="_model.ConsumeProductOnExecution"
-                                     Label="@L["chores.consumeProduct"]"
-                                     Color="Color.Primary"
-                                     Disabled="@(!CanEdit)" />
-
-                        @if (_model.ConsumeProductOnExecution)
-                        {
-                            <MudAutocomplete T="ProductOption"
-                                             @bind-Value="_selectedProduct"
-                                             Label="@L["chores.product"]"
-                                             SearchFunc="SearchProducts"
-                                             ToStringFunc="@(p => p?.Name ?? "")"
-                                             Variant="Variant.Outlined"
-                                             Disabled="@(!CanEdit)" />
-
-                            <MudNumericField T="decimal?" @bind-Value="_model.ProductAmount"
-                                             Label="@L["chores.productAmount"]"
-                                             Variant="Variant.Outlined"
-                                             Min="0.01M"
-                                             ReadOnly="@(!CanEdit)" />
                         }
 
                         @* Action Buttons *@
@@ -353,23 +325,14 @@ else
     // Start dates are household dates, so they're converted in the household's time zone rather
     // than the browser's. The browser's zone is only a stand-in if the household can't be read.
     private TimeZoneInfo _householdZone = TimeZoneInfo.Local;
-    private List<ManagedUserDto> _users = new();
+    // From the members list the calendar uses, which any member can read; the user list is admin-only.
+    private List<MemberItem> _users = new();
     private List<ChoreLogDto> _executionHistory = new();
 
     // Assignment state
     private string? _assignmentType;
     private IReadOnlyCollection<Guid> _selectedUserIds = new List<Guid>();
     private Guid? _specificUserId;
-
-    // Product state
-    private ProductOption? _selectedProduct;
-
-    // Simple class for product selection
-    private class ProductOption
-    {
-        public Guid Id { get; set; }
-        public string Name { get; set; } = string.Empty;
-    }
 
     protected override async Task OnInitializedAsync()
     {
@@ -381,8 +344,8 @@ else
         _isLoading = true;
         try
         {
-            // Load users and the household's time zone
-            var usersTask = ApiClient.GetAsync<List<ManagedUserDto>>("api/v1/users");
+            // Load members and the household's time zone
+            var usersTask = ApiClient.GetAsync<List<MemberItem>>("api/v1/calendar/members");
             var tenantTask = ApiClient.GetAsync<TenantDto>("api/v1/tenant");
             await Task.WhenAll(usersTask, tenantTask);
 
@@ -413,6 +376,8 @@ else
                         Description = _chore.Description,
                         PeriodType = _chore.PeriodType,
                         PeriodDays = _chore.PeriodDays,
+                        // Not on the form while the server ignores them, but carried through so
+                        // saving doesn't clear what a chore already has.
                         TrackDateOnly = _chore.TrackDateOnly,
                         Rollover = _chore.Rollover,
                         AssignmentType = _chore.AssignmentType,
@@ -420,6 +385,14 @@ else
                         ProductId = _chore.ProductId,
                         ProductAmount = _chore.ProductAmount
                     };
+
+                    // A chore whose product was deleted still says to consume it, which no save
+                    // would pass, and the form no longer has the option to turn it off.
+                    if (_model.ConsumeProductOnExecution && _model.ProductId is null)
+                    {
+                        _model.ConsumeProductOnExecution = false;
+                        _model.ProductAmount = null;
+                    }
                     _startDate = _chore.StartDate is { } start
                         ? HouseholdTimeZone.LocalDate(start, _householdZone).ToDateTime(TimeOnly.MinValue)
                         : null;
@@ -467,10 +440,10 @@ else
                         }
                     }
 
-                    // Load product if specified
-                    if (_chore.ProductId.HasValue)
+                    // Only once the members are known: if they couldn't be read, everyone would look former.
+                    if (usersTask.Result.IsSuccess && usersTask.Result.Data != null)
                     {
-                        _selectedProduct = new ProductOption { Id = _chore.ProductId.Value, Name = _chore.ProductName ?? "" };
+                        AddFormerMembers();
                     }
                 }
                 else
@@ -535,8 +508,6 @@ else
                 _model.AssignmentConfig = null;
             }
 
-            // Set product ID
-            _model.ProductId = _selectedProduct?.Id;
             (_model.StartDate, _model.DueTime) = BuildSchedule();
 
             if (IsNew)
@@ -692,32 +663,34 @@ else
         }
     }
 
-    private async Task<IEnumerable<ProductOption>> SearchProducts(string searchText, CancellationToken cancellationToken)
+    /// <summary>
+    /// Gives anyone the chore is still assigned to who isn't an active member a label in the
+    /// pickers, rather than a blank: their name from the chore, or a plain label for a user who
+    /// has been deleted. Their ids stay selected, so saving keeps them.
+    /// </summary>
+    private void AddFormerMembers()
     {
-        if (string.IsNullOrWhiteSpace(searchText))
-            return Enumerable.Empty<ProductOption>();
+        var assigned = _selectedUserIds.AsEnumerable();
+        if (_specificUserId is { } specific)
+            assigned = assigned.Append(specific);
 
-        try
+        foreach (var id in assigned.Distinct().Where(id => _users.All(u => u.Id != id)).ToList())
         {
-            var result = await ApiClient.GetAsync<List<ProductSearchResult>>($"api/v1/products?search={Uri.EscapeDataString(searchText)}&limit=10");
-            if (result.IsSuccess && result.Data != null)
+            var name = _chore?.ReferencedUsers.FirstOrDefault(u => u.UserId == id)?.DisplayName;
+            _users.Add(new MemberItem
             {
-                return result.Data.Select(p => new ProductOption { Id = p.Id, Name = p.Name });
-            }
+                Id = id,
+                DisplayName = string.IsNullOrWhiteSpace(name)
+                    ? L["chores.formerMember"]
+                    : L["chores.formerMemberNamed", name]
+            });
         }
-        catch
-        {
-            // Ignore search errors
-        }
-
-        return Enumerable.Empty<ProductOption>();
     }
 
-    // Simple class for API response
-    private class ProductSearchResult
+    public class MemberItem
     {
         public Guid Id { get; set; }
-        public string Name { get; set; } = string.Empty;
+        public string DisplayName { get; set; } = string.Empty;
     }
 
     private void NavigateBack()

@@ -366,19 +366,110 @@ public class ChoreScheduleTests
     }
 
     [Fact]
-    public void Only_real_completions_count_as_the_last_one()
+    public void Undone_entries_and_entries_without_a_time_do_not_count_as_the_last_occurrence()
     {
         var done = NewYorkTime(12, 3, 10);
         var log = new[]
         {
             new ChoreLog { TrackedTime = done },
             new ChoreLog { TrackedTime = NewYorkTime(12, 5, 10), Undone = true },
-            new ChoreLog { TrackedTime = NewYorkTime(12, 6, 10), Skipped = true },
+            new ChoreLog { ScheduledExecutionTime = NewYorkTime(12, 6, 0), Skipped = true, Undone = true },
+            // A skip from before skips kept their occurrence, and a skip's own tracked time isn't one.
+            new ChoreLog { TrackedTime = NewYorkTime(12, 7, 10), Skipped = true },
             new ChoreLog { TrackedTime = null },
         };
 
-        ChoreSchedule.LastCompletionUtc(log).Should().Be(done);
-        ChoreSchedule.LastCompletionUtc([]).Should().BeNull();
-        ChoreSchedule.LastCompletionUtc(null).Should().BeNull();
+        ChoreSchedule.LastOccurrenceUtc(log).Should().Be(done);
+        ChoreSchedule.LastOccurrenceUtc([]).Should().BeNull();
+        ChoreSchedule.LastOccurrenceUtc(null).Should().BeNull();
+    }
+
+    [Fact]
+    public void A_skip_counts_as_the_last_occurrence_from_the_occurrence_it_was_for()
+    {
+        var skipped = NewYorkTime(12, 9, 0);
+        var log = new[]
+        {
+            new ChoreLog { TrackedTime = NewYorkTime(12, 8, 10) },
+            new ChoreLog { ScheduledExecutionTime = skipped, Skipped = true },
+        };
+
+        ChoreSchedule.LastOccurrenceUtc(log).Should().Be(skipped);
+    }
+
+    public static TheoryData<string, int?, DateOnly, DateOnly> SkippedOccurrences => new()
+    {
+        // Period type, period days, the occurrence skipped, and when it's due next.
+        { "daily", null, new DateOnly(2026, 12, 9), new DateOnly(2026, 12, 10) },
+        { "weekly", (int)DayOfWeek.Wednesday, new DateOnly(2026, 12, 9), new DateOnly(2026, 12, 16) },
+        { "monthly", 9, new DateOnly(2026, 12, 9), new DateOnly(2027, 1, 9) },
+        { "dynamic-regular", 3, new DateOnly(2026, 12, 9), new DateOnly(2026, 12, 12) },
+    };
+
+    [Theory]
+    [MemberData(nameof(SkippedOccurrences))]
+    public void A_skipped_occurrence_moves_the_due_date_on_as_a_completion_would(
+        string periodType, int? periodDays, DateOnly skipped, DateOnly expected)
+    {
+        var chore = Chore(periodType, periodDays);
+        var skip = new ChoreLog
+        {
+            Skipped = true,
+            ScheduledExecutionTime = NewYorkTime(skipped.Month, skipped.Day, 0, year: skipped.Year)
+        };
+        var now = NewYorkTime(12, 9, 12);
+
+        var afterSkip = Next(chore, ChoreSchedule.LastOccurrenceUtc([skip]), now)!;
+        var afterCompletion = Next(chore, NewYorkTime(skipped.Month, skipped.Day, 12, year: skipped.Year), now)!;
+
+        afterSkip.DueDate.Should().Be(expected);
+        afterSkip.DueDate.Should().Be(afterCompletion.DueDate);
+        afterSkip.IsOverdue(now).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Undoing_a_skip_puts_the_due_date_back()
+    {
+        var chore = Chore("daily");
+        var undoneSkip = new ChoreLog { Skipped = true, Undone = true, ScheduledExecutionTime = NewYorkTime(12, 9, 0) };
+        var now = NewYorkTime(12, 9, 12);
+
+        Next(chore, ChoreSchedule.LastOccurrenceUtc([undoneSkip]), now)!
+            .DueDate.Should().Be(new DateOnly(2026, 12, 9));
+    }
+
+    [Fact]
+    public void A_date_at_the_edge_of_the_calendar_has_no_due_date_rather_than_throwing()
+    {
+        var now = NewYorkTime(12, 9, 12);
+
+        foreach (var periodType in new[] { "daily", "weekly", "monthly", "dynamic-regular" })
+        {
+            var chore = Chore(periodType, periodType == "dynamic-regular" ? 3 : null);
+
+            Next(chore, DateTime.MaxValue, now).Should().BeNull();
+            Next(chore, DateTime.MaxValue, now, Auckland).Should().BeNull();
+        }
+
+        Next(Chore("daily", startUtc: DateTime.MinValue, rollover: true), null, now, Auckland)!
+            .DueDate.Should().Be(new DateOnly(2026, 12, 10), "a start date long past rolls over to today");
+
+        // The first day of the calendar is before UTC's in New York: there's no instant to be due at.
+        foreach (var zone in new[] { NewYork, Auckland })
+        {
+            var act = () => Next(Chore("daily", startUtc: DateTime.MinValue), null, now, zone);
+            act.Should().NotThrow();
+            var withTime = () => Next(Chore("manually", startUtc: DateTime.MinValue, dueTime: new TimeOnly(0, 30)), null, now, zone);
+            withTime.Should().NotThrow();
+        }
+    }
+
+    [Fact]
+    public void A_skipped_one_off_has_nothing_left_to_do()
+    {
+        var chore = Chore("manually", startUtc: NewYorkTime(12, 9, 18), dueTime: new TimeOnly(18, 0));
+        var skip = new ChoreLog { Skipped = true, ScheduledExecutionTime = NewYorkTime(12, 9, 18) };
+
+        Next(chore, ChoreSchedule.LastOccurrenceUtc([skip]), NewYorkTime(12, 9, 12)).Should().BeNull();
     }
 }

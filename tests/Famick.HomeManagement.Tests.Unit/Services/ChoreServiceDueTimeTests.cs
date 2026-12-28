@@ -32,7 +32,7 @@ public class ChoreServiceDueTimeTests : IDisposable
         _db = new HomeManagementDbContext(options, tenantProvider);
         _db.Tenants.Add(new Tenant { Id = TenantId, Name = "Test Home", TimeZoneId = "America/New_York" });
         _db.SaveChanges();
-        _service = new ChoreService(_db, NullLogger<ChoreService>.Instance);
+        _service = new ChoreService(_db, tenantProvider, NullLogger<ChoreService>.Instance);
     }
 
     public void Dispose() => _db.Dispose();
