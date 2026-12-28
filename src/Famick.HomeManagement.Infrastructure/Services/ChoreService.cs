@@ -76,6 +76,7 @@ public class ChoreService : IChoreService
         var lastExecution = await GetLastExecutionTimeAsync(id, cancellationToken);
         var choreDto = ChoreMapper.ToDto(chore);
         ApplyNextDue(choreDto, await NextDueAsync(chore, lastExecution, cancellationToken));
+        choreDto.ReferencedUsers = await GetReferencedUsersAsync(chore, cancellationToken);
 
         return choreDto;
     }
@@ -598,6 +599,29 @@ public class ChoreService : IChoreService
         var timeZone = HouseholdTimeZone.Resolve(timeZoneId);
         _timeZones[tenantId] = timeZone;
         return timeZone;
+    }
+
+    /// <summary>
+    /// The names of the users a chore refers to, from the chore's own household and including
+    /// deactivated users, who are left out of the member list but can still be assigned.
+    /// </summary>
+    private async Task<List<ChoreUserDto>> GetReferencedUsersAsync(Chore chore, CancellationToken cancellationToken)
+    {
+        var ids = ParseAssignmentConfig(chore.AssignmentConfig?.Trim('"'));
+        if (chore.NextExecutionAssignedToUserId is { } next)
+            ids.Add(next);
+        if (ids.Count == 0)
+            return new List<ChoreUserDto>();
+
+        var distinct = ids.Distinct().ToList();
+        var users = await _context.Users
+            .Where(u => u.TenantId == chore.TenantId && distinct.Contains(u.Id))
+            .Select(u => new { u.Id, u.FirstName, u.LastName })
+            .ToListAsync(cancellationToken);
+
+        return users
+            .Select(u => new ChoreUserDto { UserId = u.Id, DisplayName = $"{u.FirstName} {u.LastName}".Trim() })
+            .ToList();
     }
 
     private List<Guid> ParseAssignmentConfig(string? config)

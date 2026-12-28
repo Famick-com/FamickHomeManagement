@@ -39,4 +39,12 @@ public class ChoreDto
     public decimal? ProductAmount { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
+
+    /// <summary>
+    /// The names of the household users the chore refers to (its rotation or assignee, and who's
+    /// next), deactivated ones included, so a form can name someone no longer in the member list.
+    /// A user who has been deleted has no entry. Filled in only when a single chore is read (GET by
+    /// id); create, update and list responses leave it empty.
+    /// </summary>
+    public List<ChoreUserDto> ReferencedUsers { get; set; } = new();
 }

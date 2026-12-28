@@ -1197,6 +1197,7 @@
     "rollover": "Rollover missed executions",
     "rolloverHelp": "If missed, moves to today instead of showing as overdue",
     "formerMember": "Former member",
+    "formerMemberNamed": "{0} (former member)",
     "assignment": "Assignment",
     "assignmentType": "Assignment Type",
     "assignmentType.roundRobin": "Round Robin",

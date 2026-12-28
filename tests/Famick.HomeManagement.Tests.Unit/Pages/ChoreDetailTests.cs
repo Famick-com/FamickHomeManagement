@@ -30,6 +30,8 @@ public class ChoreDetailTests
     {
         var localizer = new Mock<ILocalizer>();
         localizer.Setup(l => l[It.IsAny<string>()]).Returns((string key) => key);
+        localizer.Setup(l => l["chores.formerMemberNamed", It.IsAny<object[]>()])
+            .Returns((string _, object[] args) => $"{args[0]} (former member)");
 
         Inject("ApiClient", _api.Object);
         Inject("L", localizer.Object);
@@ -116,6 +118,30 @@ public class ChoreDetailTests
             .Which.DisplayName.Should().Be("chores.formerMember");
         Get<List<ChoreDetail.MemberItem>>("_users").Should().ContainSingle(u => u.Id == Alice)
             .Which.DisplayName.Should().Be("Alice");
+    }
+
+    [Fact]
+    public async Task Inactive_assignees_are_labelled_with_their_own_names()
+    {
+        var erin = Guid.NewGuid();
+        var deleted = Guid.NewGuid();
+        await LoadAsync(new ChoreDto
+        {
+            Id = Guid.NewGuid(), Name = "Dishes", PeriodType = "daily",
+            AssignmentType = "round-robin", AssignmentConfig = JsonSerializer.Serialize(new[] { Alice, Dave, erin, deleted }),
+            ReferencedUsers =
+            [
+                new ChoreUserDto { UserId = Alice, DisplayName = "Alice" },
+                new ChoreUserDto { UserId = Dave, DisplayName = "Dave Jones" },
+                new ChoreUserDto { UserId = erin, DisplayName = "Erin Brown" },
+            ]
+        });
+
+        var users = Get<List<ChoreDetail.MemberItem>>("_users");
+        users.Single(u => u.Id == Alice).DisplayName.Should().Be("Alice");
+        users.Single(u => u.Id == Dave).DisplayName.Should().Be("Dave Jones (former member)");
+        users.Single(u => u.Id == erin).DisplayName.Should().Be("Erin Brown (former member)");
+        users.Single(u => u.Id == deleted).DisplayName.Should().Be("chores.formerMember");
     }
 
     private sealed class TestNavigationManager : NavigationManager

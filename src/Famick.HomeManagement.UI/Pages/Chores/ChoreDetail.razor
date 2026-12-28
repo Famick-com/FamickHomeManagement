@@ -665,7 +665,8 @@ else
 
     /// <summary>
     /// Gives anyone the chore is still assigned to who isn't an active member a label in the
-    /// pickers, rather than a blank. Their ids stay selected, so saving keeps them.
+    /// pickers, rather than a blank: their name from the chore, or a plain label for a user who
+    /// has been deleted. Their ids stay selected, so saving keeps them.
     /// </summary>
     private void AddFormerMembers()
     {
@@ -675,7 +676,14 @@ else
 
         foreach (var id in assigned.Distinct().Where(id => _users.All(u => u.Id != id)).ToList())
         {
-            _users.Add(new MemberItem { Id = id, DisplayName = L["chores.formerMember"] });
+            var name = _chore?.ReferencedUsers.FirstOrDefault(u => u.UserId == id)?.DisplayName;
+            _users.Add(new MemberItem
+            {
+                Id = id,
+                DisplayName = string.IsNullOrWhiteSpace(name)
+                    ? L["chores.formerMember"]
+                    : L["chores.formerMemberNamed", name]
+            });
         }
     }
 
