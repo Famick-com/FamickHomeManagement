@@ -1,3 +1,4 @@
+using System.Globalization;
 using Famick.HomeManagement.Core.DTOs.MealPlanner;
 using Famick.HomeManagement.Core.DTOs.ShoppingLists;
 using Famick.HomeManagement.Core.Interfaces;
@@ -224,7 +225,21 @@ public class MealPlanService : IMealPlanService
     /// checked. Nothing is added to a list, so the request's list id isn't needed or read.
     /// </summary>
     public async Task<ShoppingListPreviewDto> GenerateShoppingListAsync(
-        Guid planId, GenerateShoppingListRequest request, CancellationToken ct = default)
+        Guid planId, GenerateShoppingListRequest request, CancellationToken ct = default) =>
+        (await BuildShoppingListAsync(planId, ct)).Preview;
+
+    // A batch that leaves less than this of a line has covered it: the rest is rounding from
+    // converting units. A line no batch covers is needed however small it is.
+    private const decimal AmountTolerance = 0.001m;
+
+    /// <summary>
+    /// A product line of the week's shopping, after batch coverage: in the product's stock unit, or
+    /// in a unit that doesn't convert to it.
+    /// </summary>
+    private sealed record ShoppingLine(Guid ProductId, Product Product, bool InStockUnit, decimal Quantity, string? UnitName);
+
+    private async Task<(ShoppingListPreviewDto Preview, List<ShoppingLine> Lines, Dictionary<Guid, decimal> Stock, HashSet<string> UnitNames)> BuildShoppingListAsync(
+        Guid planId, CancellationToken ct)
     {
         // Load plan with entries, meals, items, products, batch cook data
         var plan = await _context.MealPlans
@@ -265,159 +280,188 @@ public class MealPlanService : IMealPlanService
 
         var preview = new ShoppingListPreviewDto();
 
+        // A product's amounts are counted in its stock unit where they convert, so a recipe's cups
+        // and a meal's grams of flour add up. One in a unit that doesn't convert is a line of its
+        // own: two units with no conversion between them can't be added.
+        var units = await _context.QuantityUnits
+            .AsNoTracking()
+            .ToDictionaryAsync(u => u.Id, ct);
+        IEnumerable<(Guid ProductId, decimal Quantity, Guid? UnitId, Product? Product, string? UnitName)> Lines(Meal meal) =>
+            MealProductLines(meal).Select(l => InStockUnit(l, units));
+
         // 1. Calculate total demand from ALL entries with meals (including from-batch entries)
-        var demand = new Dictionary<Guid, (decimal Quantity, string ProductName, string? UnitName)>();
+        var demand = new Dictionary<(Guid ProductId, Guid? UnitId), (decimal Quantity, Product Product, string? UnitName)>();
         var untrackedItems = new HashSet<string>();
 
         foreach (var entry in plan.Entries.Where(e => e.MealId.HasValue && e.Meal != null))
         {
+            foreach (var line in Lines(entry.Meal!))
+            {
+                if (line.Product == null) continue;
+
+                var key = (line.ProductId, line.UnitId);
+                if (demand.TryGetValue(key, out var existing))
+                    demand[key] = (existing.Quantity + line.Quantity, existing.Product, existing.UnitName);
+                else
+                    demand[key] = (line.Quantity, line.Product, line.UnitName);
+            }
+
             foreach (var item in entry.Meal!.Items)
             {
-                if (item.ItemType == Domain.Enums.MealItemType.Product && item.ProductId.HasValue && item.Product != null)
-                {
-                    var qty = item.ProductQuantity ?? 1;
-                    if (demand.TryGetValue(item.ProductId.Value, out var existing))
-                        demand[item.ProductId.Value] = (existing.Quantity + qty, existing.ProductName, existing.UnitName);
-                    else
-                        demand[item.ProductId.Value] = (qty, item.Product.Name, item.ProductQuantityUnit?.Name);
-                }
-                else if (item.ItemType == Domain.Enums.MealItemType.Recipe && item.Recipe != null)
-                {
-                    // Resolve recipe ingredients via RecipeStep -> RecipePosition (Ingredients)
-                    foreach (var step in item.Recipe.Steps)
-                    {
-                        foreach (var ingredient in step.Ingredients)
-                        {
-                            // A line that isn't linked to a product has nothing to shop for.
-                            if (ingredient.ProductId is { } productId && ingredient.Product != null)
-                            {
-                                var qty = ingredient.Amount;
-                                if (demand.TryGetValue(productId, out var existing))
-                                    demand[productId] = (existing.Quantity + qty, existing.ProductName, existing.UnitName);
-                                else
-                                    demand[productId] = (qty, ingredient.Product.Name, ingredient.QuantityUnit?.Name);
-                            }
-                        }
-                    }
-                }
-                else if (item.ItemType == Domain.Enums.MealItemType.Freetext && !string.IsNullOrEmpty(item.FreetextDescription))
+                if (item.ItemType == Domain.Enums.MealItemType.Freetext && !string.IsNullOrEmpty(item.FreetextDescription))
                 {
                     untrackedItems.Add(item.FreetextDescription);
                 }
             }
         }
 
-        // 2. Calculate batch coverage
-        var coverage = new Dictionary<Guid, (decimal Quantity, string SourceDescription)>();
+        // 2. Calculate batch coverage, entry by entry: what a batch covers for an entry is capped at
+        // what that entry needs, so a whole-meal link and an ingredient-level link to the same
+        // product don't cover it twice.
+        var coverage = new Dictionary<(Guid ProductId, Guid? UnitId), (decimal Quantity, string SourceDescription)>();
 
-        // 2a. OLD whole-meal links (BatchSourceEntryId): overlapping products deducted
-        foreach (var depEntry in plan.Entries.Where(e => e.BatchSourceEntryId.HasValue && e.Meal != null))
+        foreach (var entry in plan.Entries.Where(e => e.Meal != null))
         {
-            var sourceEntry = plan.Entries.FirstOrDefault(e => e.Id == depEntry.BatchSourceEntryId);
-            if (sourceEntry?.Meal == null) continue;
+            var needs = Lines(entry.Meal!)
+                .GroupBy(l => (l.ProductId, l.UnitId))
+                .ToDictionary(g => g.Key, g => g.Sum(l => l.Quantity));
+            if (needs.Count == 0) continue;
 
-            var sourceProductIds = sourceEntry.Meal.Items
-                .Where(i => i.ItemType == Domain.Enums.MealItemType.Product && i.ProductId.HasValue)
-                .Select(i => i.ProductId!.Value)
-                .ToHashSet();
-
-            foreach (var item in depEntry.Meal!.Items)
+            var covered = new Dictionary<(Guid ProductId, Guid? UnitId), (decimal Quantity, string SourceDescription)>();
+            void Cover((Guid ProductId, Guid? UnitId) key, decimal qty, string desc)
             {
-                if (item.ItemType == Domain.Enums.MealItemType.Product && item.ProductId.HasValue && sourceProductIds.Contains(item.ProductId.Value))
-                {
-                    var qty = item.ProductQuantity ?? 1;
-                    var dayName = GetDayName(sourceEntry.DayOfWeek);
-                    var desc = $"{dayName}'s {sourceEntry.Meal.Name}";
-
-                    if (coverage.TryGetValue(item.ProductId.Value, out var existing))
-                        coverage[item.ProductId.Value] = (existing.Quantity + qty, existing.SourceDescription);
-                    else
-                        coverage[item.ProductId.Value] = (qty, desc);
-                }
+                if (qty <= 0 || !needs.TryGetValue(key, out var need)) return;
+                covered[key] = covered.TryGetValue(key, out var already)
+                    ? (Math.Min(need, already.Quantity + qty), already.SourceDescription)
+                    : (Math.Min(need, qty), desc);
             }
-        }
 
-        // 2b. NEW ingredient-level links (BatchCookItemUsage)
-        foreach (var entry in plan.Entries)
-        {
+            // 2a. OLD whole-meal links (BatchSourceEntryId): what this meal shares with the source
+            // meal is covered, whether a product item or a recipe's ingredient
+            var sourceEntry = entry.BatchSourceEntryId.HasValue
+                ? plan.Entries.FirstOrDefault(e => e.Id == entry.BatchSourceEntryId)
+                : null;
+            if (sourceEntry?.Meal != null)
+            {
+                var sourceProductIds = Lines(sourceEntry.Meal)
+                    .Select(l => l.ProductId)
+                    .ToHashSet();
+                var desc = $"{GetDayName(sourceEntry.DayOfWeek)}'s {sourceEntry.Meal.Name}";
+
+                foreach (var (key, need) in needs.Where(n => sourceProductIds.Contains(n.Key.ProductId)))
+                    Cover(key, need, desc);
+            }
+
+            // 2b. NEW ingredient-level links (BatchCookItemUsage)
             foreach (var usage in entry.BatchCookItemUsages)
             {
                 var bci = usage.BatchCookItem;
                 if (bci?.Product == null) continue;
 
-                // Determine quantity: explicit or auto from meal's product quantity
-                decimal qty;
+                var batchSource = plan.Entries.FirstOrDefault(e => e.Id == bci.SourceEntryId);
+                var desc = $"{GetDayName(batchSource?.DayOfWeek ?? 0)}'s {batchSource?.Meal?.Name ?? "batch"}";
+                var productNeeds = needs.Keys.Where(k => k.ProductId == bci.ProductId).ToList();
+
                 if (usage.QuantityUsed.HasValue)
                 {
-                    qty = usage.QuantityUsed.Value;
+                    // An amount given is in the batch's unit, converted as the meal's lines are, and
+                    // covers the line in that unit. With no such line it covers nothing: an amount in
+                    // one unit can't be taken off a line in another it doesn't convert to.
+                    var used = InStockUnit((bci.ProductId, usage.QuantityUsed.Value, bci.QuantityUnitId, bci.Product, null), units);
+                    var key = (bci.ProductId, used.UnitId);
+                    if (needs.ContainsKey(key))
+                        Cover(key, used.Quantity, desc);
                 }
                 else
                 {
-                    // Auto: find the product in the dependent entry's meal
-                    qty = entry.Meal?.Items
-                        .Where(i => i.ProductId == bci.ProductId && i.ItemType == Domain.Enums.MealItemType.Product)
-                        .Sum(i => i.ProductQuantity ?? 1) ?? 0;
+                    // Auto: what the meal calls for, as an item or an ingredient
+                    foreach (var key in productNeeds)
+                        Cover(key, needs[key], desc);
                 }
+            }
 
-                if (qty <= 0) continue;
-
-                var sourceEntry = plan.Entries.FirstOrDefault(e => e.Id == bci.SourceEntryId);
-                var dayName = GetDayName(sourceEntry?.DayOfWeek ?? 0);
-                var desc = $"{dayName}'s {sourceEntry?.Meal?.Name ?? "batch"}";
-
-                if (coverage.TryGetValue(bci.ProductId, out var existing))
-                    coverage[bci.ProductId] = (existing.Quantity + qty, existing.SourceDescription);
-                else
-                    coverage[bci.ProductId] = (qty, desc);
+            foreach (var (key, (qty, desc)) in covered)
+            {
+                coverage[key] = coverage.TryGetValue(key, out var existing)
+                    ? (existing.Quantity + qty, existing.SourceDescription)
+                    : (qty, desc);
             }
         }
 
-        // 3. Effective demand = demand - coverage (floor at 0)
-        foreach (var (productId, (totalQty, productName, unitName)) in demand)
-        {
-            var coveredQty = coverage.TryGetValue(productId, out var cov) ? cov.Quantity : 0m;
-            var effectiveQty = Math.Max(0, totalQty - coveredQty);
+        // 3. Effective demand = demand - coverage (floor at 0), rounded once summed so converted
+        // amounts don't leave a ten-thousandth to buy
+        var stockByProduct = new Dictionary<Guid, decimal>();
+        var lines = new List<ShoppingLine>();
 
-            if (effectiveQty <= 0)
+        foreach (var ((productId, unitId), (summed, product, unitName)) in demand)
+        {
+            var key = (productId, unitId);
+            var totalQty = ProductUnits.Tidy(summed);
+            var covered = coverage.TryGetValue(key, out var cov);
+            var coveredQty = covered ? ProductUnits.Tidy(cov.Quantity) : 0m;
+            var effectiveQty = ProductUnits.Tidy(Math.Max(0, totalQty - coveredQty));
+
+            // Too little to show once rounded: nothing is needed
+            if (totalQty <= 0) continue;
+
+            if (effectiveQty <= 0 || (coveredQty > 0 && effectiveQty < AmountTolerance))
             {
                 // Fully covered by batch
                 preview.BatchCoveredItems.Add(new ShoppingListPreviewItemDto
                 {
                     ProductId = productId,
-                    ProductName = productName,
+                    ProductName = product.Name,
                     Quantity = totalQty,
                     QuantityUnitName = unitName,
                     BatchCoveredQuantity = coveredQty,
-                    BatchSourceDescription = coverage.TryGetValue(productId, out var c) ? c.SourceDescription : null
+                    BatchSourceDescription = covered ? cov.SourceDescription : null
                 });
                 continue;
             }
 
-            // Check stock
-            var stock = await _context.Stock
-                .Where(s => s.ProductId == productId)
-                .SumAsync(s => s.Amount, ct);
+            // Stock is kept in the stock unit, so only a line in that unit can be checked against
+            // it. A line in a unit that doesn't convert is needed in full.
+            var inStockUnit = unitId == product.QuantityUnitIdStock;
+            decimal? stock = null;
+            if (inStockUnit)
+            {
+                if (!stockByProduct.TryGetValue(productId, out var amount))
+                {
+                    amount = await _context.Stock
+                        .Where(s => s.ProductId == productId)
+                        .SumAsync(s => s.Amount, ct);
+                    stockByProduct[productId] = amount;
+                }
+                stock = amount;
+            }
 
             var previewItem = new ShoppingListPreviewItemDto
             {
                 ProductId = productId,
-                ProductName = productName,
+                ProductName = product.Name,
                 Quantity = effectiveQty,
                 QuantityUnitName = unitName,
                 CurrentStock = stock,
                 BatchCoveredQuantity = coveredQty > 0 ? coveredQty : null,
-                BatchSourceDescription = coveredQty > 0 && coverage.TryGetValue(productId, out var cd) ? cd.SourceDescription : null
+                BatchSourceDescription = coveredQty > 0 ? cov.SourceDescription : null
             };
 
-            if (stock >= effectiveQty)
+            // What stock falls short by no more than rounding left from earlier use isn't short
+            if (stock >= effectiveQty || (stock > 0 && effectiveQty - stock <= AmountTolerance))
                 preview.InStockItems.Add(previewItem);
             else
                 preview.NeededItems.Add(previewItem);
+
+            lines.Add(new ShoppingLine(productId, product, inStockUnit, effectiveQty, NoteUnit(unitName)));
         }
 
         preview.UntrackedItems = untrackedItems.ToList();
 
-        return preview;
+        var unitNames = units.Values
+            .Select(u => NoteUnit(u.Name))
+            .Where(name => name.Length > 0)
+            .ToHashSet(StringComparer.Ordinal);
+        return (preview, lines, stockByProduct, unitNames);
     }
 
     /// <summary>
@@ -431,31 +475,67 @@ public class MealPlanService : IMealPlanService
         var list = await _shoppingListService.GetListByIdAsync(request.ShoppingListId, includeItems: true, ct)
             ?? throw new KeyNotFoundException($"Shopping list with ID {request.ShoppingListId} not found");
 
-        var preview = await GenerateShoppingListAsync(planId, request, ct);
+        var (_, lines, stockByProduct, unitNames) = await BuildShoppingListAsync(planId, ct);
 
-        var toBuy = request.IncludeInStock
-            ? preview.NeededItems.Concat(preview.InStockItems).Select(i => (i.ProductId, Amount: i.Quantity))
-            : preview.NeededItems.Select(i => (i.ProductId, Amount: i.Quantity - (i.CurrentStock ?? 0)));
+        // One list item per product, in its purchase unit and rounded up to whole ones, as a
+        // recipe's missing ingredients are added; stock comes off the stock-unit line. A line in a
+        // unit that doesn't convert can't be counted in purchase units, so the item's note names
+        // it instead, and a product with only such lines is one to buy.
+        var toBuy = lines
+            .GroupBy(l => l.ProductId)
+            .Select(g =>
+            {
+                var product = g.First().Product;
+                var stockNeed = g.Where(l => l.InStockUnit).Sum(l => l.Quantity);
+                var stock = stockByProduct.GetValueOrDefault(g.Key);
+                if (!request.IncludeInStock && stock > 0)
+                {
+                    // A shortfall no bigger than rounding left from earlier use buys nothing
+                    stockNeed -= stock;
+                    if (stockNeed <= AmountTolerance)
+                        stockNeed = 0;
+                }
+                var purchase = stockNeed > 0 ? ProductUnits.ToPurchaseToBuy(product, stockNeed) : 0m;
+
+                var others = g.Where(l => !l.InStockUnit)
+                    .Select(l => $"{l.Quantity.ToString("0.####", CultureInfo.InvariantCulture)} {l.UnitName}".TrimEnd())
+                    .ToList();
+                var note = others.Count == 0 ? null
+                    : (purchase > 0 ? AlsoNote : NeedsNote) + string.Join(", ", others);
+                var amount = purchase > 0 ? purchase : others.Count > 0 ? 1m : 0m;
+                return (Id: g.Key, Amount: ProductUnits.Tidy(amount), Note: note);
+            });
 
         var result = new MealPlanShoppingListResultDto { ShoppingListId = list.Id };
-        foreach (var (productId, amount) in toBuy)
+        foreach (var (id, amount, note) in toBuy)
         {
-            if (productId is not { } id || amount <= 0)
+            var openItems = list.Items.Where(i => i.ProductId == id && !i.IsPurchased).ToList();
+            var openItem = openItems.FirstOrDefault();
+            var itemNote = WithNote(openItem?.Note, note, unitNames);
+
+            if (amount <= 0)
+            {
+                // Nothing to buy any more, but a note Famick wrote for it earlier no longer holds
+                if (openItem != null && itemNote != openItem.Note)
+                    await UpdateNoteAsync(openItem, itemNote, ct);
                 continue;
+            }
 
             // What is on the list and not yet bought already covers part of it, so adding the same
             // week twice adds nothing the second time. What's left is read as the list shows it, so
             // a parent product's child check-offs count as bought.
-            var openItems = list.Items.Where(i => i.ProductId == id && !i.IsPurchased).ToList();
             var onList = openItems.Sum(i => Math.Max(i.RemainingQuantity, 0m));
             var toAdd = amount - onList;
+
             if (toAdd <= 0)
             {
+                // Enough is on the list; only a note that changed is updated
+                if (openItem != null && itemNote != openItem.Note)
+                    await UpdateNoteAsync(openItem, itemNote, ct);
                 result.AlreadyOnListCount++;
                 continue;
             }
 
-            var openItem = openItems.FirstOrDefault();
             if (openItem != null)
             {
                 // From what was bought, if more than the amount, so an over-bought item's extra
@@ -464,7 +544,7 @@ public class MealPlanService : IMealPlanService
                 await _shoppingListService.UpdateItemAsync(openItem.Id, new UpdateShoppingListItemRequest
                 {
                     Amount = Math.Max(openItem.Amount, bought) + toAdd,
-                    Note = openItem.Note
+                    Note = itemNote
                 }, ct);
             }
             else
@@ -472,7 +552,8 @@ public class MealPlanService : IMealPlanService
                 await _shoppingListService.AddItemAsync(list.Id, new AddShoppingListItemRequest
                 {
                     ProductId = id,
-                    Amount = toAdd
+                    Amount = toAdd,
+                    Note = note
                 }, ct);
             }
 
@@ -484,6 +565,13 @@ public class MealPlanService : IMealPlanService
 
         return result;
     }
+
+    private Task UpdateNoteAsync(ShoppingListItemDto item, string? note, CancellationToken ct) =>
+        _shoppingListService.UpdateItemAsync(item.Id, new UpdateShoppingListItemRequest
+        {
+            Amount = item.Amount,
+            Note = note
+        }, ct);
 
     public async Task<MealPlanNutritionDto> GetNutritionAsync(Guid planId, CancellationToken ct = default)
     {
@@ -909,6 +997,101 @@ public class MealPlanService : IMealPlanService
     #endregion
 
     #region Private Helpers
+
+    // What starts a note Famick writes for lines it can't count in purchase units: "also 2 Cup"
+    // beside an amount to buy, or "needs 2 Cup" when those lines are all there is
+    private const string AlsoNote = "also ";
+    private const string NeedsNote = "needs ";
+
+    /// <summary>
+    /// A list item's note with <paramref name="addition"/>, the quantities Famick writes for lines
+    /// it can't count in purchase units, in place of any it wrote before: adding the week again
+    /// after a change doesn't leave two, and one no longer needed goes. The note's own
+    /// "; "-separated parts are kept as they are.
+    /// </summary>
+    private static string? WithNote(string? existing, string? addition, HashSet<string> unitNames)
+    {
+        if (string.IsNullOrWhiteSpace(existing)) return addition ?? existing;
+
+        var segments = existing.Split("; ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        bool Generated(string segment) => IsGeneratedNote(segment, unitNames);
+        if (addition == null && !segments.Any(Generated)) return existing;
+
+        var kept = segments.Where(segment => !Generated(segment)).ToList();
+        if (addition != null) kept.Add(addition);
+        return kept.Count == 0 ? null : string.Join("; ", kept);
+    }
+
+    /// <summary>
+    /// Whether a note segment is one Famick wrote: <see cref="AlsoNote"/> or <see cref="NeedsNote"/>
+    /// and then only quantities in the household's own units, as "also 2 Cup, 1 Handful".
+    /// Anything else, "3 Cup", "needs 3 eggs" or "also 2 bags of basmati" included, is someone's own.
+    /// </summary>
+    private static bool IsGeneratedNote(string segment, HashSet<string> unitNames)
+    {
+        var prefix = segment.StartsWith(AlsoNote, StringComparison.Ordinal) ? AlsoNote
+            : segment.StartsWith(NeedsNote, StringComparison.Ordinal) ? NeedsNote
+            : null;
+        if (prefix == null) return false;
+
+        return segment[prefix.Length..].Split(", ").All(part =>
+        {
+            var space = part.IndexOf(' ');
+            return space > 0
+                && decimal.TryParse(part[..space], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out _)
+                && unitNames.Contains(part[(space + 1)..]);
+        });
+    }
+
+    /// <summary>
+    /// A unit's name as a note gives it: without the commas and semicolons that separate a note's
+    /// parts.
+    /// </summary>
+    private static string NoteUnit(string? name) =>
+        (name ?? string.Empty).Replace(",", string.Empty).Replace(";", string.Empty).Trim();
+
+    /// <summary>
+    /// A meal line in its product's stock unit, when its own unit converts to it. One that doesn't
+    /// convert, or whose product isn't loaded, is left as it is.
+    /// </summary>
+    private static (Guid ProductId, decimal Quantity, Guid? UnitId, Product? Product, string? UnitName) InStockUnit(
+        (Guid ProductId, decimal Quantity, Guid? UnitId, Product? Product, string? UnitName) line,
+        IReadOnlyDictionary<Guid, QuantityUnit> units)
+    {
+        if (line.Product is not { } product || line.UnitId == product.QuantityUnitIdStock)
+            return line;
+        if (ProductUnits.ToStock(product, line.UnitId, line.Quantity, units) is not { } inStock)
+            return line;
+
+        var stockUnitName = units.TryGetValue(product.QuantityUnitIdStock, out var stockUnit) ? stockUnit.Name : line.UnitName;
+        return (line.ProductId, inStock, product.QuantityUnitIdStock, product, stockUnitName);
+    }
+
+    /// <summary>
+    /// The products a meal uses and how much of each: its product items, and the ingredients of
+    /// its recipes. A recipe line that isn't linked to a product has nothing to shop for, so it
+    /// isn't one. Reads the meal's items with their products and units, and their recipes' steps
+    /// and ingredients, as loaded.
+    /// </summary>
+    private static IEnumerable<(Guid ProductId, decimal Quantity, Guid? UnitId, Product? Product, string? UnitName)> MealProductLines(Meal meal)
+    {
+        foreach (var item in meal.Items)
+        {
+            if (item.ItemType == Domain.Enums.MealItemType.Product && item.ProductId is { } productId)
+            {
+                yield return (productId, item.ProductQuantity ?? 1, item.ProductQuantityUnitId, item.Product, item.ProductQuantityUnit?.Name);
+            }
+            else if (item.ItemType == Domain.Enums.MealItemType.Recipe && item.Recipe != null)
+            {
+                // RecipeStep -> RecipePosition (Ingredients)
+                foreach (var ingredient in item.Recipe.Steps.SelectMany(s => s.Ingredients))
+                {
+                    if (ingredient.ProductId is { } ingredientProductId)
+                        yield return (ingredientProductId, ingredient.Amount, ingredient.QuantityUnitId, ingredient.Product, ingredient.QuantityUnit?.Name);
+                }
+            }
+        }
+    }
 
     private IQueryable<MealPlan> GetPlanWithIncludes()
     {

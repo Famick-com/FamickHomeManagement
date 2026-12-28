@@ -47,32 +47,36 @@ else
 
         <MudDivider Class="my-4" />
 
-        @switch (CurrentTodo.TaskType)
+        @* A save finishes on the task it started on, even if Skip moved on meanwhile *@
+        @{ var todo = CurrentTodo; }
+        @switch (todo.TaskType)
         {
             case TaskType.Inventory:
-                <InventoryTodoEditor Todo="@CurrentTodo" OnSaved="HandleSaved" />
+                <InventoryTodoEditor Todo="@todo" OnSaved="@(() => HandleSaved(todo))" />
                 break;
             case TaskType.Product:
                 @* RelatedEntityId may be null for new products from shopping *@
-                <ProductDetail Id="@CurrentTodo.RelatedEntityId"
+                @* Keyed by the product, so one made here reloads as that product *@
+                <ProductDetail @key="ProductDetailKey"
+                               Id="@todo.RelatedEntityId"
                                SuppressNavigation="true"
-                               OnSaveComplete="HandleProductSaved" />
+                               OnSaveComplete="@((Guid productId) => HandleProductSaved(todo, productId))" />
                 break;
             case TaskType.Equipment:
-                @if (CurrentTodo.RelatedEntityId.HasValue)
+                @if (todo.RelatedEntityId.HasValue)
                 {
-                    <EquipmentDetail Id="@CurrentTodo.RelatedEntityId"
+                    <EquipmentDetail Id="@todo.RelatedEntityId"
                                      SuppressNavigation="true"
-                                     OnSaveComplete="HandleEquipmentSaved" />
+                                     OnSaveComplete="@((Guid _) => HandleSaved(todo))" />
                 }
                 else
                 {
                     <MudAlert Severity="Severity.Warning">@L["todos.noRelatedEntity"]</MudAlert>
-                    <OtherTodoEditor Todo="@CurrentTodo" OnSaved="HandleSaved" />
+                    <OtherTodoEditor Todo="@todo" OnSaved="@(() => HandleSaved(todo))" />
                 }
                 break;
             default:
-                <OtherTodoEditor Todo="@CurrentTodo" OnSaved="HandleSaved" />
+                <OtherTodoEditor Todo="@todo" OnSaved="@(() => HandleSaved(todo))" />
                 break;
         }
 
@@ -92,8 +96,11 @@ else
     private bool _allCompleted = false;
     private int _completedCount = 0;
     private List<Guid> _completedTodoIds = new();
+    private readonly HashSet<Guid> _completing = new();
 
     private TodoItemDto CurrentTodo => _todos[_currentIndex];
+
+    private string ProductDetailKey => $"{CurrentTodo.Id}:{CurrentTodo.RelatedEntityId}";
 
     protected override async Task OnInitializedAsync()
     {
@@ -122,55 +129,71 @@ else
         }
     }
 
-    private async Task HandleSaved()
+    private Task HandleSaved(TodoItemDto todo) => CompleteAsync(todo);
+
+    private Task HandleProductSaved(TodoItemDto todo, Guid productId)
     {
-        await MarkCurrentTodoComplete();
-        AdvanceToNext();
+        // A product made here is the task's from now on, so trying again after a failed complete
+        // edits it rather than making a second one
+        todo.RelatedEntityId ??= productId;
+        return CompleteAsync(todo);
     }
 
-    private async Task HandleProductSaved(Guid productId)
+    /// <summary>
+    /// Marks a task complete and takes it off the list. One that couldn't be, such as a Viewer's,
+    /// says so and stays rather than vanishing until the page is reloaded.
+    /// </summary>
+    private async Task CompleteAsync(TodoItemDto todo)
     {
-        await MarkCurrentTodoComplete();
-        AdvanceToNext();
-    }
-
-    private async Task HandleEquipmentSaved(Guid equipmentId)
-    {
-        await MarkCurrentTodoComplete();
-        AdvanceToNext();
-    }
-
-    private async Task MarkCurrentTodoComplete()
-    {
-        var todoId = CurrentTodo.Id;
+        // A task already done, or being done, isn't done again: a second save would count it twice
+        if (!_todos.Contains(todo) || _completedTodoIds.Contains(todo.Id) || !_completing.Add(todo.Id))
+            return;
 
         try
         {
-            var result = await ApiClient.PutAsync($"api/v1/todoitems/{todoId}/complete");
+            var result = await ApiClient.PutAsync($"api/v1/todoitems/{todo.Id}/complete");
             if (result.IsSuccess)
             {
-                _completedTodoIds.Add(todoId);
+                _completedTodoIds.Add(todo.Id);
                 _completedCount++;
+                Remove(todo);
+                return;
             }
+
+            Snackbar.Add(result.StatusCode == 403
+                ? L["common.viewerNoPermission"]
+                : result.ErrorMessage ?? L["errors.generic"], Severity.Error);
         }
         catch (Exception)
         {
-            // Continue anyway - don't block the user
+            Snackbar.Add(L["errors.generic"], Severity.Error);
+        }
+        finally
+        {
+            _completing.Remove(todo.Id);
         }
     }
 
-    private void AdvanceToNext()
+    /// <summary>
+    /// Takes a completed task off the list, wherever it is now, keeping the one being shown.
+    /// </summary>
+    private void Remove(TodoItemDto todo)
     {
-        // Remove the current todo from the list since it's completed
-        _todos.RemoveAt(_currentIndex);
+        var index = _todos.IndexOf(todo);
+        if (index < 0) return;
+
+        _todos.RemoveAt(index);
 
         if (_todos.Count == 0)
         {
             _allCompleted = true;
         }
-        else if (_currentIndex >= _todos.Count)
+        else
         {
-            _currentIndex = _todos.Count - 1;
+            if (index < _currentIndex)
+                _currentIndex--;
+            if (_currentIndex >= _todos.Count)
+                _currentIndex = _todos.Count - 1;
         }
 
         StateHasChanged();
@@ -204,8 +227,7 @@ else
     private async Task HandleCompleteWithoutChanges()
     {
         // Mark the todo as complete without saving any changes
-        await MarkCurrentTodoComplete();
-        AdvanceToNext();
+        await CompleteAsync(CurrentTodo);
     }
 
     private void GoToDashboard()

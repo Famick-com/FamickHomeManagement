@@ -40,4 +40,8 @@
     <EmbeddedResource Include="Data\SeedData\product-templates.json" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Famick.HomeManagement.Shared.Tests.Unit" />
+  </ItemGroup>
+
 </Project>

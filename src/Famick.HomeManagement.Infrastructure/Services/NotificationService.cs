@@ -6,6 +6,8 @@ using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Configuration;
 using Famick.HomeManagement.Infrastructure.Data;
+using Famick.HomeManagement.Messaging.Interfaces;
+using Famick.HomeManagement.Messaging.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -17,6 +19,7 @@ public class NotificationService : INotificationService
     private readonly ILogger<NotificationService> _logger;
     private readonly bool _householdLinksEnabled;
     private readonly IUserAdvisoryLockService? _userLocks;
+    private readonly bool _canSendSms;
 
     private static readonly TimeSpan UserLockTimeout = TimeSpan.FromSeconds(5);
 
@@ -48,12 +51,15 @@ public class NotificationService : INotificationService
         HomeManagementDbContext db,
         ILogger<NotificationService> logger,
         IMultiTenancyOptions? multiTenancy = null,
-        IUserAdvisoryLockService? userLocks = null)
+        IUserAdvisoryLockService? userLocks = null,
+        ISmsService? sms = null)
     {
         _db = db;
         _logger = logger;
         _householdLinksEnabled = multiTenancy?.IsMultiTenantEnabled ?? false;
         _userLocks = userLocks;
+        // The no-op sender sends nothing, so a server with only that doesn't offer text messages
+        _canSendSms = sms is not null and not NullSmsService;
     }
 
     #region Notifications
@@ -231,7 +237,7 @@ public class NotificationService : INotificationService
                 SmsEnabled = channels.HasFlag(NotificationChannels.Sms) && (pref?.SmsEnabled ?? false),
                 SupportsEmail = channels.HasFlag(NotificationChannels.Email),
                 SupportsInApp = channels.HasFlag(NotificationChannels.InApp),
-                SupportsSms = channels.HasFlag(NotificationChannels.Sms)
+                SupportsSms = _canSendSms && channels.HasFlag(NotificationChannels.Sms)
             });
         }
 

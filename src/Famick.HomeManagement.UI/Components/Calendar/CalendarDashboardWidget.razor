@@ -59,8 +59,14 @@
             var result = await ApiClient.GetAsync<List<CalendarOccurrenceDto>>("api/v1/calendar/upcoming?days=7");
             if (result.IsSuccess && result.Data != null)
             {
-                _events = result.Data.Take(8).ToList();
-                _groupedEvents = _events.GroupBy(e => e.StartTimeUtc.ToLocalTime().Date);
+                // By the day each shows on, so a subscribed all-day event (stored at UTC midnight)
+                // isn't cut ahead of the evening before it
+                _events = result.Data
+                    .OrderBy(CalendarDay.Of)
+                    .ThenBy(e => e.StartTimeUtc)
+                    .Take(8)
+                    .ToList();
+                _groupedEvents = _events.GroupBy(CalendarDay.Of).ToList();
             }
         }
         catch

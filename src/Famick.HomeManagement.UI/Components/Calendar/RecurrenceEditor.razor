@@ -17,11 +17,11 @@
     {
         <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
             <MudText>@L["calendar.recurrence.every"]</MudText>
-            <MudNumericField T="int" @bind-Value="_interval"
+            <MudNumericField T="int" Value="_interval" ValueChanged="OnIntervalChanged"
                              Min="1" Max="365"
                              Variant="Variant.Outlined"
                              Style="max-width: 80px;" />
-            <MudSelect T="string" @bind-Value="_frequency"
+            <MudSelect T="string" Value="_frequency" ValueChanged="OnFrequencyChanged"
                        Variant="Variant.Outlined"
                        Style="max-width: 120px;">
                 <MudSelectItem T="string" Value="@("DAILY")">@L["calendar.recurrence.days"]</MudSelectItem>
@@ -46,22 +46,15 @@
                 }
             </MudStack>
         }
-
-        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
-            <MudCheckBox T="bool" @bind-Value="_hasEndDate" Label="@L["calendar.recurrence.endsOn"]" Dense="true" />
-            @if (_hasEndDate)
-            {
-                <MudDatePicker @bind-Date="EndDate" Variant="Variant.Outlined" Style="max-width: 200px;" />
-            }
-        </MudStack>
     }
-    else if (_selectedPreset != "none")
+
+    @if (_selectedPreset != "none")
     {
         <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
-            <MudCheckBox T="bool" @bind-Value="_hasEndDate" Label="@L["calendar.recurrence.endsOn"]" Dense="true" />
+            <MudCheckBox T="bool" Value="_hasEndDate" ValueChanged="OnHasEndDateChanged" Label="@L["calendar.recurrence.endsOn"]" Dense="true" />
             @if (_hasEndDate)
             {
-                <MudDatePicker @bind-Date="EndDate" Variant="Variant.Outlined" Style="max-width: 200px;" />
+                <MudDatePicker Date="EndDate" DateChanged="OnEndDateChanged" Variant="Variant.Outlined" Style="max-width: 200px;" />
             }
         </MudStack>
     }
@@ -92,8 +85,19 @@
         ("Fri", "FR"), ("Sat", "SA"), ("Sun", "SU")
     };
 
+    // What the controls were last set from or sent. The dialog hands each change straight back, and
+    // re-reading it would turn a Custom rule that matches a preset into that preset mid-edit.
+    private string? _shownRule;
+    private DateTime? _shownEndDate;
+    private bool _parsed;
+
     protected override void OnParametersSet()
     {
+        if (_parsed && RecurrenceRule == _shownRule && EndDate == _shownEndDate) return;
+
+        _parsed = true;
+        _shownRule = RecurrenceRule;
+        _shownEndDate = EndDate;
         ParseRecurrenceRule();
     }
 
@@ -159,13 +163,47 @@
             _ => null
         };
 
+        _shownRule = rule;
         await RecurrenceRuleChanged.InvokeAsync(rule);
+
+        // An event that doesn't repeat has nothing to end
+        if (rule == null)
+            _hasEndDate = false;
 
         if (!_hasEndDate && EndDate.HasValue)
         {
-            EndDate = null;
-            await EndDateChanged.InvokeAsync(null);
+            await SetEndDateAsync(null);
         }
+    }
+
+    private async Task OnIntervalChanged(int interval)
+    {
+        _interval = interval;
+        await BuildAndEmitRule();
+    }
+
+    private async Task OnFrequencyChanged(string frequency)
+    {
+        _frequency = frequency;
+        await BuildAndEmitRule();
+    }
+
+    private async Task OnHasEndDateChanged(bool hasEndDate)
+    {
+        _hasEndDate = hasEndDate;
+        if (!hasEndDate && EndDate.HasValue)
+        {
+            await SetEndDateAsync(null);
+        }
+    }
+
+    private Task OnEndDateChanged(DateTime? endDate) => SetEndDateAsync(endDate);
+
+    private async Task SetEndDateAsync(DateTime? endDate)
+    {
+        EndDate = endDate;
+        _shownEndDate = endDate;
+        await EndDateChanged.InvokeAsync(endDate);
     }
 
     private string BuildCustomRule()

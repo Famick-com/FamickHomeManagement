@@ -2,6 +2,7 @@ using Famick.HomeManagement.Core.DTOs.Calendar;
 using Famick.HomeManagement.Core.Mapping;
 using Famick.HomeManagement.Core.Exceptions;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Core.Scheduling;
 using Famick.HomeManagement.Core.Validators.Calendar;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
@@ -16,15 +17,27 @@ public class CalendarEventService : ICalendarEventService
     private readonly HomeManagementDbContext _context;
     private readonly IFileUrlService _fileUrlService;
     private readonly ILogger<CalendarEventService> _logger;
+    private readonly TimeProvider _time;
 
+    // For DI; the other takes a clock
     public CalendarEventService(
         HomeManagementDbContext context,
         IFileUrlService fileUrlService,
         ILogger<CalendarEventService> logger)
+        : this(context, fileUrlService, logger, TimeProvider.System)
+    {
+    }
+
+    public CalendarEventService(
+        HomeManagementDbContext context,
+        IFileUrlService fileUrlService,
+        ILogger<CalendarEventService> logger,
+        TimeProvider time)
     {
         _context = context;
         _fileUrlService = fileUrlService;
         _logger = logger;
+        _time = time;
     }
 
     public async Task<List<CalendarOccurrenceDto>> GetCalendarEventsAsync(
@@ -259,10 +272,14 @@ public class CalendarEventService : ICalendarEventService
         Guid? userId = null,
         CancellationToken cancellationToken = default)
     {
+        // An all-day event lasts its whole date where the household is, but one from a subscribed
+        // calendar is stored at UTC midnight, so in the US it ends hours before the household's day
+        // does. The range starts a day early, and what's over is dropped by the household's date.
+        var now = _time.GetUtcNow().UtcDateTime;
         var filter = new CalendarEventFilterRequest
         {
-            StartDate = DateTime.UtcNow,
-            EndDate = DateTime.UtcNow.AddDays(days),
+            StartDate = now.AddDays(-1),
+            EndDate = now.AddDays(days),
             IncludeExternalEvents = true
         };
 
@@ -271,8 +288,25 @@ public class CalendarEventService : ICalendarEventService
             filter.UserIds = new List<Guid> { userId.Value };
         }
 
-        return await GetCalendarEventsAsync(filter, cancellationToken);
+        var occurrences = await GetCalendarEventsAsync(filter, cancellationToken);
+        var zone = await TenantTimeZoneAsync(cancellationToken);
+        var today = HouseholdTimeZone.LocalDate(now, zone);
+
+        // In the order of the days they fall on, so today's all-day events come with today
+        return occurrences
+            .Where(o => o.IsAllDay ? AllDayDates(o, zone).Last >= today : o.EndTimeUtc > now)
+            .OrderBy(o => o.IsAllDay ? AllDayDates(o, zone).First : HouseholdTimeZone.LocalDate(o.StartTimeUtc, zone))
+            .ThenBy(o => o.StartTimeUtc)
+            .ToList();
     }
+
+    /// <summary>
+    /// The household-local dates an all-day occurrence covers. A Famick occurrence with an
+    /// original start is one of a series.
+    /// </summary>
+    private static (DateOnly First, DateOnly Last) AllDayDates(CalendarOccurrenceDto occurrence, TimeZoneInfo zone) =>
+        AllDaySpan.Of(occurrence.StartTimeUtc, occurrence.EndTimeUtc, occurrence.IsExternal,
+            isRecurring: occurrence.OriginalStartTimeUtc.HasValue, zone);
 
     #region Private Methods - Query
 

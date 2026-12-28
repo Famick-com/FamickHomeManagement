@@ -1,5 +1,6 @@
 @inject IApiClient ApiClient
 @inject ISnackbar Snackbar
+@inject IDialogService DialogService
 @inject ILocalizer L
 
 <MudStack Spacing="3">
@@ -268,6 +269,13 @@
 
     private async Task DeleteSubscription(ExternalCalendarSubscriptionDto sub)
     {
+        var confirmed = await DialogService.ShowMessageBoxAsync(
+            L["confirmations.deleteTitle"],
+            L["calendar.subscriptions.confirmDelete"],
+            yesText: L["common.remove"],
+            cancelText: L["common.cancel"]);
+        if (confirmed != true) return;
+
         var result = await ApiClient.DeleteAsync($"api/v1/calendar/subscriptions/{sub.Id}");
         if (result.IsSuccess)
         {
