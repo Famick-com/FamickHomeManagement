@@ -39,10 +39,10 @@ MAX_HIGHLIGHTS = 6
 
 def plain(text: str) -> str:
     """Drop Markdown marks but keep what they wrap, including underscores inside words."""
-    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)  # [text](link) -> text
-    # Code spans keep their contents verbatim: set them aside before touching emphasis.
+    # Code spans keep their contents verbatim: set them aside before touching links or emphasis.
     spans: list[str] = []
     text = re.sub(r"`([^`]*)`", lambda m: spans.append(m.group(1)) or f"\0{len(spans) - 1}\0", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)  # [text](link) -> text
     # Bold and emphasis in one pass over the original text, so adjacent spans (**a**_b_) are
     # each seen with their own boundaries; underscores inside words (snake_case) are not marks.
     # Repeated until nothing changes, so nested spans (**a _b_**) lose their inner marks too.
