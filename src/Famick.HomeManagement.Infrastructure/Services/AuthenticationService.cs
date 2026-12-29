@@ -711,9 +711,6 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
         await OAuthConnections.SaveAsync(_context, cancellationToken);
 
         // Saved, so the rest is finished even if the caller has gone.
-        // Every session is signed out, so every device registered for push goes with them.
-        await SessionDevices.DeleteAsync(_context, userId, sessionId: null, CancellationToken.None);
-
         if (activeTokens.Any())
         {
             _logger.LogInformation("All refresh tokens revoked for user: {UserId}, Count: {Count}",
@@ -728,6 +725,10 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
         var nowSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         await _jwtMinIatService.BumpAsync(userId, nowSeconds, CancellationToken.None);
         await OAuthConnections.SweepAllForUserAsync(_context, userId, CancellationToken.None);
+
+        // Every session is signed out, so every device registered for push goes with them. Last, so a
+        // failure here can't leave any access standing.
+        await SessionDevices.DeleteAsync(_context, userId, sessionId: null, CancellationToken.None);
     }
 
     /// <summary>
