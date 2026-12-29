@@ -498,6 +498,10 @@ independent:
 |---------------|--------------------------------------------------|
 | `image-v*`    | `docker-image.yml` (canonical Docker Hub image)  |
 
+An `image-v<version>` tag needs a `## <version>` section in `CHANGELOG.md` at the tagged
+commit: `docker-image.yml` checks it before building, and publishes it as the tag's GitHub
+release once the image is up.
+
 Example:
 - `git tag image-v1.0.0-beta50 && git push origin image-v1.0.0-beta50` → image-only publish
 

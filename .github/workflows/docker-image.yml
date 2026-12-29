@@ -14,6 +14,12 @@ name: Publish Docker Image
 # manifest and assigns the :version and :latest tags. This is the
 # docker.com-documented "Multi-platform image with matrix" recipe.
 #
+# Release notes: a tag push publishes only if CHANGELOG.md at the tagged commit
+# has a `## <version>` section (checked first, before anything is built). Once
+# the image is up, that section becomes the GitHub release for the tag:
+# "Official Release <version>", or a prerelease for a version with a suffix.
+# A manual run (a dry run, or a re-publish) skips both.
+#
 # Required repository secrets:
 #   DOCKERHUB_TOKEN -- a Docker Hub Personal Access Token with read/write
 #                     on the mtherienfamick/homemanagement repository.
@@ -41,8 +47,56 @@ permissions:
   contents: read
 
 jobs:
+  release-notes:
+    name: Release notes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        if: github.event_name == 'push'
+        uses: actions/checkout@v4
+
+      - name: Read the version's CHANGELOG section
+        if: github.event_name == 'push'
+        run: |
+          VERSION="${GITHUB_REF#refs/tags/image-v}"
+          # The section runs from its "## <version>" heading (optionally followed by
+          # " — date") to the next "## " heading. The heading itself is left out.
+          if ! awk -v ver="$VERSION" '
+              /^## / {
+                if (found) exit
+                if ($0 == "## " ver || index($0, "## " ver " ") == 1) { found = 1; next }
+              }
+              found { print }
+              END { if (!found) exit 1 }
+            ' CHANGELOG.md > section.md; then
+            echo "::error::CHANGELOG.md has no '## $VERSION' section at this tag. Add the release notes to main, then tag that commit."
+            exit 1
+          fi
+          # Trim leading and trailing blank lines.
+          awk 'NF { seen = 1 } seen { line[++n] = $0; if (NF) last = n } END { for (i = 1; i <= last; i++) print line[i] }' \
+            section.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "::error::The '## $VERSION' section of CHANGELOG.md is empty."
+            exit 1
+          fi
+          {
+            echo ""
+            echo "**Docker image:** \`${DOCKERHUB_REPO}:${VERSION}\` (also \`latest\`)"
+          } >> release-notes.md
+
+      - name: Keep the notes for the release
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+          retention-days: 7
+          overwrite: true
+
   build-per-arch:
     name: Build ${{ matrix.arch }}
+    needs: release-notes
     runs-on: ${{ matrix.runner }}
     # Native arm64 builds should finish well under this; the previous
     # single-job qemu-arm64 build exceeded 90 min cold-cache. Keep some
@@ -184,3 +238,40 @@ jobs:
             echo "- Platforms: \`linux/amd64\`, \`linux/arm64\`"
             echo "- Hub: https://hub.docker.com/r/$DOCKERHUB_REPO/tags"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  github-release:
+    name: GitHub release
+    needs: merge-manifest
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Download the notes
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          VERSION="${TAG#image-v}"
+          if [[ "$VERSION" == *-* ]]; then
+            TITLE="Prerelease $VERSION"
+            KIND=(--prerelease)
+          else
+            TITLE="Official Release $VERSION"
+            KIND=(--latest)
+          fi
+          # A re-run for the same tag updates the notes and title in place. It leaves Latest
+          # alone, so re-running an older tag doesn't take the badge from a newer release.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md
+          else
+            gh release create "$TAG" --verify-tag --title "$TITLE" --notes-file release-notes.md "${KIND[@]}"
+          fi
+          echo "- Release: https://github.com/$GH_REPO/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
