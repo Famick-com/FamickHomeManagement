@@ -106,7 +106,7 @@ public static class AdminCli
 
             // Apps they connected, such as AI assistants, go too, and the access tokens already out
             await OAuthConnections.RevokeAllForUserAsync(context, user.Id, CancellationToken.None);
-            await context.SaveChangesAsync();
+            await OAuthConnections.SaveAsync(context, CancellationToken.None);
             await new JwtMinIatService(context, NullLogger<JwtMinIatService>.Instance)
                 .BumpAsync(user.Id, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1);
             await OAuthConnections.SweepAllForUserAsync(context, user.Id, CancellationToken.None);

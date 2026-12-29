@@ -708,10 +708,11 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
         // Apps the member connected are signed in as them too. Saved with the sessions, so a request
         // cut short can't end one without the other.
         await OAuthConnections.RevokeAllForUserAsync(_context, userId, cancellationToken);
-        await _context.SaveChangesAsync(cancellationToken);
+        await OAuthConnections.SaveAsync(_context, cancellationToken);
 
+        // Saved, so the rest is finished even if the caller has gone.
         // Every session is signed out, so every device registered for push goes with them.
-        await SessionDevices.DeleteAsync(_context, userId, sessionId: null, cancellationToken);
+        await SessionDevices.DeleteAsync(_context, userId, sessionId: null, CancellationToken.None);
 
         if (activeTokens.Any())
         {
@@ -725,8 +726,8 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
         // Always bump regardless of whether we found refresh tokens to revoke — admin
         // force sign-out and similar paths may want the bump even with no active tokens.
         var nowSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        await _jwtMinIatService.BumpAsync(userId, nowSeconds, cancellationToken);
-        await OAuthConnections.SweepAllForUserAsync(_context, userId, cancellationToken);
+        await _jwtMinIatService.BumpAsync(userId, nowSeconds, CancellationToken.None);
+        await OAuthConnections.SweepAllForUserAsync(_context, userId, CancellationToken.None);
     }
 
     /// <summary>

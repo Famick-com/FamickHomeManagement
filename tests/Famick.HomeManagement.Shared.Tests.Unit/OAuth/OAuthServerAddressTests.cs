@@ -37,8 +37,11 @@ public class OAuthServerAddressTests
     [InlineData("https://localhost:5001")]
     [InlineData("https://homeserver")]
     [InlineData("https://homeassistant.local")]
+    [InlineData("https://homeassistant.local./")]
+    [InlineData("https://homeserver.")]
     [InlineData("https://famick.home.arpa")]
     [InlineData("https://192.168.1.10")]
+    [InlineData("https://192.168.1.10.")]
     [InlineData("https://[fd00::1]")]
     public void An_address_assistants_cannot_reach_is_refused_with_the_reason(string? baseUrl)
     {

@@ -226,15 +226,18 @@ public class PasswordResetServiceTests
             Options.Create(new EmailSettings()),
             NullLogger<PasswordResetService>.Instance);
         var since = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        // The caller goes away the moment the new password is saved, which must not leave the rest undone
+        using var caller = new CancellationTokenSource();
+        db.SavedChanges += (_, _) => caller.Cancel();
 
         var response = await service.ResetPasswordAsync(
             new ResetPasswordRequest { Token = "reset-token", NewPassword = "N3w-Passw0rd!", ConfirmPassword = "N3w-Passw0rd!" },
-            "127.0.0.1");
+            "127.0.0.1", caller.Token);
 
         response.Success.Should().BeTrue();
         // Past the current second, because only an earlier iat is refused.
         jwtMinIat.Verify(
-            j => j.BumpAsync(user.Id, It.Is<long>(v => v > since), It.IsAny<CancellationToken>()),
+            j => j.BumpAsync(user.Id, It.Is<long>(v => v > since), CancellationToken.None),
             Times.Once);
         jwtMinIat.Verify(
             j => j.BumpAsync(other.Id, It.IsAny<long>(), It.IsAny<CancellationToken>()),

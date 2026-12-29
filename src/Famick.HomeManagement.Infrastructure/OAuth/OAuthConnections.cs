@@ -15,14 +15,13 @@ namespace Famick.HomeManagement.Infrastructure.OAuth;
 public static class OAuthConnections
 {
     /// <summary>
-    /// Revokes every connection <paramref name="userId"/> approved. The caller saves.
+    /// Revokes every connection <paramref name="userId"/> approved. The caller saves, with
+    /// <see cref="SaveAsync"/>.
     /// </summary>
     /// <remarks>
     /// Called where a member's standing credentials end, alongside
     /// <see cref="Services.HouseholdDeviceService.RemoveAllApprovedByAsync"/>. Query filters are
     /// ignored because some callers, such as a reset link, run with no tenant.
-    /// If the client disconnects between this and the caller's save, that save fails with a
-    /// concurrency error and nothing is changed; trying again works.
     /// </remarks>
     public static async Task RevokeAllForUserAsync(
         HomeManagementDbContext context, Guid userId, CancellationToken cancellationToken)
@@ -38,6 +37,17 @@ public static class OAuthConnections
     }
 
     /// <summary>
+    /// Saves everything staged, revocations included, in one go. A connection that ended by itself
+    /// in the meantime, for instance by the client disconnecting, doesn't fail the rest.
+    /// </summary>
+    public static async Task SaveAsync(HomeManagementDbContext context, CancellationToken cancellationToken)
+    {
+        while (!await TrySaveAsync(context, cancellationToken))
+        {
+        }
+    }
+
+    /// <summary>
     /// Revokes and saves at once. For after the member's sessions have ended: a connection made
     /// between the staged revocation and the end of the sessions is caught here, and one completed
     /// later is refused by <see cref="ApprovalStandsAsync"/>.
@@ -45,23 +55,33 @@ public static class OAuthConnections
     public static async Task SweepAllForUserAsync(
         HomeManagementDbContext context, Guid userId, CancellationToken cancellationToken)
     {
-        while (true)
+        do
         {
             await RevokeAllForUserAsync(context, userId, cancellationToken);
-            try
+        }
+        while (!await TrySaveAsync(context, cancellationToken));
+    }
+
+    /// <summary>
+    /// False when a connection had changed or gone since it was read. Nothing is saved then, and
+    /// that copy is let go of, so saving again tries the rest.
+    /// </summary>
+    private static async Task<bool> TrySaveAsync(HomeManagementDbContext context, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await context.SaveChangesAsync(cancellationToken);
+            return true;
+        }
+        catch (DbUpdateConcurrencyException ex)
+            when (ex.Entries.Count > 0 && ex.Entries.All(e => e.Entity is OAuthConnection))
+        {
+            foreach (var entry in ex.Entries)
             {
-                await context.SaveChangesAsync(cancellationToken);
-                return;
+                entry.State = EntityState.Detached;
             }
-            catch (DbUpdateConcurrencyException ex) when (ex.Entries.Count > 0)
-            {
-                // Changed or removed since it was read, for instance by the client disconnecting.
-                // Let go of that copy and look again.
-                foreach (var entry in ex.Entries)
-                {
-                    entry.State = EntityState.Detached;
-                }
-            }
+
+            return false;
         }
     }
 

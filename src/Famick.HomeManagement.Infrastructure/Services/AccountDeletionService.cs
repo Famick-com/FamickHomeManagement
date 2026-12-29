@@ -162,15 +162,16 @@ public class AccountDeletionService : IAccountDeletionService
 
             // Everyone in the household loses access now, not on purge day. Leaving them
             // working for a month and then deleting the data underneath them would be the
-            // worse of the two surprises.
+            // worse of the two surprises. Not cancellable from here on: the deletion is saved, and a
+            // session left alive would undo it.
             var memberIds = await _context.Users
                 .IgnoreQueryFilters()
                 .Where(u => u.TenantId == tenant.Id)
                 .Select(u => u.Id)
-                .ToListAsync(ct);
+                .ToListAsync(CancellationToken.None);
 
             foreach (var memberId in memberIds)
-                await EndSessionsAsync(memberId, ct);
+                await EndSessionsAsync(memberId);
 
             // Everyone losing access is told, not only the admin who asked. For the other
             // members this email is the only warning they get, and they cannot cancel it.
@@ -195,7 +196,7 @@ public class AccountDeletionService : IAccountDeletionService
         user.UpdatedAt = now;
 
         await _context.SaveChangesAsync(ct);
-        await EndSessionsAsync(userId, ct);
+        await EndSessionsAsync(userId);
 
         await NotifyUserAsync(user, tenant, MessageType.AccountDeletionScheduled,
             isHousehold: false, isBystander: false, requestedAt: now, purgeAfter: purgeAfter, ct: ct);
@@ -927,8 +928,9 @@ public class AccountDeletionService : IAccountDeletionService
     /// request as a deliberate return, so a stale token would silently undo the deletion.
     /// Then unregisters the user's devices from push, which the ended sessions registered:
     /// a phone can't unregister itself once its session is revoked.
+    /// Runs after the deletion is saved, so it can't be cancelled with the request.
     /// </summary>
-    private async Task EndSessionsAsync(Guid userId, CancellationToken ct)
+    private async Task EndSessionsAsync(Guid userId)
     {
         var now = DateTime.UtcNow;
 
@@ -938,7 +940,7 @@ public class AccountDeletionService : IAccountDeletionService
         var tokens = await _context.RefreshTokens
             .IgnoreQueryFilters()
             .Where(t => t.UserId == userId && !t.IsRevoked)
-            .ToListAsync(ct);
+            .ToListAsync();
 
         foreach (var token in tokens)
         {
@@ -946,11 +948,11 @@ public class AccountDeletionService : IAccountDeletionService
             token.RevokedAt = now;
         }
 
-        await OAuthConnections.RevokeAllForUserAsync(_context, userId, ct);
-        await _context.SaveChangesAsync(ct);
+        await OAuthConnections.RevokeAllForUserAsync(_context, userId, CancellationToken.None);
+        await OAuthConnections.SaveAsync(_context, CancellationToken.None);
 
-        await _jwtMinIat.BumpAsync(userId, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1, ct);
-        await OAuthConnections.SweepAllForUserAsync(_context, userId, ct);
+        await _jwtMinIat.BumpAsync(userId, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1, CancellationToken.None);
+        await OAuthConnections.SweepAllForUserAsync(_context, userId, CancellationToken.None);
 
         // The sessions have ended, which is what the request depends on, so a failure here is logged
         // rather than failing it, or the household's other members, still to come. The purge takes

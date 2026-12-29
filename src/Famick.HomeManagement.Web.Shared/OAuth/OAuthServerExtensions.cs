@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using OpenIddict.Server;
+using static OpenIddict.Server.OpenIddictServerEvents;
 using static OpenIddict.Abstractions.OpenIddictConstants;
 using Flags = Famick.HomeManagement.FeatureFlags.FeatureFlags;
 
@@ -125,7 +126,9 @@ public static class OAuthServerExtensions
             .RemoveEventHandler(OpenIddictServerHandlers.Discovery.AttachSigningAlgorithms.Descriptor);
 
         server.AddEventHandler(PinAddress.Descriptor)
-            .AddEventHandler(RefuseNulls.Descriptor)
+            .AddEventHandler(RefuseNulls<ExtractAuthorizationRequestContext>.Descriptor)
+            .AddEventHandler(RefuseNulls<ExtractTokenRequestContext>.Descriptor)
+            .AddEventHandler(RefuseNulls<ExtractRevocationRequestContext>.Descriptor)
             .AddEventHandler(AskMember.Descriptor)
             .AddEventHandler(CheckConnection.Descriptor)
             .AddEventHandler(EndConnection.Descriptor);

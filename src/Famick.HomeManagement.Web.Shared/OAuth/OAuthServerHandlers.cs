@@ -45,17 +45,18 @@ internal sealed class PinAddress(OAuthServerAddress address) : IOpenIddictServer
 /// <summary>
 /// Refuses a null character, which the database can't look up and would answer with an error.
 /// </summary>
-internal sealed class RefuseNulls : IOpenIddictServerHandler<ExtractAuthorizationRequestContext>
+internal sealed class RefuseNulls<TContext> : IOpenIddictServerHandler<TContext>
+    where TContext : BaseValidatingContext
 {
     public static OpenIddictServerHandlerDescriptor Descriptor { get; } =
-        OpenIddictServerHandlerDescriptor.CreateBuilder<ExtractAuthorizationRequestContext>()
-            .UseSingletonHandler<RefuseNulls>()
+        OpenIddictServerHandlerDescriptor.CreateBuilder<TContext>()
+            .UseSingletonHandler<RefuseNulls<TContext>>()
             .SetOrder(int.MaxValue)
             .Build();
 
-    public ValueTask HandleAsync(ExtractAuthorizationRequestContext context)
+    public ValueTask HandleAsync(TContext context)
     {
-        if (context.Request?.GetParameters().Any(p =>
+        if (context.Transaction.Request?.GetParameters().Any(p =>
                 p.Key.Contains('\0') || ((ImmutableArray<string?>?)p.Value ?? []).Any(v => v?.Contains('\0') == true)) == true)
         {
             context.Reject(Errors.InvalidRequest, "The request contains a null character.");

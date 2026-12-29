@@ -132,6 +132,29 @@ public class AccountDeletionServiceTests : IDisposable
 
     // ---------- ending sessions ----------
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SessionsEndEvenIfTheCallerIsGoneOnceTheRequestIsSaved(bool household)
+    {
+        _context.OAuthConnections.Add(new OAuthConnection { TenantId = _tenantId, UserId = _memberId, Status = "valid" });
+        await _context.SaveChangesAsync();
+        using var caller = new CancellationTokenSource();
+        _context.SavedChanges += (_, _) => caller.Cancel();
+
+        try
+        {
+            await _service.RequestAsync(household ? _adminId : _memberId, caller.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // From telling the household, which comes after
+        }
+
+        (await _context.OAuthConnections.SingleAsync()).Status.Should().Be("revoked");
+        _jwtMinIat.Verify(s => s.BumpAsync(_memberId, It.IsAny<long>(), CancellationToken.None), Times.Once);
+    }
+
     [Fact]
     public async Task RequestingRevokesRefreshTokensAndInvalidatesAccessTokens()
     {

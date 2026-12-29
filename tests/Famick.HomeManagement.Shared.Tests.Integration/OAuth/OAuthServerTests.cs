@@ -151,6 +151,23 @@ public class OAuthServerTests(OAuthHostsFixture fixture) : IClassFixture<OAuthHo
         (await ExchangeAsync(code, ("resource", "https://elsewhere.example/mcp")))["error"].Should().Be("invalid_target");
     }
 
+    [Theory]
+    [InlineData("/oauth/token")]
+    [InlineData("/oauth/revoke")]
+    public async Task A_null_character_in_the_client_credentials_is_refused(string endpoint)
+    {
+        // ASP.NET refuses one in the form itself, but not in the header
+        using var client = Client();
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("\0:x")));
+
+        var response = await client.PostAsync(endpoint, new FormUrlEncodedContent(
+            [KeyValuePair.Create("grant_type", "refresh_token"), KeyValuePair.Create("refresh_token", "x"), KeyValuePair.Create("token", "x")]));
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await response.Content.ReadAsStringAsync()).Should().Contain("null character");
+    }
+
     [Fact]
     public async Task Using_a_code_twice_ends_the_connection()
     {
@@ -184,7 +201,8 @@ public class OAuthServerTests(OAuthHostsFixture fixture) : IClassFixture<OAuthHo
         // Several rounds, because which step each request loses the race at varies
         for (var round = 0; round < 10; round++)
         {
-            var tokens = await ConnectAsync(await SeedMemberAsync());
+            var member = await SeedMemberAsync();
+            var tokens = await ConnectAsync(member);
 
             var results = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => RefreshAsync(tokens["refresh_token"])));
 
@@ -193,6 +211,13 @@ public class OAuthServerTests(OAuthHostsFixture fixture) : IClassFixture<OAuthHo
             // the connection while the new tokens are being written. OpenIddict answers that with
             // a 500, which leaves the client where a refusal would: connecting again.
             results.Count(r => r.Status == HttpStatusCode.InternalServerError).Should().BeLessThanOrEqualTo(1);
+
+            // Whoever won, the connection is over: one of the others may be the client it was stolen from
+            (await StatusAsync(member.UserId)).Should().Be(Statuses.Revoked);
+            foreach (var won in results.Where(r => r.Status == HttpStatusCode.OK))
+            {
+                (await RefreshAsync(won["refresh_token"]))["error"].Should().Be("invalid_grant");
+            }
         }
     }
 
@@ -350,6 +375,28 @@ public class OAuthServerTests(OAuthHostsFixture fixture) : IClassFixture<OAuthHo
 
         (await RefreshAsync(tokens["refresh_token"]))["error"].Should().Be("invalid_grant");
         (await RefreshAsync(kept["refresh_token"])).Status.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task A_connection_that_ends_meanwhile_does_not_stop_the_rest_from_being_saved()
+    {
+        var member = await SeedMemberAsync();
+        await ConnectAsync(member);
+        await using var db = fixture.CreateDbContext();
+        var user = await db.Users.SingleAsync(u => u.Id == member.UserId);
+        user.PasswordHash = "changed";
+        await OAuthConnections.RevokeAllForUserAsync(db, member.UserId, default);
+
+        await using (var client = fixture.CreateDbContext())
+        {
+            await OAuthConnections.RevokeAsync(
+                client, await client.OAuthConnections.Where(c => c.UserId == member.UserId).Select(c => c.Id).SingleAsync(), default);
+        }
+        await OAuthConnections.SaveAsync(db, default);
+
+        await using var after = fixture.CreateDbContext();
+        (await after.Users.SingleAsync(u => u.Id == member.UserId)).PasswordHash.Should().Be("changed");
+        (await StatusAsync(member.UserId)).Should().Be(Statuses.Revoked);
     }
 
     [Fact]

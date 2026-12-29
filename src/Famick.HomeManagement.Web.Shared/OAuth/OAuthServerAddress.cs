@@ -20,6 +20,9 @@ public sealed record OAuthServerAddress(Uri Issuer, string Resource)
     public static OAuthServerAddress? From(string? baseUrl, out string? problem)
     {
         problem = null;
+        // A name may end in a dot, which changes nothing about where it leads
+        static string Name(Uri uri) => uri.Host.TrimEnd('.');
+
         if (string.IsNullOrWhiteSpace(baseUrl))
         {
             problem = "BaseUrl is not set";
@@ -32,9 +35,9 @@ public sealed record OAuthServerAddress(Uri Issuer, string Resource)
         {
             problem = "BaseUrl has more than a host name in it";
         }
-        else if (uri.HostNameType != UriHostNameType.Dns
-            || !uri.Host.Contains('.')
-            || PrivateSuffixes.Any(suffix => uri.Host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)))
+        else if (Uri.CheckHostName(Name(uri)) != UriHostNameType.Dns
+            || !Name(uri).Contains('.')
+            || PrivateSuffixes.Any(suffix => Name(uri).EndsWith(suffix, StringComparison.OrdinalIgnoreCase)))
         {
             problem = "BaseUrl is not a public host name";
         }
