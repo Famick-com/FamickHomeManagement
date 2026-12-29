@@ -46,8 +46,9 @@ def plain(text: str) -> str:
     # Bold and emphasis in one pass over the original text, so adjacent spans (**a**_b_) are
     # each seen with their own boundaries; underscores inside words (snake_case) are not marks.
     # Repeated until nothing changes, so nested spans (**a _b_**) lose their inner marks too.
-    emphasis = re.compile(r"(\*\*|__)(.+?)\1|(?<![^\W_])([*_])(\S(?:.*?\S)?)\3(?![^\W_])")
-    while (stripped := emphasis.sub(lambda m: m.group(2) if m.group(1) else m.group(4), text)) != text:
+    # Underscore marks count only at word boundaries, so meal__plan__id and snake_case stay whole.
+    emphasis = re.compile(r"\*\*(.+?)\*\*|(?<!\w)__(.+?)__(?!\w)|(?<!\w)([*_])(\S(?:.*?\S)?)\3(?!\w)")
+    while (stripped := emphasis.sub(lambda m: next(g for g in (m.group(1), m.group(2), m.group(4)) if g is not None), text)) != text:
         text = stripped
     text = re.sub(r"\0(\d+)\0", lambda m: spans[int(m.group(1))], text)
     return " ".join(text.split())
@@ -95,6 +96,8 @@ def entry(section: str, version: str, date: str) -> dict:
         problems.append(f"the intro is {len(result['summary'])} characters (max {MAX_SUMMARY})")
     if len(result["title"]) > MAX_TITLE:
         problems.append(f"the title is {len(result['title'])} characters (max {MAX_TITLE})")
+    if any(not h for h in result["highlights"]):
+        problems.append("a highlight is empty")
     problems += [f"a highlight is {len(h)} characters (max {MAX_HIGHLIGHT}): {h}"
                  for h in result["highlights"] if len(h) > MAX_HIGHLIGHT]
     if problems:
