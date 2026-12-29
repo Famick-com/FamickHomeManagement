@@ -275,3 +275,68 @@ jobs:
             gh release create "$TAG" --verify-tag --title "$TITLE" --notes-file release-notes.md "${KIND[@]}"
           fi
           echo "- Release: https://github.com/$GH_REPO/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
+
+  # famick.com/release-notes reads one JSON entry per release from the famick-release-notes bucket.
+  # Stable versions only, checked in a step because the tag itself contains a hyphen. The entry is
+  # built by scripts/release-notes-entry.py from the same changelog section, and the role can only
+  # put entries/self-hosted-*, from an image-v* tag.
+  release-notes-entry:
+    name: Release notes entry
+    needs: github-release
+    if: github.event_name == 'push'
+    # The image and the GitHub release are out by now; a failed entry is re-run on its own.
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Stable versions only
+        id: version
+        run: |
+          VERSION="${GITHUB_REF#refs/tags/image-v}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [[ "$VERSION" == *-* ]]; then
+            echo "stable=false" >> "$GITHUB_OUTPUT"
+            echo "$VERSION is a prerelease; no release-notes entry."
+          else
+            echo "stable=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout code
+        if: steps.version.outputs.stable == 'true'
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/release-notes-entry.py
+          sparse-checkout-cone-mode: false
+
+      - name: Download the notes
+        if: steps.version.outputs.stable == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+
+      - name: Build the entry
+        if: steps.version.outputs.stable == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python3 -I scripts/release-notes-entry.py release-notes.md "$VERSION" "$(date -u +%F)" > entry.json
+          cat entry.json
+
+      - name: Configure AWS credentials
+        if: steps.version.outputs.stable == 'true'
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
+        with:
+          role-to-assume: arn:aws:iam::530286673887:role/famick-github-actions-release-notes-self-hosted
+          aws-region: us-east-1
+
+      - name: Publish the entry
+        if: steps.version.outputs.stable == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          aws s3 cp entry.json "s3://famick-release-notes/entries/self-hosted-${VERSION}.json" \
+            --content-type application/json
+          echo "- Release notes entry: https://famick.com/release-notes?tag=self-hosted#self-hosted-${VERSION}" >> "$GITHUB_STEP_SUMMARY"
