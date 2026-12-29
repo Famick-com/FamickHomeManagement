@@ -4,6 +4,7 @@ using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Domain.Interfaces;
 using Famick.HomeManagement.Infrastructure.Data;
+using Famick.HomeManagement.Infrastructure.OAuth;
 using Famick.HomeManagement.Infrastructure.Services;
 using Famick.HomeManagement.Messaging.DTOs;
 using Famick.HomeManagement.Messaging.Interfaces;
@@ -131,6 +132,29 @@ public class AccountDeletionServiceTests : IDisposable
 
     // ---------- ending sessions ----------
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SessionsEndEvenIfTheCallerIsGoneOnceTheRequestIsSaved(bool household)
+    {
+        _context.OAuthConnections.Add(new OAuthConnection { TenantId = _tenantId, UserId = _memberId, Status = "valid" });
+        await _context.SaveChangesAsync();
+        using var caller = new CancellationTokenSource();
+        _context.SavedChanges += (_, _) => caller.Cancel();
+
+        try
+        {
+            await _service.RequestAsync(household ? _adminId : _memberId, caller.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // From telling the household, which comes after
+        }
+
+        (await _context.OAuthConnections.SingleAsync()).Status.Should().Be("revoked");
+        _jwtMinIat.Verify(s => s.BumpAsync(_memberId, It.IsAny<long>(), CancellationToken.None), Times.Once);
+    }
+
     [Fact]
     public async Task RequestingRevokesRefreshTokensAndInvalidatesAccessTokens()
     {
@@ -149,6 +173,31 @@ public class AccountDeletionServiceTests : IDisposable
         // Without the min-iat bump an access token minted seconds earlier would still be
         // accepted, and the cancel-on-return rule would read it as the user coming back.
         _jwtMinIat.Verify(s => s.BumpAsync(_memberId, It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task RequestingEndsConnectedAppsWithTheSessions()
+    {
+        void Connect()
+        {
+            _context.OAuthConnections.Add(new OAuthConnection { TenantId = _tenantId, UserId = _memberId, Status = "valid" });
+            _context.SaveChanges();
+        }
+        Connect();
+        string? whenSessionsEnded = null;
+        // And one made after the request saved its revocations, before the sessions ended
+        _jwtMinIat.Setup(s => s.BumpAsync(_memberId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .Callback(() =>
+            {
+                whenSessionsEnded = _context.OAuthConnections.AsNoTracking().Single().Status;
+                Connect();
+            })
+            .Returns(Task.CompletedTask);
+
+        await _service.RequestAsync(_memberId);
+
+        whenSessionsEnded.Should().Be("revoked");
+        (await _context.OAuthConnections.CountAsync(c => c.Status == "revoked")).Should().Be(2);
     }
 
     [Fact]

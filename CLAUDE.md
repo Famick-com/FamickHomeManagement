@@ -343,6 +343,27 @@ Each deployment model handles authentication differently:
   `McpPolicies.Write` and is registered by name in `AddMcp`. A host must wire everything listed on
   `Famick.HomeManagement.Mcp.StartupExtensions`. Off unless the `mcp_server_enabled` flag is on.
 
+**OAuth server for assistants** (`AddOAuthServer`, in `Web.Shared/OAuth`): OpenIddict 7, off unless
+`FeatureManagement:mcp_server_enabled` is set **and** `BaseUrl` is a public https address (the startup log says why
+when it stays off). It issues tokens for the assistant endpoint `{BaseUrl}/mcp` only; the API's own schemes don't
+know them. `/mcp` doesn't accept them yet: for now it takes only the `fmcp_…` tokens above.
+- It answers `/oauth/authorize`, `/oauth/token`, `/oauth/revoke` and `/.well-known/oauth-authorization-server` from
+  inside `UseAuthentication()`. There are no controllers for them; our parts are event handlers in
+  `OAuthServerHandlers.cs`.
+- The records are OpenIddict's under our types and `oauth_*` tables (`Infrastructure/OAuth`). An `OAuthConnection`
+  is one member's approval of one client. **Every code and token hangs off it, and ending it is one status change**,
+  so whatever checks a token must check its connection too.
+- Whatever ends a member's sessions or access also calls `OAuthConnections.RevokeAllForUserAsync` with its own save,
+  and `SweepAllForUserAsync` once the sessions have ended, next to the household-device calls. The exception is a
+  replayed web or mobile refresh token, which ends sessions but neither devices nor connections. The same places call
+  the same two on `McpAccessTokenService`, except that a changed role narrows an `fmcp_…` token instead of ending it.
+- A host keeps the `OpenIddict` log category at Warning: at Information it logs whole requests, approval ticket
+  included.
+- Tokens are protected with **Data Protection**: losing the key ring disconnects every assistant.
+- `IOAuthConsentService` is the member's side: the consent page reads the pending request and answers it.
+- The `oauth-cleanup` job runs daily. It keeps replaced refresh tokens until they expire, because one turning up
+  again is how theft is noticed.
+
 ---
 
 ## Localization

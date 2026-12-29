@@ -1,4 +1,5 @@
 using Famick.HomeManagement.Domain.Entities;
+using Famick.HomeManagement.Infrastructure.OAuth;
 
 namespace Famick.HomeManagement.Infrastructure.DataPortability;
 
@@ -39,6 +40,7 @@ public static class ExportRegistry
         [typeof(RecipeShareToken)] = Secret("Unauthenticated share URL."),
         [typeof(HouseholdDevice)] = Secret("A household device's sign-in credential. Restoring one would let a revoked device back in."),
         [typeof(McpAccessToken)] = Secret("An AI assistant's sign-in credential. Restoring one would let a revoked token back in."),
+        [typeof(OAuthConnection)] = Secret("A connected app's access. Restoring one would let a disconnected app back in."),
         [typeof(AuthProxyPairingConfig)] = Secret("Proxy pairing state. Meaningless off-box and leaks infrastructure identifiers."),
 
         // ── Per-user state, not household data ───────────────────────────────────────────

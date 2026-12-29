@@ -11,7 +11,7 @@ public static class McpEndpointAuthenticationDefaults
     public const string CredentialIdClaim = "mcp_credential_id";
 
     /// <summary>
-    /// Holds one value of <see cref="Core.Mcp.McpScopes"/> per claim: what the request may do now,
+    /// Holds one value of <see cref="Core.Configuration.McpScopes"/> per claim: what the request may do now,
     /// not what its credential was created with.
     /// </summary>
     public const string ScopeClaim = "scope";

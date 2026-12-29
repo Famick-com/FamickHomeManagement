@@ -6,6 +6,7 @@ using Famick.HomeManagement.Core.Validators.Common;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Data;
+using Famick.HomeManagement.Infrastructure.OAuth;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -186,6 +187,10 @@ public class UserManagementService : IUserManagementService
         var rolesChanged = !user.UserRoles.Select(r => r.Role).ToHashSet().SetEquals(roles);
         // A device can be approved only by an Editor or Admin, and acts on their standing
         var losesDevices = deactivated || !roles.Any(r => r is Role.Editor or Role.Admin);
+        // A connected app was allowed with the access the member had. A member who was only ever a
+        // Viewer keeps theirs, which can only read.
+        var losesConnections = deactivated
+            || (losesDevices && user.UserRoles.Any(r => r.Role is Role.Editor or Role.Admin));
 
         // A member's sign-in email is fixed once their account exists; it is not editable here.
         user.FirstName = request.FirstName.Trim();
@@ -197,6 +202,8 @@ public class UserManagementService : IUserManagementService
         }
         if (losesDevices)
             await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, user.Id, cancellationToken);
+        if (losesConnections)
+            await OAuthConnections.RevokeAllForUserAsync(_context, user.Id, cancellationToken);
         user.IsActive = request.IsActive;
         user.UpdatedAt = DateTime.UtcNow;
 
@@ -218,14 +225,16 @@ public class UserManagementService : IUserManagementService
             _context.UserRoles.Add(userRole);
         }
 
-        await _context.SaveChangesAsync(cancellationToken);
+        await OAuthConnections.SaveAsync(_context, cancellationToken);
 
         if (deactivated || rolesChanged)
-            await EndAccessTokensAsync(user.Id, cancellationToken);
+            await EndAccessTokensAsync(user.Id);
         if (deactivated)
-            await McpAccessTokenService.SweepAllForUserAsync(_context, user.Id, cancellationToken);
+            await McpAccessTokenService.SweepAllForUserAsync(_context, user.Id, CancellationToken.None);
         if (losesDevices)
-            await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, cancellationToken);
+            await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, CancellationToken.None);
+        if (losesConnections)
+            await OAuthConnections.SweepAllForUserAsync(_context, user.Id, CancellationToken.None);
 
         _logger.LogInformation("User updated: {UserId}", user.Id);
 
@@ -264,7 +273,7 @@ public class UserManagementService : IUserManagementService
             // From the delete on, a token is refused because the user is gone. This comes first so that
             // a copy of the value read in between, by a cached store, already refuses older tokens, and
             // before the staging below because it saves the context.
-            await EndAccessTokensAsync(user.Id, cancellationToken);
+            await EndAccessTokensAsync(user.Id);
 
             // The removing Admin inherits what the household could see of the member's work.
             withdrawnFiles = await HouseholdMemberDeparture.StageAsync(_context, user, currentUserId, cancellationToken);
@@ -318,6 +327,7 @@ public class UserManagementService : IUserManagementService
         await PasswordResetLinks.RevokeAllForUserAsync(_context, userId, cancellationToken);
         await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, userId, cancellationToken);
         await McpAccessTokenService.RevokeAllForUserAsync(_context, userId, cancellationToken);
+        await OAuthConnections.RevokeAllForUserAsync(_context, userId, cancellationToken);
 
         if (mailEnabled)
         {
@@ -326,10 +336,11 @@ public class UserManagementService : IUserManagementService
             user.PasswordHash = _passwordHasher.HashPassword(PasswordRules.Generate());
             user.MustChangePassword = false;
             user.UpdatedAt = DateTime.UtcNow;
-            await _context.SaveChangesAsync(cancellationToken);
-            await EndAccessTokensAsync(user.Id, cancellationToken);
-            await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, cancellationToken);
-            await McpAccessTokenService.SweepAllForUserAsync(_context, user.Id, cancellationToken);
+            await OAuthConnections.SaveAsync(_context, cancellationToken);
+            await EndAccessTokensAsync(user.Id);
+            await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, CancellationToken.None);
+            await OAuthConnections.SweepAllForUserAsync(_context, user.Id, CancellationToken.None);
+            await McpAccessTokenService.SweepAllForUserAsync(_context, user.Id, CancellationToken.None);
             await SessionDevices.RemoveEndedAsync(_context, user.Id);
 
             if (await _passwordReset.SendAdminResetAsync(user.Id, baseUrl, cancellationToken))
@@ -358,10 +369,11 @@ public class UserManagementService : IUserManagementService
         user.MustChangePassword = true;
         user.UpdatedAt = DateTime.UtcNow;
 
-        await _context.SaveChangesAsync(cancellationToken);
-        await EndAccessTokensAsync(user.Id, cancellationToken);
-        await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, cancellationToken);
-        await McpAccessTokenService.SweepAllForUserAsync(_context, user.Id, cancellationToken);
+        await OAuthConnections.SaveAsync(_context, cancellationToken);
+        await EndAccessTokensAsync(user.Id);
+        await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, CancellationToken.None);
+        await OAuthConnections.SweepAllForUserAsync(_context, user.Id, CancellationToken.None);
+        await McpAccessTokenService.SweepAllForUserAsync(_context, user.Id, CancellationToken.None);
         await SessionDevices.RemoveEndedAsync(_context, user.Id);
 
         _logger.LogInformation("Password reset by admin for user {UserId}", user.Id);
@@ -436,9 +448,10 @@ public class UserManagementService : IUserManagementService
     /// <summary>
     /// Refuses the access tokens already issued to <paramref name="userId"/>. One second ahead because
     /// iat is in whole seconds and only an earlier iat is refused, so this also covers the current second.
+    /// Not cancellable, like the sweeps after it: what it follows is saved already.
     /// </summary>
-    private Task EndAccessTokensAsync(Guid userId, CancellationToken cancellationToken) =>
-        _jwtMinIat.BumpAsync(userId, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1, cancellationToken);
+    private Task EndAccessTokensAsync(Guid userId) =>
+        _jwtMinIat.BumpAsync(userId, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1, CancellationToken.None);
 
     /// <inheritdoc />
     public async Task<List<Role>> GetUserRolesAsync(Guid userId, CancellationToken cancellationToken = default)

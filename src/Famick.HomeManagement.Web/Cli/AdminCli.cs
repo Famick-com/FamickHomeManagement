@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Famick.HomeManagement.Core.Services;
 using Famick.HomeManagement.Core.Validators.Common;
+using Famick.HomeManagement.Infrastructure.OAuth;
 using Famick.HomeManagement.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -103,12 +104,13 @@ public static class AdminCli
                 token.RevokedAt = DateTime.UtcNow;
             }
 
-            await context.SaveChangesAsync();
-
-            // End the sessions still running on an access token, then the AI assistant tokens they
-            // could have created, in that order so none slips in between.
+            // Apps they connected, such as AI assistants, go too, and the access tokens already out
+            await McpAccessTokenService.RevokeAllForUserAsync(context, user.Id, CancellationToken.None);
+            await OAuthConnections.RevokeAllForUserAsync(context, user.Id, CancellationToken.None);
+            await OAuthConnections.SaveAsync(context, CancellationToken.None);
             await new JwtMinIatService(context, NullLogger<JwtMinIatService>.Instance)
                 .BumpAsync(user.Id, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1);
+            await OAuthConnections.SweepAllForUserAsync(context, user.Id, CancellationToken.None);
             await McpAccessTokenService.SweepAllForUserAsync(context, user.Id, CancellationToken.None);
 
             Console.WriteLine($"Password reset successfully for user: {email}");

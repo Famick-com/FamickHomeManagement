@@ -1,4 +1,4 @@
-using Famick.HomeManagement.Core.Mcp;
+using Famick.HomeManagement.Core.Configuration;
 using Famick.HomeManagement.Mcp.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;

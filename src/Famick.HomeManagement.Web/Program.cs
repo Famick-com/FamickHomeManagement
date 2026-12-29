@@ -23,6 +23,7 @@ using Famick.HomeManagement.Shared.Captcha;
 using Famick.HomeManagement.Web.Shared;
 using Famick.HomeManagement.Web.Shared.Authentication;
 using Famick.HomeManagement.Web.Shared.Middleware;
+using Famick.HomeManagement.Web.Shared.OAuth;
 using Famick.HomeManagement.Infrastructure.Services;
 using Famick.HomeManagement.Core;
 using Famick.HomeManagement.Core.Services;
@@ -300,6 +301,14 @@ builder.Services.AddAuthentication(options =>
     JwtBearerDefaults.AuthenticationScheme,
     // Asked first, so Home Assistant's identity headers don't sign anyone in to the MCP endpoint
     selectFirst: McpEndpointAuthenticationExtensions.SelectScheme);
+
+// Lets assistants connect with OAuth. Off unless FeatureManagement:mcp_server_enabled is set and
+// BaseUrl is a public https address.
+if (!isJobMode)
+{
+    builder.Services.AddOAuthServer(
+        builder.Configuration, LoggerFactory.Create(b => b.AddSerilog()).CreateLogger("OAuthServer"));
+}
 
 // Configure authorization policies for role-based access
 builder.Services.AddAuthorization(AuthorizationPolicies.Configure);

@@ -2,6 +2,7 @@ using Famick.HomeManagement.Core.DTOs.Users;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Core.Services;
 using Famick.HomeManagement.Domain.Entities;
+using Famick.HomeManagement.Infrastructure.OAuth;
 using Famick.HomeManagement.Infrastructure.Services;
 using Famick.HomeManagement.TestSupport.Containers;
 using FluentAssertions;
@@ -147,7 +148,7 @@ public class UserProfileServiceChangePasswordTests : IClassFixture<PostgresConta
     }
 
     [Fact]
-    public async Task ChangePasswordAsync_removes_the_devices_the_member_approved()
+    public async Task ChangePasswordAsync_removes_the_devices_and_ends_the_apps_the_member_approved()
     {
         var harness = await SeedAsync();
         await using (var seed = _fixture.CreateDbContext())
@@ -159,6 +160,12 @@ public class UserProfileServiceChangePasswordTests : IClassFixture<PostgresConta
                 Name = "TV",
                 TokenHash = Guid.NewGuid().ToString("N"),
                 ApprovedByUserId = harness.UserId
+            });
+            var tenantId = (await seed.Users.FindAsync(harness.UserId))!.TenantId;
+            seed.Tenants.Add(new Tenant { Id = tenantId, Name = "Household" });
+            seed.OAuthConnections.Add(new OAuthConnection
+            {
+                TenantId = tenantId, UserId = harness.UserId, Status = "valid"
             });
             await seed.SaveChangesAsync();
         }
@@ -175,6 +182,7 @@ public class UserProfileServiceChangePasswordTests : IClassFixture<PostgresConta
         await using var verify = _fixture.CreateDbContext();
         (await verify.HouseholdDevices.IgnoreQueryFilters().AnyAsync(d => d.ApprovedByUserId == harness.UserId))
             .Should().BeFalse("a device approved with a password that has since changed may not have been the member's doing");
+        (await verify.OAuthConnections.SingleAsync(c => c.UserId == harness.UserId)).Status.Should().Be("revoked");
     }
 
     [Fact]

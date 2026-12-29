@@ -3,6 +3,7 @@ using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Domain.Interfaces;
 using Famick.HomeManagement.Infrastructure.Configuration;
+using Famick.HomeManagement.Infrastructure.OAuth;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 
@@ -176,6 +177,10 @@ public class HomeManagementDbContext : DbContext
     // Tokens members create for AI assistants
     public DbSet<McpAccessToken> McpAccessTokens => Set<McpAccessToken>();
 
+    // OAuth: apps that members let into the household, such as AI assistants
+    public DbSet<OAuthConnection> OAuthConnections => Set<OAuthConnection>();
+    public DbSet<OAuthSignInRequest> OAuthSignInRequests => Set<OAuthSignInRequest>();
+
     // Data portability — export and restore sessions
     public DbSet<HouseholdDataTransfer> HouseholdDataTransfers => Set<HouseholdDataTransfer>();
     public DbSet<HouseholdDataTransferItem> HouseholdDataTransferItems => Set<HouseholdDataTransferItem>();
@@ -208,6 +213,7 @@ public class HomeManagementDbContext : DbContext
 
         // Apply all entity configurations from this assembly
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(HomeManagementDbContext).Assembly);
+        modelBuilder.ConfigureOAuth();
 
         // Apply global query filters for tenant isolation
         // Behavior depends on multi-tenancy configuration:

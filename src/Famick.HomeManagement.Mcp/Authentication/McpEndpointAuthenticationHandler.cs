@@ -1,7 +1,7 @@
 using System.Security.Claims;
 using System.Text.Encodings.Web;
 using Famick.HomeManagement.Core.Interfaces;
-using Famick.HomeManagement.Core.Mcp;
+using Famick.HomeManagement.Core.Configuration;
 using Famick.HomeManagement.FeatureFlags;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http;
