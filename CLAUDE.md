@@ -500,7 +500,18 @@ independent:
 
 An `image-v<version>` tag needs a `## <version>` section in `CHANGELOG.md` at the tagged
 commit: `docker-image.yml` checks it before building, and publishes it as the tag's GitHub
-release once the image is up.
+release once the image is up. For a stable version it also publishes the entry on
+famick.com/release-notes (`scripts/release-notes-entry.py`): the section's intro is the summary,
+and an optional hidden block at the top of the section gives the entry a title and highlights:
+
+```markdown
+<!-- release-notes
+title: Shared chores and a meal planner that shops for you
+- Share a chore between members, or have them take turns
+-->
+```
+
+Without the block, the title is "Self-hosted <version>" and the highlights are the `###` headings.
 
 Example:
 - `git tag image-v1.0.0-beta50 && git push origin image-v1.0.0-beta50` → image-only publish
