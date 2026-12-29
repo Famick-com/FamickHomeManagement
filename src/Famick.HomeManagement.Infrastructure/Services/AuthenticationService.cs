@@ -11,6 +11,7 @@ using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Configuration;
 using Famick.HomeManagement.Infrastructure.Data;
+using Famick.HomeManagement.Infrastructure.OAuth;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -704,6 +705,9 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
             token.RevokedAt = DateTime.UtcNow;
         }
 
+        // Apps the member connected are signed in as them too. Saved with the sessions, so a request
+        // cut short can't end one without the other.
+        await OAuthConnections.RevokeAllForUserAsync(_context, userId, cancellationToken);
         await _context.SaveChangesAsync(cancellationToken);
 
         // Every session is signed out, so every device registered for push goes with them.
@@ -722,6 +726,7 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
         // force sign-out and similar paths may want the bump even with no active tokens.
         var nowSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         await _jwtMinIatService.BumpAsync(userId, nowSeconds, cancellationToken);
+        await OAuthConnections.SweepAllForUserAsync(_context, userId, cancellationToken);
     }
 
     /// <summary>

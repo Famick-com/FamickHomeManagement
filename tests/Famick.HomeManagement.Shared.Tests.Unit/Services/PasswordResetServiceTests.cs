@@ -5,6 +5,7 @@ using Famick.HomeManagement.Core.DTOs.Authentication;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Infrastructure.Data;
+using Famick.HomeManagement.Infrastructure.OAuth;
 using Famick.HomeManagement.Infrastructure.Services;
 using Famick.HomeManagement.Messaging.Interfaces;
 using FluentAssertions;
@@ -196,6 +197,9 @@ public class PasswordResetServiceTests
         db.HouseholdDevices.AddRange(
             new HouseholdDevice { Id = Guid.NewGuid(), TenantId = tenantId, Name = "Theirs", TokenHash = "a", ApprovedByUserId = user.Id },
             new HouseholdDevice { Id = Guid.NewGuid(), TenantId = tenantId, Name = "Other's", TokenHash = "b", ApprovedByUserId = other.Id });
+        db.OAuthConnections.AddRange(
+            new OAuthConnection { TenantId = tenantId, UserId = user.Id, Status = "valid" },
+            new OAuthConnection { TenantId = tenantId, UserId = other.Id, Status = "valid" });
         await db.SaveChangesAsync();
 
         var hasher = new Mock<IPasswordHasher>();
@@ -209,6 +213,7 @@ public class PasswordResetServiceTests
                 {
                     Id = Guid.NewGuid(), TenantId = tenantId, Name = "Redeemed meanwhile", TokenHash = "c", ApprovedByUserId = user.Id
                 });
+                db.OAuthConnections.Add(new OAuthConnection { TenantId = tenantId, UserId = user.Id, Status = "valid" });
                 db.SaveChanges();
             })
             .Returns(Task.CompletedTask);
@@ -241,6 +246,9 @@ public class PasswordResetServiceTests
 
         // A device the member approved could have been approved by whoever had their password
         (await db.HouseholdDevices.Select(d => d.Name).ToListAsync()).Should().Equal("Other's");
+        // And so could an app they connected
+        (await db.OAuthConnections.Where(c => c.Status == "valid").Select(c => c.UserId).ToListAsync())
+            .Should().Equal(other.Id);
     }
 
     private static HomeManagementDbContext NewDb() =>

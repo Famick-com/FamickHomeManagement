@@ -6,6 +6,7 @@ using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Core.Validators.Common;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Infrastructure.Data;
+using Famick.HomeManagement.Infrastructure.OAuth;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -164,6 +165,7 @@ public class UserProfileService : IUserProfileService
 
         await FeedTokens.RevokeAllForUserAsync(_context, userId, cancellationToken);
         await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, userId, cancellationToken);
+        await OAuthConnections.RevokeAllForUserAsync(_context, userId, cancellationToken);
         // Every session ends, this one included, so the devices they registered for push go too. The
         // app registers again once it has signed back in.
         await SessionDevices.RemoveAllAsync(_context, userId, cancellationToken);
@@ -180,6 +182,7 @@ public class UserProfileService : IUserProfileService
         var nowSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         await _jwtMinIatService.BumpAsync(userId, nowSeconds, cancellationToken);
         await HouseholdDeviceService.SweepAllApprovedByAsync(_context, userId, cancellationToken);
+        await OAuthConnections.SweepAllForUserAsync(_context, userId, cancellationToken);
 
         _logger.LogInformation("User password changed: {UserId}", userId);
     }

@@ -11,6 +11,7 @@ public static class StartupExtensions
         services.AddKeyedScoped<IJob, CalendarRemindersJob>("calendar-reminders");
         services.AddKeyedScoped<IJob, ExternalCalendarSyncJob>("external-calendar-sync");
         services.AddKeyedScoped<IJob, AccountPurgeJob>("account-purge");
+        services.AddKeyedScoped<IJob, OAuthCleanupJob>("oauth-cleanup");
         return services;
     }
 }

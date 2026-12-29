@@ -1,0 +1,140 @@
+using Famick.HomeManagement.Domain.Enums;
+using Famick.HomeManagement.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
+using static OpenIddict.Abstractions.OpenIddictConstants;
+
+namespace Famick.HomeManagement.Infrastructure.OAuth;
+
+/// <summary>
+/// When a member's OAuth connections work, and what ends them.
+/// </summary>
+/// <remarks>
+/// Only the connection is marked. Its codes and tokens are looked up together with it, so they stop
+/// at the same moment, including ones issued while it was being revoked.
+/// </remarks>
+public static class OAuthConnections
+{
+    /// <summary>
+    /// Revokes every connection <paramref name="userId"/> approved. The caller saves.
+    /// </summary>
+    /// <remarks>
+    /// Called where a member's standing credentials end, alongside
+    /// <see cref="Services.HouseholdDeviceService.RemoveAllApprovedByAsync"/>. Query filters are
+    /// ignored because some callers, such as a reset link, run with no tenant.
+    /// If the client disconnects between this and the caller's save, that save fails with a
+    /// concurrency error and nothing is changed; trying again works.
+    /// </remarks>
+    public static async Task RevokeAllForUserAsync(
+        HomeManagementDbContext context, Guid userId, CancellationToken cancellationToken)
+    {
+        foreach (var connection in await context.OAuthConnections
+                     .IgnoreQueryFilters()
+                     .Where(c => c.UserId == userId && c.Status == Statuses.Valid)
+                     .ToListAsync(cancellationToken))
+        {
+            connection.Status = Statuses.Revoked;
+            connection.ConcurrencyToken = Guid.NewGuid().ToString();
+        }
+    }
+
+    /// <summary>
+    /// Revokes and saves at once. For after the member's sessions have ended: a connection made
+    /// between the staged revocation and the end of the sessions is caught here, and one completed
+    /// later is refused by <see cref="ApprovalStandsAsync"/>.
+    /// </summary>
+    public static async Task SweepAllForUserAsync(
+        HomeManagementDbContext context, Guid userId, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            await RevokeAllForUserAsync(context, userId, cancellationToken);
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken);
+                return;
+            }
+            catch (DbUpdateConcurrencyException ex) when (ex.Entries.Count > 0)
+            {
+                // Changed or removed since it was read, for instance by the client disconnecting.
+                // Let go of that copy and look again.
+                foreach (var entry in ex.Entries)
+                {
+                    entry.State = EntityState.Detached;
+                }
+            }
+        }
+    }
+
+    /// <summary>Revokes one connection and saves at once.</summary>
+    public static Task RevokeAsync(HomeManagementDbContext context, Guid id, CancellationToken cancellationToken) =>
+        context.OAuthConnections
+            .IgnoreQueryFilters()
+            .Where(c => c.Id == id)
+            .ExecuteUpdateAsync(
+                c => c.SetProperty(x => x.Status, Statuses.Revoked)
+                    .SetProperty(x => x.ConcurrencyToken, Guid.NewGuid().ToString())
+                    .SetProperty(x => x.UpdatedAt, DateTime.UtcNow),
+                cancellationToken);
+
+    /// <summary>
+    /// Whether a member may still hold a connection to the household: both active, neither being
+    /// deleted, and the member with a role in it. With <paramref name="write"/>, a role that can
+    /// make changes.
+    /// </summary>
+    public static Task<bool> MemberMayConnectAsync(
+        HomeManagementDbContext context, Guid tenantId, Guid userId, bool write, CancellationToken cancellationToken) =>
+        context.Users
+            .IgnoreQueryFilters()
+            .AnyAsync(u => u.Id == userId && u.TenantId == tenantId && u.IsActive && u.DeletionRequestedAt == null
+                && context.Tenants.IgnoreQueryFilters()
+                    .Any(t => t.Id == tenantId && t.IsActive && t.DeletionRequestedAt == null)
+                && context.UserRoles.IgnoreQueryFilters()
+                    .Any(r => r.UserId == userId && r.TenantId == tenantId
+                        && (!write || r.Role == Role.Editor || r.Role == Role.Admin)),
+                cancellationToken);
+
+    /// <summary>
+    /// Whether an approval made at <paramref name="approvedAt"/> still counts: the member's sessions
+    /// have not been ended since. Both times are whole seconds, and an approval in the same second is
+    /// refused because it could have come first.
+    /// </summary>
+    public static async Task<bool> ApprovalStandsAsync(
+        HomeManagementDbContext context, Guid userId, DateTime approvedAt, CancellationToken cancellationToken)
+    {
+        var approved = new DateTimeOffset(DateTime.SpecifyKind(approvedAt, DateTimeKind.Utc)).ToUnixTimeSeconds();
+        var minIat = await context.UserJwtMinIats
+            .IgnoreQueryFilters()
+            .Where(m => m.UserId == userId)
+            .Select(m => (long?)m.MinIat)
+            .FirstOrDefaultAsync(cancellationToken);
+        return minIat is null || minIat < approved;
+    }
+
+    /// <summary>
+    /// Removes codes and tokens that have expired or whose connection has ended, then connections
+    /// with nothing left to use, and unanswered sign-ins.
+    /// </summary>
+    /// <remarks>
+    /// A replaced refresh token is kept until it would have expired. Its turning up again is the
+    /// sign that it was stolen, and the client it was stolen from may be away for weeks.
+    /// A day's grace keeps this clear of a sign-in that is under way.
+    /// </remarks>
+    public static async Task<(int Tokens, int Connections)> RemoveExpiredAsync(
+        HomeManagementDbContext context, DateTime now, CancellationToken cancellationToken)
+    {
+        var cutoff = now.AddDays(-1);
+        await context.OAuthSignInRequests.Where(r => r.ExpiresAt < cutoff).ExecuteDeleteAsync(cancellationToken);
+
+        var tokens = await context.Set<OAuthToken>()
+            .Where(t => t.ExpirationDate < cutoff
+                || context.OAuthConnections.IgnoreQueryFilters()
+                    .Any(c => c.Id == t.Authorization!.Id && c.Status != Statuses.Valid && c.UpdatedAt < cutoff))
+            .ExecuteDeleteAsync(cancellationToken);
+
+        var connections = await context.OAuthConnections
+            .IgnoreQueryFilters()
+            .Where(c => c.CreatedAt < cutoff && !c.Tokens.Any())
+            .ExecuteDeleteAsync(cancellationToken);
+        return (tokens, connections);
+    }
+}

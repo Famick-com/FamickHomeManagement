@@ -6,6 +6,7 @@ using Famick.HomeManagement.Core.Validators.Common;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Data;
+using Famick.HomeManagement.Infrastructure.OAuth;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -186,6 +187,10 @@ public class UserManagementService : IUserManagementService
         var rolesChanged = !user.UserRoles.Select(r => r.Role).ToHashSet().SetEquals(roles);
         // A device can be approved only by an Editor or Admin, and acts on their standing
         var losesDevices = deactivated || !roles.Any(r => r is Role.Editor or Role.Admin);
+        // A connected app was allowed with the access the member had. A member who was only ever a
+        // Viewer keeps theirs, which can only read.
+        var losesConnections = deactivated
+            || (losesDevices && user.UserRoles.Any(r => r.Role is Role.Editor or Role.Admin));
 
         // A member's sign-in email is fixed once their account exists; it is not editable here.
         user.FirstName = request.FirstName.Trim();
@@ -194,6 +199,8 @@ public class UserManagementService : IUserManagementService
             await FeedTokens.RevokeAllForUserAsync(_context, user.Id, cancellationToken);
         if (losesDevices)
             await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, user.Id, cancellationToken);
+        if (losesConnections)
+            await OAuthConnections.RevokeAllForUserAsync(_context, user.Id, cancellationToken);
         user.IsActive = request.IsActive;
         user.UpdatedAt = DateTime.UtcNow;
 
@@ -221,6 +228,8 @@ public class UserManagementService : IUserManagementService
             await EndAccessTokensAsync(user.Id, cancellationToken);
         if (losesDevices)
             await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, cancellationToken);
+        if (losesConnections)
+            await OAuthConnections.SweepAllForUserAsync(_context, user.Id, cancellationToken);
 
         _logger.LogInformation("User updated: {UserId}", user.Id);
 
@@ -312,6 +321,7 @@ public class UserManagementService : IUserManagementService
         await FeedTokens.RevokeAllForUserAsync(_context, userId, cancellationToken);
         await PasswordResetLinks.RevokeAllForUserAsync(_context, userId, cancellationToken);
         await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, userId, cancellationToken);
+        await OAuthConnections.RevokeAllForUserAsync(_context, userId, cancellationToken);
 
         if (mailEnabled)
         {
@@ -323,6 +333,7 @@ public class UserManagementService : IUserManagementService
             await _context.SaveChangesAsync(cancellationToken);
             await EndAccessTokensAsync(user.Id, cancellationToken);
             await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, cancellationToken);
+            await OAuthConnections.SweepAllForUserAsync(_context, user.Id, cancellationToken);
             await SessionDevices.RemoveEndedAsync(_context, user.Id);
 
             if (await _passwordReset.SendAdminResetAsync(user.Id, baseUrl, cancellationToken))
@@ -354,6 +365,7 @@ public class UserManagementService : IUserManagementService
         await _context.SaveChangesAsync(cancellationToken);
         await EndAccessTokensAsync(user.Id, cancellationToken);
         await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, cancellationToken);
+        await OAuthConnections.SweepAllForUserAsync(_context, user.Id, cancellationToken);
         await SessionDevices.RemoveEndedAsync(_context, user.Id);
 
         _logger.LogInformation("Password reset by admin for user {UserId}", user.Id);

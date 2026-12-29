@@ -9,6 +9,7 @@ using Famick.HomeManagement.Messaging.Interfaces;
 using Microsoft.Extensions.DependencyInjection;
 using Famick.HomeManagement.Domain.Interfaces;
 using Famick.HomeManagement.Infrastructure.Data;
+using Famick.HomeManagement.Infrastructure.OAuth;
 using Famick.HomeManagement.Infrastructure.DataPortability;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -945,10 +946,11 @@ public class AccountDeletionService : IAccountDeletionService
             token.RevokedAt = now;
         }
 
-        if (tokens.Count > 0)
-            await _context.SaveChangesAsync(ct);
+        await OAuthConnections.RevokeAllForUserAsync(_context, userId, ct);
+        await _context.SaveChangesAsync(ct);
 
         await _jwtMinIat.BumpAsync(userId, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1, ct);
+        await OAuthConnections.SweepAllForUserAsync(_context, userId, ct);
 
         // The sessions have ended, which is what the request depends on, so a failure here is logged
         // rather than failing it, or the household's other members, still to come. The purge takes

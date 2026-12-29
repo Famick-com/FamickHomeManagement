@@ -16,3 +16,6 @@
 # Daily account deletion (08:30 UTC): final reminders, then purge households and users
 # whose 30-day grace period has run out.
 30 8 * * * dotnet /app/Famick.HomeManagement.Web.dll run-job account-purge
+
+# Daily cleanup (09:15 UTC) of expired sign-ins from connected apps, such as AI assistants.
+15 9 * * * dotnet /app/Famick.HomeManagement.Web.dll run-job oauth-cleanup

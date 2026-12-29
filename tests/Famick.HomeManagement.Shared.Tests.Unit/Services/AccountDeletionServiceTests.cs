@@ -4,6 +4,7 @@ using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Domain.Interfaces;
 using Famick.HomeManagement.Infrastructure.Data;
+using Famick.HomeManagement.Infrastructure.OAuth;
 using Famick.HomeManagement.Infrastructure.Services;
 using Famick.HomeManagement.Messaging.DTOs;
 using Famick.HomeManagement.Messaging.Interfaces;
@@ -149,6 +150,31 @@ public class AccountDeletionServiceTests : IDisposable
         // Without the min-iat bump an access token minted seconds earlier would still be
         // accepted, and the cancel-on-return rule would read it as the user coming back.
         _jwtMinIat.Verify(s => s.BumpAsync(_memberId, It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task RequestingEndsConnectedAppsWithTheSessions()
+    {
+        void Connect()
+        {
+            _context.OAuthConnections.Add(new OAuthConnection { TenantId = _tenantId, UserId = _memberId, Status = "valid" });
+            _context.SaveChanges();
+        }
+        Connect();
+        string? whenSessionsEnded = null;
+        // And one made after the request saved its revocations, before the sessions ended
+        _jwtMinIat.Setup(s => s.BumpAsync(_memberId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .Callback(() =>
+            {
+                whenSessionsEnded = _context.OAuthConnections.AsNoTracking().Single().Status;
+                Connect();
+            })
+            .Returns(Task.CompletedTask);
+
+        await _service.RequestAsync(_memberId);
+
+        whenSessionsEnded.Should().Be("revoked");
+        (await _context.OAuthConnections.CountAsync(c => c.Status == "revoked")).Should().Be(2);
     }
 
     [Fact]
