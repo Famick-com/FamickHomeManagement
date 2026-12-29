@@ -29,15 +29,18 @@ Back up your database. The server applies its database migrations automatically 
 - **Expect one repeat on the day you upgrade.** The record of what was sent starts empty, so the
   first summary after the upgrade goes out even if nothing changed since the last one, and a
   calendar reminder already sent shortly before the upgrade can be sent once more.
-- **Chore due dates follow the household's calendar.** A chore that has never been done is due
-  today rather than overdue, and the summary's overdue count no longer includes chores due today.
+- **Chore due dates follow the household's calendar.** A chore without a due time is due all day
+  and becomes overdue only when its day ends, so the morning summary's overdue count no longer
+  includes chores due later that day. A chore that has never been done is first due on its start
+  date (a weekly or monthly one on its first chosen day after it), or today if it has none.
   Chores gain a due time. The migration fills it in from a start date with a time of day; a
   chore whose start date is at midnight stays due any time that day.
 - **Repeating events keep their local time across clock changes.** A series created in summer
   used to show an hour off all winter; it now stays at the time it was created for.
 - **Open Food Facts requests carry an email address.** Its API guidelines ask each app to
   identify itself, so requests name the server's first active administrator's email, unless the
-  plugin's `contactEmail` setting gives another.
+  plugin's `contactEmail` setting gives another. When neither is a plain email address, they
+  carry the project's URL, as before.
 - **Every household keeps an active Admin.** Making the last active Admin an Editor or Viewer,
   deactivating them or removing them is refused. Roles sent to the users API must be defined
   ones, and at least one.
