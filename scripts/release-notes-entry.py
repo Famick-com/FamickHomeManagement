@@ -38,8 +38,11 @@ MAX_HIGHLIGHTS = 6
 
 
 def plain(text: str) -> str:
+    """Drop Markdown marks but keep what they wrap, including underscores inside words."""
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)  # [text](link) -> text
-    text = re.sub(r"[*_`]+", "", text)
+    text = re.sub(r"`([^`]*)`", r"\1", text)                   # `code` -> code
+    text = re.sub(r"(\*\*|__)(.+?)\1", r"\2", text)            # **bold** / __bold__
+    text = re.sub(r"(?<!\w)([*_])(\S(?:.*?\S)?)\1(?!\w)", r"\2", text)  # *em* / _em_
     return " ".join(text.split())
 
 
@@ -55,9 +58,14 @@ def entry(section: str, version: str, date: str) -> dict:
             elif line.startswith("- "):
                 highlights.append(plain(line[2:]))
     body = re.sub(r"<!--.*?-->", "", section, flags=re.S)
+    # docker-image.yml appends the image name as the last line; it is not part of the notes.
+    body = re.sub(r"\n\*\*Docker image:\*\*[^\n]*\s*$", "", body)
 
-    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", body) if p.strip()]
-    intro = next((p for p in paragraphs if not p.startswith(("#", "-", "*", "|", ">"))), "")
+    # The intro is the prose before the section's first heading, and only that: a section that
+    # opens with a heading has no intro, rather than borrowing a feature's description.
+    opening = re.split(r"^#", body, maxsplit=1, flags=re.M)[0]
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", opening) if p.strip()]
+    intro = next((p for p in paragraphs if not p.startswith(("- ", "|", ">"))), "")
 
     if not highlights:
         highlights = [
