@@ -178,6 +178,41 @@ public class UserProfileServiceChangePasswordTests : IClassFixture<PostgresConta
     }
 
     [Fact]
+    public async Task ChangePasswordAsync_revokes_the_members_assistant_tokens()
+    {
+        async Task AddTokenAsync(Guid userId, Guid tenantId)
+        {
+            await using var db = _fixture.CreateDbContext();
+            db.McpAccessTokens.Add(new McpAccessToken
+            {
+                Id = Guid.NewGuid(), TenantId = tenantId, UserId = userId, Name = "Assistant",
+                TokenHash = Guid.NewGuid().ToString("N"), DisplayPrefix = "fmcp_abcd"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // One from before, and one created after the change saved, before the sessions ended
+        var harness = await SeedAsync(AddTokenAsync);
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            await AddTokenAsync(harness.UserId, (await seed.Users.FindAsync(harness.UserId))!.TenantId);
+        }
+
+        await harness.Service.ChangePasswordAsync(
+            harness.UserId,
+            new ChangePasswordRequest
+            {
+                CurrentPassword = harness.OldPassword,
+                NewPassword = harness.NewPassword,
+                ConfirmPassword = harness.NewPassword
+            });
+
+        await using var verify = _fixture.CreateDbContext();
+        (await verify.McpAccessTokens.IgnoreQueryFilters().Where(t => t.UserId == harness.UserId).ToListAsync())
+            .Should().HaveCount(2).And.OnlyContain(t => t.RevokedAt != null);
+    }
+
+    [Fact]
     public async Task ChangePasswordAsync_unregisters_the_members_phones_from_push()
     {
         // Every session ends with the change, so nothing they registered keeps receiving the member's

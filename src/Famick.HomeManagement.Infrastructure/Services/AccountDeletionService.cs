@@ -945,10 +945,16 @@ public class AccountDeletionService : IAccountDeletionService
             token.RevokedAt = now;
         }
 
-        if (tokens.Count > 0)
-            await _context.SaveChangesAsync(ct);
+        // Already refused while the deletion is pending; ended so that calling it off doesn't bring an
+        // assistant's access back with it.
+        await McpAccessTokenService.RevokeAllForUserAsync(_context, userId, ct);
+        await _context.SaveChangesAsync(ct);
 
         await _jwtMinIat.BumpAsync(userId, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1, ct);
+
+        // Again, for one being created meanwhile. The sessions have already ended, so a caller
+        // hanging up doesn't stop it.
+        await McpAccessTokenService.SweepAllForUserAsync(_context, userId, CancellationToken.None);
 
         // The sessions have ended, which is what the request depends on, so a failure here is logged
         // rather than failing it, or the household's other members, still to come. The purge takes

@@ -17,6 +17,8 @@ using Famick.HomeManagement.FeatureFlags;
 using Famick.HomeManagement.Infrastructure;
 using Famick.HomeManagement.Jobs;
 using Famick.HomeManagement.Logging.Redaction;
+using Famick.HomeManagement.Mcp;
+using Famick.HomeManagement.Mcp.Authentication;
 using Famick.HomeManagement.Shared.Captcha;
 using Famick.HomeManagement.Web.Shared;
 using Famick.HomeManagement.Web.Shared.Authentication;
@@ -160,6 +162,7 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 
 builder.Services.AddInfrastructure(builder.Configuration, builder.Environment);
 builder.Services.AddFeatureFlags(builder.Configuration);
+builder.Services.AddMcp(builder.Configuration);
 builder.Services.AddLoggingRedaction().AddDefaultRedactors();
 // Phase 4 chunk 4.B — captcha gate. Self-hosted leaves RecaptchaSettings.SecretKey
 // empty, which binds NoOpCaptchaService (no public-internet abuse surface).
@@ -284,12 +287,19 @@ builder.Services.AddAuthentication(options =>
         NameClaimType = "sub",  // Use "sub" claim as the user identifier
         RoleClaimType = "role"  // Match short claim name when MapInboundClaims is false
     };
-    // A household device credential is not a JWT; hand it to the device scheme.
-    options.ForwardDefaultSelector = HouseholdDeviceAuthenticationExtensions.SelectScheme;
+    // The MCP endpoint takes only its own credentials. Elsewhere, a household device credential
+    // is not a JWT; hand it to the device scheme.
+    options.ForwardDefaultSelector = context =>
+        McpEndpointAuthenticationExtensions.SelectScheme(context)
+        ?? HouseholdDeviceAuthenticationExtensions.SelectScheme(context);
 })
 .AddHouseholdDevice()
+.AddMcpAuthentication()
 .AddHaIngress()
-.AddHaIngressOrFallbackPolicyScheme(JwtBearerDefaults.AuthenticationScheme);
+.AddHaIngressOrFallbackPolicyScheme(
+    JwtBearerDefaults.AuthenticationScheme,
+    // Asked first, so Home Assistant's identity headers don't sign anyone in to the MCP endpoint
+    selectFirst: McpEndpointAuthenticationExtensions.SelectScheme);
 
 // Configure authorization policies for role-based access
 builder.Services.AddAuthorization(AuthorizationPolicies.Configure);
@@ -581,6 +591,9 @@ app.UseAuthentication();
 // nothing later in the pipeline treats a device as a member.
 app.UseHouseholdDeviceGate();
 
+// The MCP endpoint's switch, household check and rate limit, once it is known who is calling.
+app.UseMcpGate();
+
 // Phase 1 — destination-side JWT revocation. Runs immediately after AuthN so a
 // stale-iat token is rejected before any flow-specific middleware (must_change_password,
 // must_accept_terms) can let it through their allow-lists.
@@ -623,6 +636,9 @@ app.MapHealthChecks("/health", new HealthCheckOptions
 
 // Map API controllers
 app.MapControllers();
+
+// Map the MCP endpoint for AI assistants. Off unless the mcp_server_enabled flag is on.
+app.MapMcpEndpoint();
 
 // First-run setup lives at /setup. /register is kept as an alias for older links, which
 // would otherwise fall through to the SPA fallback and render its not-found page.

@@ -704,6 +704,7 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
             token.RevokedAt = DateTime.UtcNow;
         }
 
+        await McpAccessTokenService.RevokeAllForUserAsync(_context, userId, cancellationToken);
         await _context.SaveChangesAsync(cancellationToken);
 
         // Every session is signed out, so every device registered for push goes with them.
@@ -722,6 +723,11 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
         // force sign-out and similar paths may want the bump even with no active tokens.
         var nowSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         await _jwtMinIatService.BumpAsync(userId, nowSeconds, cancellationToken);
+
+        // Again after the bump, so an AI assistant's token being created by a session that just ended
+        // is either revoked here or refused as it is created. The sessions have already ended, so a
+        // caller hanging up doesn't stop it.
+        await McpAccessTokenService.SweepAllForUserAsync(_context, userId, CancellationToken.None);
     }
 
     /// <summary>

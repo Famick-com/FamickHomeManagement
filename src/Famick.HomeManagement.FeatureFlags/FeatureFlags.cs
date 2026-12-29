@@ -49,6 +49,12 @@ public static class FeatureFlags
     public const string DietaryProfilesEnabled = "dietary_profiles_enabled";
 
     /// <summary>
+    /// Gates the MCP endpoint, which lets AI assistants use a household, and creating the tokens
+    /// that open it. Tokens can still be listed and revoked while it is off.
+    /// </summary>
+    public const string McpServerEnabled = "mcp_server_enabled";
+
+    /// <summary>
     /// Returns the full list of registered flag names. Used by diagnostics endpoints and tests
     /// to verify every defined flag is wired up.
     /// </summary>
@@ -61,6 +67,7 @@ public static class FeatureFlags
         ProxySignupEnabled,
         ProxyAgentEnabled,
         ProxyTunnelEnabled,
-        DietaryProfilesEnabled
+        DietaryProfilesEnabled,
+        McpServerEnabled
     ];
 }

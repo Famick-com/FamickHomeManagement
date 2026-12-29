@@ -36,6 +36,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Famick.HomeManagement.Web\Famick.HomeManagement.Web.csproj" />
+    <ProjectReference Include="..\Famick.HomeManagement.TestSupport\Famick.HomeManagement.TestSupport.csproj" />
   </ItemGroup>
 
 </Project>

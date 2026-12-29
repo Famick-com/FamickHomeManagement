@@ -196,6 +196,9 @@ public class PasswordResetServiceTests
         db.HouseholdDevices.AddRange(
             new HouseholdDevice { Id = Guid.NewGuid(), TenantId = tenantId, Name = "Theirs", TokenHash = "a", ApprovedByUserId = user.Id },
             new HouseholdDevice { Id = Guid.NewGuid(), TenantId = tenantId, Name = "Other's", TokenHash = "b", ApprovedByUserId = other.Id });
+        db.McpAccessTokens.AddRange(
+            new McpAccessToken { Id = Guid.NewGuid(), TenantId = tenantId, UserId = user.Id, Name = "Theirs", TokenHash = "d" },
+            new McpAccessToken { Id = Guid.NewGuid(), TenantId = tenantId, UserId = other.Id, Name = "Other's", TokenHash = "e" });
         await db.SaveChangesAsync();
 
         var hasher = new Mock<IPasswordHasher>();
@@ -208,6 +211,10 @@ public class PasswordResetServiceTests
                 db.HouseholdDevices.Add(new HouseholdDevice
                 {
                     Id = Guid.NewGuid(), TenantId = tenantId, Name = "Redeemed meanwhile", TokenHash = "c", ApprovedByUserId = user.Id
+                });
+                db.McpAccessTokens.Add(new McpAccessToken
+                {
+                    Id = Guid.NewGuid(), TenantId = tenantId, UserId = user.Id, Name = "Created meanwhile", TokenHash = "f"
                 });
                 db.SaveChanges();
             })
@@ -241,6 +248,8 @@ public class PasswordResetServiceTests
 
         // A device the member approved could have been approved by whoever had their password
         (await db.HouseholdDevices.Select(d => d.Name).ToListAsync()).Should().Equal("Other's");
+        // And so could an assistant's token
+        (await db.McpAccessTokens.Where(t => t.RevokedAt == null).Select(t => t.Name).ToListAsync()).Should().Equal("Other's");
     }
 
     private static HomeManagementDbContext NewDb() =>

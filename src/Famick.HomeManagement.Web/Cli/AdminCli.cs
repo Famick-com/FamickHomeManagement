@@ -3,8 +3,10 @@ using System.Security.Cryptography;
 using System.Text;
 using Famick.HomeManagement.Core.Services;
 using Famick.HomeManagement.Core.Validators.Common;
+using Famick.HomeManagement.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Famick.HomeManagement.Web.Cli;
 
@@ -102,6 +104,12 @@ public static class AdminCli
             }
 
             await context.SaveChangesAsync();
+
+            // End the sessions still running on an access token, then the AI assistant tokens they
+            // could have created, in that order so none slips in between.
+            await new JwtMinIatService(context, NullLogger<JwtMinIatService>.Instance)
+                .BumpAsync(user.Id, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1);
+            await McpAccessTokenService.SweepAllForUserAsync(context, user.Id, CancellationToken.None);
 
             Console.WriteLine($"Password reset successfully for user: {email}");
             if (activeTokens.Any())

@@ -362,6 +362,45 @@ public class UserManagementServiceTests : IDisposable
     }
 
     [Theory]
+    [InlineData(Role.Viewer, true, true)]
+    [InlineData(Role.Editor, true, true)]
+    [InlineData(Role.Editor, false, false)]
+    public async Task A_members_assistant_tokens_end_with_their_access_and_not_with_a_role(Role role, bool active, bool kept)
+    {
+        await AddMemberAsync("boss@example.com", Role.Admin);
+        var created = await Service(mailConfigured: false).CreateUserAsync(Request("ann@example.com"), BaseUrl);
+        AddAssistantToken(created.UserId);
+        // And one created after the update saved its revocations, before the sessions ended
+        _jwtMinIat.Setup(j => j.BumpAsync(created.UserId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .Callback(() => AddAssistantToken(created.UserId))
+            .Returns(Task.CompletedTask);
+
+        await Service(mailConfigured: false).UpdateUserAsync(created.UserId, new UpdateUserRequest
+        {
+            FirstName = "Ann", LastName = "Example", Roles = [role], IsActive = active
+        });
+
+        (await _context.McpAccessTokens.ToListAsync()).Should().NotBeEmpty()
+            .And.OnlyContain(t => t.RevokedAt == null == kept);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_reset_revokes_the_members_assistant_tokens(bool mailConfigured)
+    {
+        var user = await MemberWithASessionAsync();
+        AddAssistantToken(user.Id);
+        _jwtMinIat.Setup(j => j.BumpAsync(user.Id, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .Callback(() => AddAssistantToken(user.Id))
+            .Returns(Task.CompletedTask);
+
+        await Service(mailConfigured).AdminResetPasswordAsync(user.Id, new AdminResetPasswordRequest(), BaseUrl);
+
+        (await _context.McpAccessTokens.ToListAsync()).Should().HaveCountGreaterThan(1).And.OnlyContain(t => t.RevokedAt != null);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task A_reset_removes_the_members_devices(bool mailConfigured)
@@ -422,6 +461,16 @@ public class UserManagementServiceTests : IDisposable
         {
             Id = Guid.NewGuid(), TenantId = _tenantId, UserId = userId, Token = Guid.NewGuid().ToString("N"),
             Platform = DevicePlatform.iOS, SessionId = session ?? Guid.NewGuid()
+        });
+        _context.SaveChanges();
+    }
+
+    private void AddAssistantToken(Guid userId)
+    {
+        _context.McpAccessTokens.Add(new McpAccessToken
+        {
+            Id = Guid.NewGuid(), TenantId = _tenantId, UserId = userId, Name = "Assistant",
+            TokenHash = Guid.NewGuid().ToString("N"), DisplayPrefix = "fmcp_abcd"
         });
         _context.SaveChanges();
     }

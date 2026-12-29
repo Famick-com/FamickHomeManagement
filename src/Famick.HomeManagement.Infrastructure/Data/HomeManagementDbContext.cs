@@ -173,6 +173,9 @@ public class HomeManagementDbContext : DbContext
     // Devices signed in to the household, such as a TV dashboard
     public DbSet<HouseholdDevice> HouseholdDevices => Set<HouseholdDevice>();
 
+    // Tokens members create for AI assistants
+    public DbSet<McpAccessToken> McpAccessTokens => Set<McpAccessToken>();
+
     // Data portability — export and restore sessions
     public DbSet<HouseholdDataTransfer> HouseholdDataTransfers => Set<HouseholdDataTransfer>();
     public DbSet<HouseholdDataTransferItem> HouseholdDataTransferItems => Set<HouseholdDataTransferItem>();

@@ -179,6 +179,41 @@ public class AccountDeletionServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task AdminRequestRevokesEveryMembersAssistantTokens()
+    {
+        foreach (var userId in new[] { _adminId, _memberId })
+        {
+            _context.McpAccessTokens.Add(new McpAccessToken
+            {
+                Id = Guid.NewGuid(), TenantId = _tenantId, UserId = userId, Name = "Assistant", TokenHash = userId.ToString("N")
+            });
+        }
+        await _context.SaveChangesAsync();
+
+        await _service.RequestAsync(_adminId);
+
+        (await _context.McpAccessTokens.IgnoreQueryFilters().ToListAsync()).Should().HaveCount(2)
+            .And.OnlyContain(t => t.RevokedAt != null, "calling the deletion off must not bring them back");
+    }
+
+    [Fact]
+    public async Task AssistantTokensAreRevokedEvenWhenTheRequestStopsPartway()
+    {
+        _context.McpAccessTokens.Add(new McpAccessToken
+        {
+            Id = Guid.NewGuid(), TenantId = _tenantId, UserId = _memberId, Name = "Assistant", TokenHash = "hash"
+        });
+        await _context.SaveChangesAsync();
+        _jwtMinIat.Setup(s => s.BumpAsync(_memberId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new OperationCanceledException());
+
+        await _service.Invoking(s => s.RequestAsync(_memberId)).Should().ThrowAsync<OperationCanceledException>();
+
+        _context.ChangeTracker.Clear();
+        (await _context.McpAccessTokens.IgnoreQueryFilters().SingleAsync()).RevokedAt.Should().NotBeNull();
+    }
+
+    [Fact]
     public async Task RequestingUnregistersTheMembersPhonesFromPush()
     {
         // The phone can't do it itself: its session is revoked before it gets the chance.

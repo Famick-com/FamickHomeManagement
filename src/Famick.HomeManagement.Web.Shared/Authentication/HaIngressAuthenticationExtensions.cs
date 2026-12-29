@@ -52,15 +52,18 @@ public static class HaIngressAuthenticationExtensions
     /// </summary>
     /// <param name="builder">Auth builder.</param>
     /// <param name="fallbackScheme">Scheme to forward to when the HA Ingress header is absent (typically JWT bearer).</param>
+    /// <param name="selectFirst">Asked before either; a scheme it names gets the request.</param>
     public static AuthenticationBuilder AddHaIngressOrFallbackPolicyScheme(
         this AuthenticationBuilder builder,
-        string fallbackScheme)
+        string fallbackScheme,
+        Func<HttpContext, string?>? selectFirst = null)
         => builder.AddPolicyScheme(
             HaIngressAuthenticationDefaults.MultiplexPolicyScheme,
             displayName: HaIngressAuthenticationDefaults.MultiplexPolicyScheme,
             configureOptions: options =>
             {
-                options.ForwardDefaultSelector = context => SelectScheme(context, fallbackScheme);
+                options.ForwardDefaultSelector = context =>
+                    selectFirst?.Invoke(context) ?? SelectScheme(context, fallbackScheme);
             });
 
     /// <summary>

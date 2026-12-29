@@ -20,6 +20,7 @@ COPY src/Famick.HomeManagement.Domain/Famick.HomeManagement.Domain.csproj src/Fa
 COPY src/Famick.HomeManagement.Core/Famick.HomeManagement.Core.csproj src/Famick.HomeManagement.Core/
 COPY src/Famick.HomeManagement.Infrastructure/Famick.HomeManagement.Infrastructure.csproj src/Famick.HomeManagement.Infrastructure/
 COPY src/Famick.HomeManagement.Jobs/Famick.HomeManagement.Jobs.csproj src/Famick.HomeManagement.Jobs/
+COPY src/Famick.HomeManagement.Mcp/Famick.HomeManagement.Mcp.csproj src/Famick.HomeManagement.Mcp/
 COPY src/Famick.HomeManagement.UI/Famick.HomeManagement.UI.csproj src/Famick.HomeManagement.UI/
 COPY src/Famick.HomeManagement.Web.Shared/Famick.HomeManagement.Web.Shared.csproj src/Famick.HomeManagement.Web.Shared/
 COPY src/Famick.HomeManagement.Web/Famick.HomeManagement.Web.csproj src/Famick.HomeManagement.Web/

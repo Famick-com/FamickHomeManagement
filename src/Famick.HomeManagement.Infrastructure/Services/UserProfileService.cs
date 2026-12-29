@@ -164,6 +164,7 @@ public class UserProfileService : IUserProfileService
 
         await FeedTokens.RevokeAllForUserAsync(_context, userId, cancellationToken);
         await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, userId, cancellationToken);
+        await McpAccessTokenService.RevokeAllForUserAsync(_context, userId, cancellationToken);
         // Every session ends, this one included, so the devices they registered for push go too. The
         // app registers again once it has signed back in.
         await SessionDevices.RemoveAllAsync(_context, userId, cancellationToken);
@@ -180,6 +181,7 @@ public class UserProfileService : IUserProfileService
         var nowSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         await _jwtMinIatService.BumpAsync(userId, nowSeconds, cancellationToken);
         await HouseholdDeviceService.SweepAllApprovedByAsync(_context, userId, cancellationToken);
+        await McpAccessTokenService.SweepAllForUserAsync(_context, userId, cancellationToken);
 
         _logger.LogInformation("User password changed: {UserId}", userId);
     }
