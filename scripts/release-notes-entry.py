@@ -45,8 +45,10 @@ def plain(text: str) -> str:
     text = re.sub(r"`([^`]*)`", lambda m: spans.append(m.group(1)) or f"\0{len(spans) - 1}\0", text)
     # Bold and emphasis in one pass over the original text, so adjacent spans (**a**_b_) are
     # each seen with their own boundaries; underscores inside words (snake_case) are not marks.
-    text = re.sub(r"(\*\*|__)(.+?)\1|(?<![^\W_])([*_])(\S(?:.*?\S)?)\3(?![^\W_])",
-                  lambda m: m.group(2) if m.group(1) else m.group(4), text)
+    # Repeated until nothing changes, so nested spans (**a _b_**) lose their inner marks too.
+    emphasis = re.compile(r"(\*\*|__)(.+?)\1|(?<![^\W_])([*_])(\S(?:.*?\S)?)\3(?![^\W_])")
+    while (stripped := emphasis.sub(lambda m: m.group(2) if m.group(1) else m.group(4), text)) != text:
+        text = stripped
     text = re.sub(r"\0(\d+)\0", lambda m: spans[int(m.group(1))], text)
     return " ".join(text.split())
 
