@@ -24,6 +24,8 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.EntityFrameworkCore" />
     <PackageReference Include="FluentValidation.AspNetCore" />
+    <PackageReference Include="OpenIddict.Server.AspNetCore" />
+    <PackageReference Include="OpenIddict.Server.DataProtection" />
     <PackageReference Include="QRCoder" />
     <PackageReference Include="QuestPDF" />
   </ItemGroup>

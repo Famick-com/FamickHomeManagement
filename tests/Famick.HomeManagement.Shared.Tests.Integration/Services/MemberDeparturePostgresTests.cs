@@ -4,6 +4,7 @@ using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Data;
+using Famick.HomeManagement.Infrastructure.OAuth;
 using Famick.HomeManagement.Infrastructure.Services;
 using Famick.HomeManagement.TestSupport.Containers;
 using FluentAssertions;
@@ -186,6 +187,8 @@ public class MemberDeparturePostgresTests(PostgresContainerFixture fixture)
         // A device acts on its approver's standing, so the member's go with them
         (await db.HouseholdDevices.IgnoreQueryFilters().Where(d => d.TenantId == seed.TenantId).Select(d => d.Name).ToListAsync())
             .Should().Equal("Admin's");
+        (await db.OAuthConnections.Where(c => c.TenantId == seed.TenantId).Select(c => c.UserId).ToListAsync())
+            .Should().Equal(seed.AdminId);
 
         var contacts = await db.Contacts.IgnoreQueryFilters()
             .Where(c => c.TenantId == seed.TenantId)
@@ -316,6 +319,9 @@ public class MemberDeparturePostgresTests(PostgresContainerFixture fixture)
         db.HouseholdDevices.AddRange(
             new HouseholdDevice { Id = Guid.NewGuid(), TenantId = tenantId, Name = "Member's", TokenHash = Guid.NewGuid().ToString("N"), ApprovedByUserId = memberId },
             new HouseholdDevice { Id = Guid.NewGuid(), TenantId = tenantId, Name = "Admin's", TokenHash = Guid.NewGuid().ToString("N"), ApprovedByUserId = adminId });
+        db.OAuthConnections.AddRange(
+            new OAuthConnection { TenantId = tenantId, UserId = memberId, Status = "valid" },
+            new OAuthConnection { TenantId = tenantId, UserId = adminId, Status = "valid" });
 
         await db.SaveChangesAsync();
 

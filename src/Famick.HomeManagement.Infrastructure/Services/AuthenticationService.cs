@@ -11,6 +11,7 @@ using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Configuration;
 using Famick.HomeManagement.Infrastructure.Data;
+using Famick.HomeManagement.Infrastructure.OAuth;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -704,11 +705,12 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
             token.RevokedAt = DateTime.UtcNow;
         }
 
-        await _context.SaveChangesAsync(cancellationToken);
+        // Apps the member connected are signed in as them too. Saved with the sessions, so a request
+        // cut short can't end one without the other.
+        await OAuthConnections.RevokeAllForUserAsync(_context, userId, cancellationToken);
+        await OAuthConnections.SaveAsync(_context, cancellationToken);
 
-        // Every session is signed out, so every device registered for push goes with them.
-        await SessionDevices.DeleteAsync(_context, userId, sessionId: null, cancellationToken);
-
+        // Saved, so the rest is finished even if the caller has gone.
         if (activeTokens.Any())
         {
             _logger.LogInformation("All refresh tokens revoked for user: {UserId}, Count: {Count}",
@@ -721,7 +723,12 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
         // Always bump regardless of whether we found refresh tokens to revoke — admin
         // force sign-out and similar paths may want the bump even with no active tokens.
         var nowSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        await _jwtMinIatService.BumpAsync(userId, nowSeconds, cancellationToken);
+        await _jwtMinIatService.BumpAsync(userId, nowSeconds, CancellationToken.None);
+        await OAuthConnections.SweepAllForUserAsync(_context, userId, CancellationToken.None);
+
+        // Every session is signed out, so every device registered for push goes with them. Last, so a
+        // failure here can't leave any access standing.
+        await SessionDevices.DeleteAsync(_context, userId, sessionId: null, CancellationToken.None);
     }
 
     /// <summary>

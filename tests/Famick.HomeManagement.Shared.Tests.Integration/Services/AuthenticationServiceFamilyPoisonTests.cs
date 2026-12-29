@@ -6,6 +6,7 @@ using Famick.HomeManagement.Core.Services;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Infrastructure.Configuration;
 using Famick.HomeManagement.Infrastructure.Data;
+using Famick.HomeManagement.Infrastructure.OAuth;
 using Famick.HomeManagement.Infrastructure.Services;
 using Famick.HomeManagement.TestSupport.Containers;
 using FluentAssertions;
@@ -43,7 +44,8 @@ public class AuthenticationServiceFamilyPoisonTests : IClassFixture<PostgresCont
         Func<IJwtMinIatService> MinIatFactory,
         Guid UserId,
         string Email,
-        string PlaintextPassword);
+        string PlaintextPassword,
+        Func<IJwtMinIatService?, AuthenticationService> ServiceWith);
 
     private async Task<TestHarness> SeedAsync()
     {
@@ -92,10 +94,12 @@ public class AuthenticationServiceFamilyPoisonTests : IClassFixture<PostgresCont
         var contactService = new Mock<IContactService>().Object;
         var multiTenancyOptions = new MultiTenancyOptions { IsMultiTenantEnabled = true };
 
-        AuthenticationService BuildService()
+        AuthenticationService BuildService() => BuildServiceWith(null);
+
+        AuthenticationService BuildServiceWith(IJwtMinIatService? minIat)
         {
             var db = _fixture.CreateDbContext();
-            var minIatService = new JwtMinIatService(db, NullLogger<JwtMinIatService>.Instance);
+            var minIatService = minIat ?? new JwtMinIatService(db, NullLogger<JwtMinIatService>.Instance);
             var lockService = new PostgresUserAdvisoryLockService(
                 db, NullLogger<PostgresUserAdvisoryLockService>.Instance);
             return new AuthenticationService(
@@ -107,7 +111,7 @@ public class AuthenticationServiceFamilyPoisonTests : IClassFixture<PostgresCont
         IJwtMinIatService BuildMinIat() =>
             new JwtMinIatService(_fixture.CreateDbContext(), NullLogger<JwtMinIatService>.Instance);
 
-        return new TestHarness(BuildService, BuildMinIat, userId, email, password);
+        return new TestHarness(BuildService, BuildMinIat, userId, email, password, BuildServiceWith);
     }
 
     /// <summary>
@@ -372,6 +376,40 @@ public class AuthenticationServiceFamilyPoisonTests : IClassFixture<PostgresCont
 
         minIat.Should().BeGreaterThan(loginIat,
             "RevokeAllUserTokensAsync must bump jwt_min_iat past the existing access token's iat");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LogoutAll_ends_the_apps_the_member_connected_even_when_cut_short(bool cutShort)
+    {
+        var harness = await SeedAsync();
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            var tenantId = (await seed.Users.FindAsync(harness.UserId))!.TenantId;
+            seed.Tenants.Add(new Tenant { Id = tenantId, Name = "Household" });
+            seed.OAuthConnections.Add(new OAuthConnection
+            {
+                TenantId = tenantId, UserId = harness.UserId, Status = "valid"
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        if (cutShort)
+        {
+            var failing = new Mock<IJwtMinIatService>();
+            failing.Setup(m => m.BumpAsync(It.IsAny<Guid>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
+                .ThrowsAsync(new OperationCanceledException());
+            var logout = () => harness.ServiceWith(failing.Object).RevokeAllUserTokensAsync(harness.UserId, default);
+            await logout.Should().ThrowAsync<OperationCanceledException>();
+        }
+        else
+        {
+            await harness.ServiceFactory().RevokeAllUserTokensAsync(harness.UserId, default);
+        }
+
+        await using var verify = _fixture.CreateDbContext();
+        (await verify.OAuthConnections.SingleAsync(c => c.UserId == harness.UserId)).Status.Should().Be("revoked");
     }
 
     [Fact]

@@ -6,6 +6,7 @@ using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Core.Validators.Common;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Infrastructure.Data;
+using Famick.HomeManagement.Infrastructure.OAuth;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -164,12 +165,14 @@ public class UserProfileService : IUserProfileService
 
         await FeedTokens.RevokeAllForUserAsync(_context, userId, cancellationToken);
         await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, userId, cancellationToken);
+        await OAuthConnections.RevokeAllForUserAsync(_context, userId, cancellationToken);
         // Every session ends, this one included, so the devices they registered for push go too. The
         // app registers again once it has signed back in.
         await SessionDevices.RemoveAllAsync(_context, userId, cancellationToken);
 
-        await _context.SaveChangesAsync(cancellationToken);
+        await OAuthConnections.SaveAsync(_context, cancellationToken);
 
+        // Saved, so the rest is finished even if the caller has gone.
         // Phase 1 — bump jwt_min_iat = now_seconds. Already-issued access tokens
         // for this user are now stale and will be rejected by JwtMinIatMiddleware.
         // The corresponding /auth/login response (caller's responsibility) issues
@@ -178,8 +181,9 @@ public class UserProfileService : IUserProfileService
         // until they re-login. The +1 offset survives the bump because RFC 7519
         // iat is integer seconds and the comparator is iat >= jwt_min_iat.
         var nowSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        await _jwtMinIatService.BumpAsync(userId, nowSeconds, cancellationToken);
-        await HouseholdDeviceService.SweepAllApprovedByAsync(_context, userId, cancellationToken);
+        await _jwtMinIatService.BumpAsync(userId, nowSeconds, CancellationToken.None);
+        await HouseholdDeviceService.SweepAllApprovedByAsync(_context, userId, CancellationToken.None);
+        await OAuthConnections.SweepAllForUserAsync(_context, userId, CancellationToken.None);
 
         _logger.LogInformation("User password changed: {UserId}", userId);
     }

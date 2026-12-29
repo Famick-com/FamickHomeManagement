@@ -49,6 +49,12 @@ public static class FeatureFlags
     public const string DietaryProfilesEnabled = "dietary_profiles_enabled";
 
     /// <summary>
+    /// Gates connecting assistants to a household: the <c>/mcp</c> endpoint and the OAuth server
+    /// they sign in with. Read at startup.
+    /// </summary>
+    public const string McpServerEnabled = "mcp_server_enabled";
+
+    /// <summary>
     /// Returns the full list of registered flag names. Used by diagnostics endpoints and tests
     /// to verify every defined flag is wired up.
     /// </summary>
@@ -61,6 +67,7 @@ public static class FeatureFlags
         ProxySignupEnabled,
         ProxyAgentEnabled,
         ProxyTunnelEnabled,
-        DietaryProfilesEnabled
+        DietaryProfilesEnabled,
+        McpServerEnabled
     ];
 }

@@ -7,6 +7,7 @@ using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Configuration;
 using Famick.HomeManagement.Infrastructure.Data;
+using Famick.HomeManagement.Infrastructure.OAuth;
 using Famick.HomeManagement.Infrastructure.Services;
 using Famick.HomeManagement.Messaging.DTOs;
 using Famick.HomeManagement.Messaging.Interfaces;
@@ -359,6 +360,55 @@ public class UserManagementServiceTests : IDisposable
         {
             (await devices.AuthenticateAsync(credential) is not null).Should().Be(kept);
         }
+    }
+
+    [Theory]
+    [InlineData(Role.Editor, Role.Viewer, true, "revoked")]
+    [InlineData(Role.Editor, Role.Editor, false, "revoked")]
+    [InlineData(Role.Viewer, Role.Viewer, false, "revoked")]
+    [InlineData(Role.Editor, Role.Admin, true, "valid")]
+    [InlineData(Role.Admin, Role.Editor, true, "valid")]
+    [InlineData(Role.Viewer, Role.Viewer, true, "valid")]
+    [InlineData(Role.Viewer, Role.Editor, true, "valid")]
+    public async Task A_members_connected_apps_end_when_the_access_they_were_given_does(
+        Role from, Role to, bool active, string status)
+    {
+        await AddMemberAsync("boss@example.com", Role.Admin);
+        var member = await AddMemberAsync("ann@example.com", from);
+        AddConnection(member);
+        _jwtMinIat.Setup(j => j.BumpAsync(member, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .Callback(() => AddConnection(member))
+            .Returns(Task.CompletedTask);
+
+        await Service(mailConfigured: false).UpdateUserAsync(member, new UpdateUserRequest
+        {
+            FirstName = "Ann", LastName = "Example", Roles = [to], IsActive = active
+        });
+
+        (await _context.OAuthConnections.Select(c => c.Status).Distinct().ToListAsync()).Should().Equal(status);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_reset_ends_the_members_connected_apps(bool mailConfigured)
+    {
+        var user = await MemberWithASessionAsync();
+        AddConnection(user.Id);
+        _jwtMinIat.Setup(j => j.BumpAsync(user.Id, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .Callback(() => AddConnection(user.Id))
+            .Returns(Task.CompletedTask);
+
+        await Service(mailConfigured).AdminResetPasswordAsync(user.Id, new AdminResetPasswordRequest(), BaseUrl);
+
+        (await _context.OAuthConnections.CountAsync()).Should().Be(2);
+        (await _context.OAuthConnections.AnyAsync(c => c.Status != "revoked")).Should().BeFalse();
+    }
+
+    private void AddConnection(Guid userId)
+    {
+        _context.OAuthConnections.Add(new OAuthConnection { TenantId = _tenantId, UserId = userId, Status = "valid" });
+        _context.SaveChanges();
     }
 
     [Theory]
