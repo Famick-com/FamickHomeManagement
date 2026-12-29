@@ -46,9 +46,10 @@ def plain(text: str) -> str:
     # Bold and emphasis in one pass over the original text, so adjacent spans (**a**_b_) are
     # each seen with their own boundaries; underscores inside words (snake_case) are not marks.
     # Repeated until nothing changes, so nested spans (**a _b_**) lose their inner marks too.
-    # Underscore marks count only at word boundaries, so meal__plan__id and snake_case stay whole.
-    emphasis = re.compile(r"\*\*(.+?)\*\*|(?<!\w)__(.+?)__(?!\w)|(?<!\w)([*_])(\S(?:.*?\S)?)\3(?!\w)")
-    while (stripped := emphasis.sub(lambda m: next(g for g in (m.group(1), m.group(2), m.group(4)) if g is not None), text)) != text:
+    # Underscore marks count only at word boundaries, so meal__plan__id and snake_case stay whole;
+    # asterisks also work inside words (file_*name*), as in CommonMark.
+    emphasis = re.compile(r"\*\*(.+?)\*\*|(?<!\w)__(.+?)__(?!\w)|\*(\S(?:.*?\S)?)\*|(?<!\w)_(\S(?:.*?\S)?)_(?!\w)")
+    while (stripped := emphasis.sub(lambda m: next(g for g in m.groups() if g is not None), text)) != text:
         text = stripped
     text = re.sub(r"\0(\d+)\0", lambda m: spans[int(m.group(1))], text)
     return " ".join(text.split())
