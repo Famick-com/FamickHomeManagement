@@ -44,17 +44,21 @@ public sealed class OutboundHttpFetcher : IOutboundHttpFetcher
     private readonly OutboundFetchOptions _options;
     private readonly bool _allowPrivateNetworks;
     private readonly ILogger<OutboundHttpFetcher> _logger;
+    private readonly string _clientName;
 
+    /// <param name="clientName">The HTTP client to use, for a caller with stricter rules than the shared one's.</param>
     public OutboundHttpFetcher(
         IHttpClientFactory httpClientFactory,
         OutboundFetchOptions options,
         bool allowPrivateNetworks,
-        ILogger<OutboundHttpFetcher> logger)
+        ILogger<OutboundHttpFetcher> logger,
+        string clientName = HttpClientName)
     {
         _httpClientFactory = httpClientFactory;
         _options = options;
         _allowPrivateNetworks = allowPrivateNetworks;
         _logger = logger;
+        _clientName = clientName;
     }
 
     /// <summary>
@@ -133,12 +137,18 @@ public sealed class OutboundHttpFetcher : IOutboundHttpFetcher
         {
             throw new OutboundFetchException(OutboundFetchFailure.Unreachable, inner: ex);
         }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or UriFormatException)
+        {
+            // The body stopped short or couldn't be decompressed (Brotli reports that as an invalid
+            // operation), or the host name has no form DNS can look up
+            throw new OutboundFetchException(OutboundFetchFailure.Unreachable, inner: ex);
+        }
     }
 
     private async Task<OutboundFetchResult> GetCoreAsync(Uri url, long maxBytes, IReadOnlyDictionary<string, string>? headers,
         CancellationToken cancellationToken)
     {
-        var client = _httpClientFactory.CreateClient(HttpClientName);
+        var client = _httpClientFactory.CreateClient(_clientName);
 
         for (var hop = 0; ; hop++)
         {

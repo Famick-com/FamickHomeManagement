@@ -350,6 +350,14 @@ know them.
   replayed web or mobile refresh token, which ends sessions but neither devices nor connections.
 - A host keeps the `OpenIddict` log category at Warning: at Information it logs whole requests, approval ticket
   included.
+- **Clients** become known two ways. An id that is an https address is the client's metadata document
+  (`ClientMetadataDocuments`): fetched from public addresses only, without redirects, at most 60 a minute (and 60
+  rereads) on each instance, and read again after a day. A document that goes away stops new sign-ins; connections
+  already made carry on. A client an assistant's maker needs set up by hand goes in the host's `OAuthServer:Clients`
+  (`ClientId`, `ClientSecret` or `Public: true`, `DisplayName`, `RedirectUris`, `ReadOnlyByDefault`), applied at
+  startup. Taking one out changes nothing; `Disabled: true` is what stops it connecting and renewing (check it after a
+  rolling deploy: an instance with the old configuration that starts late writes the old version back). **Secrets stay
+  out of the repo.** There is no dynamic registration.
 - Tokens are protected with **Data Protection**: losing the key ring disconnects every assistant.
 - `IOAuthConsentService` is the member's side. The `/connect` page (`ConnectAssistant.razor`) reads the waiting
   request and answers it through `ConnectApiController` (`api/auth/connect`), which is 404 while the server is off.

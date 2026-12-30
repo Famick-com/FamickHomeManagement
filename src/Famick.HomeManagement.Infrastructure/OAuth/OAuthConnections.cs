@@ -129,7 +129,8 @@ public static class OAuthConnections
 
     /// <summary>
     /// Removes codes and tokens that have expired or whose connection has ended, then connections
-    /// with nothing left to use, and unanswered sign-ins.
+    /// with nothing left to use, unanswered sign-ins, and clients known only by their metadata
+    /// document that nobody is connected to.
     /// </summary>
     /// <remarks>
     /// A replaced refresh token is kept until it would have expired. Its turning up again is the
@@ -152,6 +153,20 @@ public static class OAuthConnections
             .IgnoreQueryFilters()
             .Where(c => c.CreatedAt < cutoff && !c.Tokens.Any())
             .ExecuteDeleteAsync(cancellationToken);
+
+        await RemoveUnusedClientsAsync(context, cutoff, cancellationToken);
         return (tokens, connections);
     }
+
+    /// <summary>
+    /// Removes clients known only by a metadata document, last read before <paramref name="cutoff"/>,
+    /// that nobody is connected to or signing in with. The document is read again if they come back.
+    /// </summary>
+    public static Task<int> RemoveUnusedClientsAsync(
+        HomeManagementDbContext context, DateTime cutoff, CancellationToken cancellationToken) =>
+        context.Set<OAuthClient>()
+            .Where(c => c.MetadataFetchedAt < cutoff
+                && !context.OAuthConnections.IgnoreQueryFilters().Any(o => o.Application!.Id == c.Id)
+                && !context.OAuthSignInRequests.Any(r => r.ClientId == c.ClientId))
+            .ExecuteDeleteAsync(cancellationToken);
 }
