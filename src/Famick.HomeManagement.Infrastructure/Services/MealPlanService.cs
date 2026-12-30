@@ -64,6 +64,14 @@ public class MealPlanService : IMealPlanService
         return MapToDto(plan);
     }
 
+    public async Task<MealPlanDto?> GetForWeekAsync(DateOnly weekStartDate, CancellationToken ct = default)
+    {
+        var plan = await GetPlanWithIncludes()
+            .FirstOrDefaultAsync(mp => mp.WeekStartDate == weekStartDate, ct);
+
+        return plan == null ? null : MapToDto(plan);
+    }
+
     public async Task<MealPlanDto?> GetByIdAsync(Guid id, CancellationToken ct = default)
     {
         var plan = await GetPlanWithIncludes()
