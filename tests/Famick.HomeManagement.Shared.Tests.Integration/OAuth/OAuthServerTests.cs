@@ -6,10 +6,13 @@ using System.Text.Json;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
+using Famick.HomeManagement.FeatureFlags;
 using Famick.HomeManagement.Infrastructure.Configuration;
 using Famick.HomeManagement.Infrastructure.Data;
 using Famick.HomeManagement.Infrastructure.OAuth;
 using Famick.HomeManagement.Infrastructure.Services;
+using Famick.HomeManagement.Mcp;
+using Famick.HomeManagement.Mcp.Authentication;
 using Famick.HomeManagement.TestSupport.Containers;
 using Famick.HomeManagement.Web.Shared.Authentication;
 using Famick.HomeManagement.Web.Shared.OAuth;
@@ -791,6 +794,9 @@ public sealed class OAuthHostsFixture : IAsyncLifetime
     /// <summary>Names the address a request comes from, so that one test's fetches don't use up another's.</summary>
     public const string CallerHeader = "X-Test-Caller";
 
+    /// <summary>Settings only this host knows: serve many households with plans, and run ahead of the time.</summary>
+    public const string CloudSetting = "Test:Cloud", HoursAheadSetting = "Test:HoursAhead";
+
     /// <summary>What the internet answers when the hosts read a client's metadata document.</summary>
     public StubSites Sites { get; } = new();
 
@@ -833,9 +839,20 @@ public sealed class OAuthHostsFixture : IAsyncLifetime
             options.UseNpgsql(_postgres.ConnectionString, npgsql => npgsql.EnableRetryOnFailure()));
         builder.Services.AddSingleton<IOneTimeStore>(_oneTime);
         builder.Services.AddSingleton<IDataProtectionProvider>(_keys);
-        builder.Services.AddSingleton<IMultiTenancyOptions>(new MultiTenancyOptions { IsMultiTenantEnabled = false });
+        builder.Services.AddSingleton<IMultiTenancyOptions>(
+            new MultiTenancyOptions { IsMultiTenantEnabled = builder.Configuration.GetValue<bool>(CloudSetting) });
+        builder.Services.AddSingleton<TimeProvider>(
+            new AheadTimeProvider(TimeSpan.FromHours(builder.Configuration.GetValue<double>(HoursAheadSetting))));
         builder.Services.AddOAuthServer(builder.Configuration, NullLogger.Instance);
         builder.Services.AddHttpClient("famick-oauth-client-metadata").ConfigurePrimaryHttpMessageHandler(() => Sites.Handler());
+        // The assistant endpoint
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddScoped<ITenantProvider, ClaimsTenantProvider>();
+        builder.Services.AddScoped<IMcpAccessPolicy, McpAccessPolicy>();
+        builder.Services.AddScoped<IMcpAccessTokenService, McpAccessTokenService>();
+        builder.Services.AddFeatureFlags(builder.Configuration);
+        builder.Services.AddMcp(builder.Configuration);
+        builder.Services.AddMcpServer().WithTools<ProbeTools>();
         // The schemes the self-hosted app signs members in with
         builder.Services.AddHaIngressUserResolution(builder.Configuration);
         builder.Services.AddScoped<IHouseholdDeviceService>(_ => throw new InvalidOperationException("Not a device's credential"));
@@ -850,11 +867,15 @@ public sealed class OAuthHostsFixture : IAsyncLifetime
                 {
                     IssuerSigningKey = new SymmetricSecurityKey(RandomNumberGenerator.GetBytes(32))
                 };
-                options.ForwardDefaultSelector = HouseholdDeviceAuthenticationExtensions.SelectScheme;
+                options.ForwardDefaultSelector = context =>
+                    McpEndpointAuthenticationExtensions.SelectScheme(context)
+                    ?? HouseholdDeviceAuthenticationExtensions.SelectScheme(context);
             })
             .AddHouseholdDevice()
+            .AddMcpAuthentication()
             .AddHaIngress()
-            .AddHaIngressOrFallbackPolicyScheme(JwtBearerDefaults.AuthenticationScheme);
+            .AddHaIngressOrFallbackPolicyScheme(
+                JwtBearerDefaults.AuthenticationScheme, selectFirst: McpEndpointAuthenticationExtensions.SelectScheme);
         builder.Services.AddAuthorization();
 
         var app = builder.Build();
@@ -865,9 +886,30 @@ public sealed class OAuthHostsFixture : IAsyncLifetime
         });
         app.UseAuthentication();
         app.UseHouseholdDeviceGate();
+        app.UseMcpGate();
         app.UseAuthorization();
         app.MapGet("/api/v1/products", () => "products").RequireAuthorization();
+        app.MapMcpEndpoint();
+        app.MapFallback(() => Results.Text("<html></html>", "text/html"));
         await app.StartAsync();
         return app;
     }
+}
+
+/// <summary>The household and member a request's claims name, as the web hosts read them.</summary>
+internal sealed class ClaimsTenantProvider(IHttpContextAccessor accessor) : ITenantProvider
+{
+    public Guid? TenantId => Claim("tenant_id");
+    public Guid? UserId => Claim("sub");
+    private Guid? Claim(string type) =>
+        Guid.TryParse(accessor.HttpContext?.User.FindFirst(type)?.Value, out var id) ? id : null;
+    public void SetTenantId(Guid tenantId) { }
+    public void SetUserId(Guid userId) { }
+    public void ClearTenantId() { }
+    public void ClearUserId() { }
+}
+
+internal sealed class AheadTimeProvider(TimeSpan ahead) : TimeProvider
+{
+    public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + ahead;
 }

@@ -109,12 +109,12 @@ public class McpEndpointTests
     [InlineData("member deactivated")]
     [InlineData("member leaving")]
     [InlineData("member gone")]
-    [InlineData("password change pending")]
-    [InlineData("terms pending")]
+    [InlineData("password change pending", HttpStatusCode.Forbidden)]
+    [InlineData("terms pending", HttpStatusCode.Forbidden)]
     [InlineData("no role")]
     [InlineData("household inactive")]
     [InlineData("household being deleted")]
-    public async Task Access_ends_on_the_next_call(string reason)
+    public async Task Access_ends_on_the_next_call(string reason, HttpStatusCode answer = HttpStatusCode.Unauthorized)
     {
         await using var host = await McpTestHost.StartAsync(_fixture);
         var member = await _seed.HouseholdAsync();
@@ -142,7 +142,13 @@ public class McpEndpointTests
             }
         });
 
-        (await host.CallAsync(token.Token)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        var refused = await host.CallAsync(token.Token);
+        refused.StatusCode.Should().Be(answer);
+        if (answer == HttpStatusCode.Forbidden)
+        {
+            // Signing in again wouldn't help, so the assistant is told what will
+            (await refused.Content.ReadAsStringAsync()).Should().Contain("Sign in to Famick first");
+        }
     }
 
     [Fact]

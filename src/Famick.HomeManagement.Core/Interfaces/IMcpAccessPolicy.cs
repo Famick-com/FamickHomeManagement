@@ -24,10 +24,13 @@ public sealed record McpAccess(McpAccessStatus Status, bool CanWrite);
 public enum McpAccessStatus
 {
     /// <summary>
-    /// The member or their household can't use Famick now: gone, inactive, being deleted, without a
-    /// role, or with a password or terms still to deal with in the app.
+    /// The member or their household can't use Famick now: gone, inactive, being deleted, or without a
+    /// role.
     /// </summary>
     NotAllowed,
+
+    /// <summary>The member has a new password to set or terms to accept in the app first.</summary>
+    MemberMustAct,
 
     /// <summary>The household's plan doesn't include AI assistants, or has lapsed.</summary>
     PlanNotIncluded,

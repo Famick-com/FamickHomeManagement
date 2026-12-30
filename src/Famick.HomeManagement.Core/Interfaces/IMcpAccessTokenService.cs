@@ -14,15 +14,18 @@ public interface IMcpAccessTokenService
     Task<McpTokenCreation> CreateAsync(
         CreateMcpAccessTokenRequest request, long? sessionIssuedAt, CancellationToken cancellationToken = default);
 
-    /// <summary>The current member's tokens that haven't been revoked, newest first.</summary>
+    /// <summary>
+    /// The current member's tokens that haven't been revoked, and the connections assistants made
+    /// through them, newest first.
+    /// </summary>
     Task<List<McpAccessTokenDto>> ListOwnAsync(CancellationToken cancellationToken = default);
 
-    /// <summary>Every member's tokens in the current household that haven't been revoked, newest first.</summary>
+    /// <summary>The same for every member of the current household.</summary>
     Task<List<McpAccessTokenDto>> ListHouseholdAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Revokes one of the current member's tokens or, with <paramref name="anyMember"/>, any in the
-    /// household. Its next request is refused. False when there is no such token to revoke.
+    /// Revokes one of the current member's tokens or connections or, with <paramref name="anyMember"/>,
+    /// any in the household. Its next request is refused. False when there is no such token to revoke.
     /// </summary>
     Task<bool> RevokeAsync(Guid id, bool anyMember, CancellationToken cancellationToken = default);
 

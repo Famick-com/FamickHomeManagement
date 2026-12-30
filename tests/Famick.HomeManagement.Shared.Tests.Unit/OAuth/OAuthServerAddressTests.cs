@@ -43,6 +43,8 @@ public class OAuthServerAddressTests
     [InlineData("https://192.168.1.10")]
     [InlineData("https://192.168.1.10.")]
     [InlineData("https://[fd00::1]")]
+    [InlineData("https://a\u200d.example")]
+    [InlineData("https://b\u00fccher\u3002local")]
     public void An_address_assistants_cannot_reach_is_refused_with_the_reason(string? baseUrl)
     {
         OAuthServerAddress.From(baseUrl, out var problem).Should().BeNull();
@@ -70,5 +72,14 @@ public class OAuthServerAddressTests
         {
             services.Should().BeEmpty();
         }
+    }
+
+    [Fact]
+    public void An_international_name_is_given_in_ascii()
+    {
+        var address = OAuthServerAddress.From("https://b\u00fccher.example", out _)!;
+
+        address.Issuer.AbsoluteUri.Should().Be("https://xn--bcher-kva.example/");
+        address.Resource.Should().Be("https://xn--bcher-kva.example/mcp");
     }
 }

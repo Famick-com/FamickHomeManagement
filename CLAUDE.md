@@ -346,7 +346,10 @@ Each deployment model handles authentication differently:
 **OAuth server for assistants** (`AddOAuthServer`, in `Web.Shared/OAuth`): OpenIddict 7, off unless
 `FeatureManagement:mcp_server_enabled` is set **and** `BaseUrl` is a public https address (the startup log says why
 when it stays off). It issues tokens for the assistant endpoint `{BaseUrl}/mcp` only; the API's own schemes don't
-know them. `/mcp` doesn't accept them yet: for now it takes only the `fmcp_…` tokens above.
+know them. `/mcp` takes them beside the `fmcp_…` tokens above, through `IMcpOAuthConnections`, which only
+`AddOAuthServer` registers and which looks the connection up on every request.
+- `/mcp`'s 401 points at `/.well-known/oauth-protected-resource/mcp`, which says where to sign in. `MapMcpEndpoint`
+  maps it. Connections are listed and revoked with the tokens, in `api/v1/mcp-tokens` (`IsConnection`).
 - It answers `/oauth/authorize`, `/oauth/token`, `/oauth/revoke` and `/.well-known/oauth-authorization-server` from
   inside `UseAuthentication()`. There are no controllers for them; our parts are event handlers in
   `OAuthServerHandlers.cs`.
