@@ -127,6 +127,17 @@ public static class SubscriptionFeatureMap
     }
 
     /// <summary>
+    /// Whether a household's plan lets members connect assistants: Home level, and current. Unlike
+    /// the app, an assistant doesn't go on reading once the plan has lapsed.
+    /// </summary>
+    public static bool IncludesAssistants(
+        SubscriptionTier tier, bool isTrialActive, DateTime? subscriptionExpiresAt, DateTime utcNow)
+    {
+        return GetEffectiveTier(tier, isTrialActive) >= SubscriptionTier.Home
+            && CanWrite(tier, isTrialActive, subscriptionExpiresAt, utcNow);
+    }
+
+    /// <summary>
     /// Checks if a feature is available at the given subscription tier.
     /// </summary>
     public static bool IsFeatureAvailable(string featureArea, SubscriptionTier currentTier)

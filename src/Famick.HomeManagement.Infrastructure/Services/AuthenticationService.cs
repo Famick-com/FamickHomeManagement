@@ -314,7 +314,7 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
         var accessToken = _tokenService.GenerateAccessToken(
             user, permissions, roles, mustAcceptTerms,
             authTime: loginTime,
-            iat: loginTime,
+            iat: await IssueTimeAsync(user.Id, loginTime, cancellationToken),
             sessionId: refreshToken.FamilyId);
         var accessTokenExpiration = _tokenService.GetTokenExpiration();
 
@@ -729,6 +729,19 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
         // Every session is signed out, so every device registered for push goes with them. Last, so a
         // failure here can't leave any access standing.
         await SessionDevices.DeleteAsync(_context, userId, sessionId: null, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// When a new sign-in counts as issued: now, or just after the member's sessions were last ended
+    /// if that was this very second. Signing back in right after a password change does that, and
+    /// what compares the two times couldn't tell the new session from the ones that ended.
+    /// </summary>
+    private async Task<DateTime> IssueTimeAsync(Guid userId, DateTime now, CancellationToken cancellationToken)
+    {
+        var minIat = await _jwtMinIatService.GetMinIatAsync(userId, cancellationToken);
+        return minIat < new DateTimeOffset(now).ToUnixTimeSeconds()
+            ? now
+            : DateTimeOffset.FromUnixTimeSeconds(minIat + 1).UtcDateTime;
     }
 
     /// <summary>

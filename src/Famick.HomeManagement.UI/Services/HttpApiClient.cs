@@ -659,12 +659,12 @@ public class HttpApiClient : IApiClient
         if (result.ErrorCode == "MUST_CHANGE_PASSWORD")
         {
             _messageBus.Publish(new MustChangePasswordMessage("Server requires password change") { Source = "blazor" });
-            _navigationManager.NavTo("/force-change-password");
+            SignInReturn.Interrupt(_navigationManager, "/force-change-password");
         }
         else if (result.ErrorCode == "MUST_ACCEPT_TERMS")
         {
             _messageBus.Publish(new MustAcceptTermsMessage("Server requires terms acceptance") { Source = "blazor" });
-            _navigationManager.NavTo("/accept-terms");
+            SignInReturn.Interrupt(_navigationManager, "/accept-terms");
         }
         // STEP_UP_REQUIRED is handled earlier in ExecuteWithRetry by TryStepUpAsync.
         // If it gets here, the user cancelled the reauth modal — let the 403

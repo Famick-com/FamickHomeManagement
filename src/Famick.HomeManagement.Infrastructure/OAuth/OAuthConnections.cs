@@ -50,7 +50,7 @@ public static class OAuthConnections
     /// <summary>
     /// Revokes and saves at once. For after the member's sessions have ended: a connection made
     /// between the staged revocation and the end of the sessions is caught here, and one completed
-    /// later is refused by <see cref="ApprovalStandsAsync"/>.
+    /// later is refused by <see cref="SessionStandsAsync"/>.
     /// </summary>
     public static async Task SweepAllForUserAsync(
         HomeManagementDbContext context, Guid userId, CancellationToken cancellationToken)
@@ -114,20 +114,23 @@ public static class OAuthConnections
                 cancellationToken);
 
     /// <summary>
-    /// Whether an approval made at <paramref name="approvedAt"/> still counts: the member's sessions
-    /// have not been ended since. Both times are whole seconds, and an approval in the same second is
-    /// refused because it could have come first.
+    /// Whether an approval still counts: the session it was given in, issued at
+    /// <paramref name="sessionIssuedAt"/>, has not been ended since.
     /// </summary>
-    public static async Task<bool> ApprovalStandsAsync(
-        HomeManagementDbContext context, Guid userId, DateTime approvedAt, CancellationToken cancellationToken)
+    /// <remarks>
+    /// It goes by the session and not by the time of the approval, because an approval already under
+    /// way when the member signs out everywhere can finish after it. Both times are whole Unix
+    /// seconds, and a session issued in the same second is refused because it could have come first.
+    /// </remarks>
+    public static async Task<bool> SessionStandsAsync(
+        HomeManagementDbContext context, Guid userId, long sessionIssuedAt, CancellationToken cancellationToken)
     {
-        var approved = new DateTimeOffset(DateTime.SpecifyKind(approvedAt, DateTimeKind.Utc)).ToUnixTimeSeconds();
         var minIat = await context.UserJwtMinIats
             .IgnoreQueryFilters()
             .Where(m => m.UserId == userId)
             .Select(m => (long?)m.MinIat)
             .FirstOrDefaultAsync(cancellationToken);
-        return minIat is null || minIat < approved;
+        return minIat is null || minIat < sessionIssuedAt;
     }
 
     /// <summary>

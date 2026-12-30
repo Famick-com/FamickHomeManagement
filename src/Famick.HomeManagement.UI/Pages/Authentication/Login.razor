@@ -361,17 +361,13 @@
     {
         try
         {
-            // Phase 3 chunk 3.B — validate ReturnUrl against the open-redirect
-            // allow-list before round-tripping it through the OAuth provider.
-            // A rejection lands the user at "/" after login rather than at the
-            // attacker-supplied URL.
-            var returnUrl = SafeReturnUrl();
-            var callbackUrl = Navigation.ToAbsoluteUri($"auth/external/callback/{provider.ToLower()}?returnUrl={Uri.EscapeDataString(returnUrl)}").ToString();
+            var callbackUrl = Navigation.ToAbsoluteUri(SignInReturn.CallbackPath(provider)).ToString();
 
             var result = await ApiClient.GetAsync<ExternalAuthChallengeResponse>($"api/auth/external/{provider.ToLower()}/challenge?callbackUrl={Uri.EscapeDataString(callbackUrl)}");
 
             if (result.IsSuccess && !string.IsNullOrEmpty(result.Data?.AuthorizationUrl))
             {
+                await SignInReturn.KeepAsync(JSRuntime, result.Data.State, SafeReturnUrl());
                 Navigation.NavTo(result.Data.AuthorizationUrl, forceLoad: true);
             }
             else
@@ -508,14 +504,14 @@
                 // Check if user must change password before accessing the app
                 if (result.Data?.MustChangePassword == true)
                 {
-                    Navigation.NavTo("/force-change-password");
+                    Navigation.NavTo(SignInReturn.Via("/force-change-password", SafeReturnUrl()));
                     return;
                 }
 
                 // Check if user must accept terms before accessing the app (cloud only)
                 if (result.Data?.MustAcceptTerms == true)
                 {
-                    Navigation.NavTo("/accept-terms");
+                    Navigation.NavTo(SignInReturn.Via("/accept-terms", SafeReturnUrl()));
                     return;
                 }
 
@@ -579,14 +575,14 @@
         // Check if user must change password before accessing the app
         if (response.MustChangePassword)
         {
-            Navigation.NavTo("/force-change-password");
+            Navigation.NavTo(SignInReturn.Via("/force-change-password", SafeReturnUrl()));
             return;
         }
 
         // Check if user must accept terms before accessing the app (cloud only)
         if (response.MustAcceptTerms)
         {
-            Navigation.NavTo("/accept-terms");
+            Navigation.NavTo(SignInReturn.Via("/accept-terms", SafeReturnUrl()));
             return;
         }
 
@@ -609,11 +605,7 @@
         // on the allow-list. Anything else (protocol-relative //evil.example,
         // off-list host, malformed) falls back to "/" — the SPA's default
         // landing.
-        if (RedirectValidator.TryValidate(ReturnUrl, out var safe, out _) && safe is not null)
-        {
-            return safe;
-        }
-        return "/";
+        return SignInReturn.Safe(RedirectValidator, ReturnUrl);
     }
 
     private void HandleExternalAuthError(string error)

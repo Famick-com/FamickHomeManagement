@@ -6,6 +6,7 @@ using System.Text.Json;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
+using Famick.HomeManagement.Infrastructure.Configuration;
 using Famick.HomeManagement.Infrastructure.Data;
 using Famick.HomeManagement.Infrastructure.OAuth;
 using Famick.HomeManagement.Infrastructure.Services;
@@ -65,7 +66,7 @@ public class OAuthServerTests(OAuthHostsFixture fixture) : IClassFixture<OAuthHo
         pending.RedirectUri.Should().Be(Callback);
         pending.WriteRequested.Should().BeTrue();
 
-        var answer = await ConsentAsync(c => c.ApproveAsync(requestId, tenantId, userId, allowWrite: true));
+        var answer = await ConsentAsync(c => c.ApproveAsync(requestId, tenantId, userId, allowWrite: true, sessionIssuedAt: null));
         var back = await GetAsync(answer.ContinueUrl!);
         back.StatusCode.Should().Be(HttpStatusCode.Redirect);
         back.Headers.Location!.GetLeftPart(UriPartial.Path).Should().Be(Callback);
@@ -270,7 +271,7 @@ public class OAuthServerTests(OAuthHostsFixture fixture) : IClassFixture<OAuthHo
         var requestId = Query((await GetAsync(Authorize())).Headers.Location!)["request"];
 
         var answers = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ =>
-            ConsentAsync(c => c.ApproveAsync(requestId, member.TenantId, member.UserId, true))));
+            ConsentAsync(c => c.ApproveAsync(requestId, member.TenantId, member.UserId, true, null))));
 
         answers.Count(a => a.Result == OAuthAnswerResult.Answered).Should().Be(1);
         answers.Count(a => a.Result == OAuthAnswerResult.NotFound).Should().Be(3);
@@ -332,6 +333,87 @@ public class OAuthServerTests(OAuthHostsFixture fixture) : IClassFixture<OAuthHo
 
         Query((await GetAsync(approved)).Headers.Location!)["error"].Should().Be("access_denied");
         (await StatusAsync(member.UserId)).Should().Be(Statuses.Revoked);
+    }
+
+    [Fact]
+    public async Task An_approval_under_way_when_the_member_signs_out_everywhere_does_not_count()
+    {
+        var member = await SeedMemberAsync();
+        var requestId = Query((await GetAsync(Authorize())).Headers.Location!)["request"];
+        var signedOutAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 5;
+        await using (var db = fixture.CreateDbContext())
+        {
+            db.UserJwtMinIats.Add(new UserJwtMinIat { UserId = member.UserId, TenantId = member.TenantId, MinIat = signedOutAt });
+            await db.SaveChangesAsync();
+        }
+
+        // Approved seconds after the sign-out, but from a session it ended
+        var late = await ConsentAsync(c => c.ApproveAsync(requestId, member.TenantId, member.UserId, true, signedOutAt));
+        late.Result.Should().Be(OAuthAnswerResult.NotAllowed);
+
+        // Still waiting, for the member to sign in again
+        var again = await ConsentAsync(c => c.ApproveAsync(requestId, member.TenantId, member.UserId, true, signedOutAt + 1));
+        Query((await GetAsync(again.ContinueUrl!)).Headers.Location!).Should().ContainKey("code");
+    }
+
+    [Fact]
+    public async Task An_approval_stops_counting_when_its_session_ends_before_the_client_is_answered()
+    {
+        var member = await SeedMemberAsync();
+        var requestId = Query((await GetAsync(Authorize())).Headers.Location!)["request"];
+        var session = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 60;
+        var answer = await ConsentAsync(c => c.ApproveAsync(requestId, member.TenantId, member.UserId, true, session));
+        await using (var db = fixture.CreateDbContext())
+        {
+            // Later than the session, though earlier than the approval
+            db.UserJwtMinIats.Add(new UserJwtMinIat { UserId = member.UserId, TenantId = member.TenantId, MinIat = session + 1 });
+            await db.SaveChangesAsync();
+        }
+
+        Query((await GetAsync(answer.ContinueUrl!)).Headers.Location!)["error"].Should().Be("access_denied");
+        (await StatusAsync(member.UserId)).Should().Be(Statuses.Revoked);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_client_can_be_set_to_start_with_read_only(bool readOnlyByDefault)
+    {
+        var clientId = $"client-{Guid.NewGuid():N}";
+        await RegisterAsync(clientId, readOnlyByDefault: readOnlyByDefault);
+        var requestId = Query((await GetAsync(Authorize(("client_id", clientId)))).Headers.Location!)["request"];
+
+        (await ConsentAsync(c => c.GetPendingAsync(requestId)))!.ReadOnlyByDefault.Should().Be(readOnlyByDefault);
+    }
+
+    [Theory]
+    [InlineData(Role.Viewer, false)]
+    [InlineData(Role.Editor, true)]
+    public async Task The_page_learns_the_household_and_whether_the_member_may_allow_changes(Role role, bool mayWrite)
+    {
+        var (tenantId, userId) = await SeedMemberAsync(role);
+
+        (await ConsentAsync(c => c.GetMemberAsync(tenantId, userId))).Should().Be(new OAuthMember("Household", mayWrite, true));
+        (await ConsentAsync(c => c.GetMemberAsync(Guid.NewGuid(), userId))).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(SubscriptionTier.Organize, OAuthAnswerResult.PlanNotIncluded)]
+    [InlineData(SubscriptionTier.Home, OAuthAnswerResult.Answered)]
+    public async Task Connecting_needs_a_plan_that_includes_assistants_where_households_have_plans(
+        SubscriptionTier tier, OAuthAnswerResult expected)
+    {
+        var (tenantId, userId) = await SeedMemberAsync();
+        var requestId = Query((await GetAsync(Authorize())).Headers.Location!)["request"];
+        await using var db = fixture.CreateDbContext();
+        await db.Tenants.IgnoreQueryFilters().Where(t => t.Id == tenantId)
+            .ExecuteUpdateAsync(t => t.SetProperty(x => x.SubscriptionTier, tier));
+        using var oneTime = new MemoryOneTimeStore();
+        var cloud = new OAuthConsentService(
+            db, oneTime, new MultiTenancyOptions { IsMultiTenantEnabled = true }, TimeProvider.System);
+
+        (await cloud.ApproveAsync(requestId, tenantId, userId, true, null)).Result.Should().Be(expected);
+        (await cloud.GetPendingAsync(requestId) is null).Should().Be(expected == OAuthAnswerResult.Answered);
     }
 
     [Theory]
@@ -558,7 +640,7 @@ public class OAuthServerTests(OAuthHostsFixture fixture) : IClassFixture<OAuthHo
         (Guid TenantId, Guid UserId) member, bool allowWrite = true, params (string, string?)[] changes)
     {
         var requestId = Query((await GetAsync(Authorize(changes))).Headers.Location!)["request"];
-        var answer = await ConsentAsync(c => c.ApproveAsync(requestId, member.TenantId, member.UserId, allowWrite));
+        var answer = await ConsentAsync(c => c.ApproveAsync(requestId, member.TenantId, member.UserId, allowWrite, null));
         answer.Result.Should().Be(OAuthAnswerResult.Answered);
         return answer.ContinueUrl!;
     }
@@ -627,7 +709,7 @@ public class OAuthServerTests(OAuthHostsFixture fixture) : IClassFixture<OAuthHo
         BaseAddress = new Uri(fixture.NextHost().Urls.Single())
     };
 
-    private async Task RegisterAsync(string clientId, string? secret = null)
+    private async Task RegisterAsync(string clientId, string? secret = null, bool readOnlyByDefault = false)
     {
         await using var scope = fixture.NextHost().Services.CreateAsyncScope();
         await scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>().CreateAsync(
@@ -643,7 +725,8 @@ public class OAuthServerTests(OAuthHostsFixture fixture) : IClassFixture<OAuthHo
                     Permissions.Endpoints.Authorization, Permissions.Endpoints.Token, Permissions.Endpoints.Revocation,
                     Permissions.GrantTypes.AuthorizationCode, Permissions.GrantTypes.RefreshToken,
                     Permissions.ResponseTypes.Code
-                }
+                },
+                Settings = { [OAuthConsentService.ReadOnlyByDefaultSetting] = readOnlyByDefault ? "true" : "false" }
             });
     }
 
@@ -725,6 +808,7 @@ public sealed class OAuthHostsFixture : IAsyncLifetime
             options.UseNpgsql(_postgres.ConnectionString, npgsql => npgsql.EnableRetryOnFailure()));
         builder.Services.AddSingleton<IOneTimeStore>(_oneTime);
         builder.Services.AddSingleton<IDataProtectionProvider>(_keys);
+        builder.Services.AddSingleton<IMultiTenancyOptions>(new MultiTenancyOptions { IsMultiTenantEnabled = false });
         builder.Services.AddOAuthServer(builder.Configuration, NullLogger.Instance);
         // The schemes the self-hosted app signs members in with
         builder.Services.AddHaIngressUserResolution(builder.Configuration);
