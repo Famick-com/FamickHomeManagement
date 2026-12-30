@@ -107,6 +107,7 @@ internal sealed class McpTestHost : IAsyncDisposable
                         Mock.Of<IStoreIntegrationService>(), Mock.Of<IPluginLoader>(), Mock.Of<IStockService>(),
                         Mock.Of<ITodoItemService>(), Mock.Of<IProductsService>(), Mock.Of<IFileUrlService>(),
                         Mock.Of<ICatalogChildProductService>()));
+                    AddToolServices(services);
                     services.AddSingleton(Mock.Of<IHouseholdDeviceService>());
                     services.AddSingleton(Mock.Of<IJwtMinIatService>());
                     services.AddSingleton(deletions.Object);
@@ -179,6 +180,28 @@ internal sealed class McpTestHost : IAsyncDisposable
         return new McpTestHost(host, logs, deletions);
     }
 
+    /// <summary>What the read tools use, with everything beyond the database left out.</summary>
+    private static void AddToolServices(IServiceCollection services)
+    {
+        services.AddSingleton(Mock.Of<IFileStorageService>());
+        services.AddSingleton(Mock.Of<IFileUrlService>());
+        services.AddSingleton(Mock.Of<IOutboundHttpFetcher>());
+        services.AddSingleton(Mock.Of<IMasterProductImageResolver>());
+        services.AddSingleton(Mock.Of<ICatalogChildProductService>());
+        services.AddSingleton(Mock.Of<IAllergenWarningService>());
+        services.AddSingleton(Mock.Of<IDbContextFactory<HomeManagementDbContext>>());
+        services.AddDistributedMemoryCache();
+        services.AddScoped<IProductSearchService, ProductSearchService>();
+        services.AddScoped<IProductsService, ProductsService>();
+        services.AddScoped<IStockService, StockService>();
+        services.AddScoped<IChoreService, ChoreService>();
+        services.AddScoped<ITodoItemService, TodoItemService>();
+        services.AddScoped<ICalendarEventService, CalendarEventService>();
+        services.AddScoped<IMealTypeService, MealTypeService>();
+        services.AddScoped<IMealPlanService, MealPlanService>();
+        services.AddScoped<IRecipeService, RecipeService>();
+    }
+
     public HttpClient Client(string? bearer = null)
     {
         var client = _host.GetTestClient();
@@ -200,10 +223,23 @@ internal sealed class McpTestHost : IAsyncDisposable
     public Task<HttpResponseMessage> CallAsync(string? bearer, string tool = "get_shopping_lists", object? arguments = null) =>
         SendAsync(Client(bearer), "tools/call", new { name = tool, arguments = arguments ?? new { } });
 
+    /// <summary>What a tool answered with, which it's expected to have done without an error.</summary>
+    public async Task<JsonElement> ReadAsync(string bearer, string tool, object? arguments = null)
+    {
+        var result = (await MessageAsync(await CallAsync(bearer, tool, arguments))).GetProperty("result");
+        return result.TryGetProperty("structuredContent", out var content) && !IsError(result)
+            ? content
+            : throw new InvalidOperationException(result.ToString());
+    }
+
+    public static bool IsError(JsonElement result) => result.TryGetProperty("isError", out var error) && error.GetBoolean();
+
+    public async Task<JsonElement> ToolsAsync(string bearer) =>
+        (await MessageAsync(await SendAsync(Client(bearer), "tools/list"))).GetProperty("result").GetProperty("tools");
+
     public async Task<List<string>> ToolNamesAsync(string bearer)
     {
-        var message = await MessageAsync(await SendAsync(Client(bearer), "tools/list"));
-        return message.GetProperty("result").GetProperty("tools").EnumerateArray()
+        return (await ToolsAsync(bearer)).EnumerateArray()
             .Select(t => t.GetProperty("name").GetString()!).ToList();
     }
 
@@ -293,7 +329,7 @@ internal sealed class McpSeed(PostgresContainerFixture fixture)
         return await MemberAsync(tenantId, role);
     }
 
-    public async Task<Member> MemberAsync(Guid tenantId, Role role = Role.Editor)
+    public async Task<Member> MemberAsync(Guid tenantId, Role role = Role.Editor, string firstName = "Pat")
     {
         var userId = Guid.NewGuid();
         await using var db = Context();
@@ -303,7 +339,7 @@ internal sealed class McpSeed(PostgresContainerFixture fixture)
             TenantId = tenantId,
             Username = $"member-{userId:N}",
             Email = $"member-{userId:N}@example.com",
-            FirstName = "Pat",
+            FirstName = firstName,
             LastName = "Member",
             PasswordHash = "unused",
             IsActive = true,

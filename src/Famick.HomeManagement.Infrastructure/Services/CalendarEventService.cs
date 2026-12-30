@@ -40,9 +40,18 @@ public class CalendarEventService : ICalendarEventService
         _time = time;
     }
 
-    public async Task<List<CalendarOccurrenceDto>> GetCalendarEventsAsync(
+    public Task<List<CalendarOccurrenceDto>> GetCalendarEventsAsync(
         CalendarEventFilterRequest filter,
         CancellationToken cancellationToken = default)
+        => GetOccurrencesAsync(filter, subscriberId: null, cancellationToken);
+
+    /// <param name="filter">The range, and whose events to include.</param>
+    /// <param name="subscriberId">Leaves out calendars subscribed to by any other member.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    private async Task<List<CalendarOccurrenceDto>> GetOccurrencesAsync(
+        CalendarEventFilterRequest filter,
+        Guid? subscriberId,
+        CancellationToken cancellationToken)
     {
         filter = await InUtcAsync(filter, cancellationToken);
         _logger.LogInformation("Getting calendar events from {Start} to {End}", filter.StartDate, filter.EndDate);
@@ -69,7 +78,7 @@ public class CalendarEventService : ICalendarEventService
         // 2. Get external calendar events if requested
         if (filter.IncludeExternalEvents)
         {
-            var externalEvents = await GetExternalEventsInRangeAsync(filter, cancellationToken);
+            var externalEvents = await GetExternalEventsInRangeAsync(filter, subscriberId, cancellationToken);
             var externalOccurrences = externalEvents.Select(CalendarMapper.ToOccurrenceDto).ToList();
 
             // Populate owner profile image URLs for external events
@@ -267,10 +276,26 @@ public class CalendarEventService : ICalendarEventService
         _logger.LogInformation("Calendar event deleted: {Id}", eventId);
     }
 
-    public async Task<List<CalendarOccurrenceDto>> GetUpcomingEventsAsync(
+    public Task<List<CalendarOccurrenceDto>> GetUpcomingEventsAsync(
         int days = 7,
         Guid? userId = null,
         CancellationToken cancellationToken = default)
+        => GetUpcomingAsync(
+            days, userId is { } id ? [id] : [], subscriberId: null, includeSubscribedCalendars: true, cancellationToken);
+
+    public Task<List<CalendarOccurrenceDto>> GetUpcomingEventsForMemberAsync(
+        Guid memberId,
+        int days = 7,
+        bool includeSubscribedCalendars = true,
+        CancellationToken cancellationToken = default)
+        => GetUpcomingAsync(days, userIds: [], memberId, includeSubscribedCalendars, cancellationToken);
+
+    private async Task<List<CalendarOccurrenceDto>> GetUpcomingAsync(
+        int days,
+        List<Guid> userIds,
+        Guid? subscriberId,
+        bool includeSubscribedCalendars,
+        CancellationToken cancellationToken)
     {
         // An all-day event lasts its whole date where the household is, but one from a subscribed
         // calendar is stored at UTC midnight, so in the US it ends hours before the household's day
@@ -280,15 +305,11 @@ public class CalendarEventService : ICalendarEventService
         {
             StartDate = now.AddDays(-1),
             EndDate = now.AddDays(days),
-            IncludeExternalEvents = true
+            UserIds = userIds,
+            IncludeExternalEvents = includeSubscribedCalendars
         };
 
-        if (userId.HasValue)
-        {
-            filter.UserIds = new List<Guid> { userId.Value };
-        }
-
-        var occurrences = await GetCalendarEventsAsync(filter, cancellationToken);
+        var occurrences = await GetOccurrencesAsync(filter, subscriberId, cancellationToken);
         var zone = await TenantTimeZoneAsync(cancellationToken);
         var today = HouseholdTimeZone.LocalDate(now, zone);
 
@@ -339,6 +360,7 @@ public class CalendarEventService : ICalendarEventService
 
     private async Task<List<ExternalCalendarEvent>> GetExternalEventsInRangeAsync(
         CalendarEventFilterRequest filter,
+        Guid? subscriberId,
         CancellationToken cancellationToken)
     {
         var query = _context.ExternalCalendarEvents
@@ -350,6 +372,11 @@ public class CalendarEventService : ICalendarEventService
         if (filter.UserIds.Count > 0)
         {
             query = query.Where(e => filter.UserIds.Contains(e.Subscription!.UserId));
+        }
+
+        if (subscriberId is { } subscriber)
+        {
+            query = query.Where(e => e.Subscription!.UserId == subscriber);
         }
 
         return await query.OrderBy(e => e.StartTimeUtc).ToListAsync(cancellationToken);

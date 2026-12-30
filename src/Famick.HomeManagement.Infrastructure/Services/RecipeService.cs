@@ -56,13 +56,49 @@ public class RecipeService : IRecipeService
 
     public async Task<List<RecipeSummaryDto>> ListAsync(RecipeFilterRequest? filter, Guid? userId, CancellationToken ct = default)
     {
-        var query = _context.Recipes
+        var recipes = await Matching(filter, userId)
             .Include(r => r.Steps)
             .Include(r => r.Images)
             .Include(r => r.NestedRecipes)
             .Include(r => r.Ratings)
             .AsSplitQuery()
-            .AsQueryable();
+            .ToListAsync(ct);
+        return recipes.Select(r => MapToSummary(r, userId)).ToList();
+    }
+
+    public async Task<RecipeSearchResult> SearchAsync(RecipeFilterRequest? filter, Guid? userId, int limit, CancellationToken ct = default)
+    {
+        var matching = Matching(filter, userId);
+        var total = await matching.CountAsync(ct);
+        var rows = await matching
+            .Take(limit)
+            .Select(r => new { r.Id, r.Name, r.Servings, Ratings = r.Ratings.ToList() })
+            .ToListAsync(ct);
+
+        return new RecipeSearchResult
+        {
+            Total = total,
+            Recipes = rows
+                .Select(r =>
+                {
+                    var ratings = MapRatings(r.Ratings, userId);
+                    return new RecipeSearchMatch
+                    {
+                        Id = r.Id,
+                        Name = r.Name,
+                        Servings = r.Servings,
+                        AverageRating = ratings.AverageRating,
+                        MyRating = ratings.MyRating
+                    };
+                })
+                .ToList()
+        };
+    }
+
+    /// <summary>The recipes a filter lets through, in the order it asks for.</summary>
+    private IOrderedQueryable<Recipe> Matching(RecipeFilterRequest? filter, Guid? userId)
+    {
+        IQueryable<Recipe> query = _context.Recipes;
 
         // With no caller, nothing is "mine": comparing with null would match departed members' ratings.
         var me = userId ?? Guid.Empty;
@@ -88,33 +124,30 @@ public class RecipeService : IRecipeService
                 query = query.Where(r => r.Ratings.Any()
                     && r.Ratings.Average(x => (double)x.HalfStars) >= minHalfStars);
             }
-
-            query = filter.SortBy?.ToLower() switch
-            {
-                "createdat" => filter.Descending ? query.OrderByDescending(r => r.CreatedAt) : query.OrderBy(r => r.CreatedAt),
-                "updatedat" => filter.Descending ? query.OrderByDescending(r => r.UpdatedAt) : query.OrderBy(r => r.UpdatedAt),
-                // Unrated recipes go last whichever way a rating sort runs (Postgres would put them first
-                // when descending), then by name.
-                "averagerating" => (filter.Descending
-                        ? query.OrderBy(r => !r.Ratings.Any()).ThenByDescending(r => r.Ratings.Average(x => (double?)x.HalfStars))
-                        : query.OrderBy(r => !r.Ratings.Any()).ThenBy(r => r.Ratings.Average(x => (double?)x.HalfStars)))
-                    .ThenBy(r => r.Name),
-                "myrating" => (filter.Descending
-                        ? query.OrderBy(r => !r.Ratings.Any(x => x.UserId == me))
-                            .ThenByDescending(r => r.Ratings.Where(x => x.UserId == me).Max(x => (short?)x.HalfStars))
-                        : query.OrderBy(r => !r.Ratings.Any(x => x.UserId == me))
-                            .ThenBy(r => r.Ratings.Where(x => x.UserId == me).Max(x => (short?)x.HalfStars)))
-                    .ThenBy(r => r.Name),
-                _ => filter.Descending ? query.OrderByDescending(r => r.Name) : query.OrderBy(r => r.Name),
-            };
         }
-        else
+
+        var descending = filter?.Descending ?? false;
+        var ordered = filter?.SortBy?.ToLower() switch
         {
-            query = query.OrderBy(r => r.Name);
-        }
+            "createdat" => descending ? query.OrderByDescending(r => r.CreatedAt) : query.OrderBy(r => r.CreatedAt),
+            "updatedat" => descending ? query.OrderByDescending(r => r.UpdatedAt) : query.OrderBy(r => r.UpdatedAt),
+            // Unrated recipes go last whichever way a rating sort runs (Postgres would put them first
+            // when descending), then by name.
+            "averagerating" => (descending
+                    ? query.OrderBy(r => !r.Ratings.Any()).ThenByDescending(r => r.Ratings.Average(x => (double?)x.HalfStars))
+                    : query.OrderBy(r => !r.Ratings.Any()).ThenBy(r => r.Ratings.Average(x => (double?)x.HalfStars)))
+                .ThenBy(r => r.Name),
+            "myrating" => (descending
+                    ? query.OrderBy(r => !r.Ratings.Any(x => x.UserId == me))
+                        .ThenByDescending(r => r.Ratings.Where(x => x.UserId == me).Max(x => (short?)x.HalfStars))
+                    : query.OrderBy(r => !r.Ratings.Any(x => x.UserId == me))
+                        .ThenBy(r => r.Ratings.Where(x => x.UserId == me).Max(x => (short?)x.HalfStars)))
+                .ThenBy(r => r.Name),
+            _ => descending ? query.OrderByDescending(r => r.Name) : query.OrderBy(r => r.Name),
+        };
 
-        var recipes = await query.ToListAsync(ct);
-        return recipes.Select(r => MapToSummary(r, userId)).ToList();
+        // Recipes can share a name, and a search that stops partway needs a settled order.
+        return ordered.ThenBy(r => r.Id);
     }
 
     public async Task<RecipeDto> UpdateAsync(Guid id, UpdateRecipeRequest request, Guid? userId, CancellationToken ct = default)
