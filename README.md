@@ -49,7 +49,8 @@ FamickHomeManagement/
 │   ├── Famick.HomeManagement.Shared/           # Shared utilities
 │   ├── Famick.HomeManagement.Web/              # Self-hosted web application
 │   ├── Famick.HomeManagement.Web.Client/       # Blazor WebAssembly client
-│   └── Famick.HomeManagement.Messaging/        # Unified messaging (email, SMS, push, in-app)
+│   ├── Famick.HomeManagement.Messaging/        # Unified messaging (email, SMS, push, in-app)
+│   └── Famick.HomeManagement.Mcp/              # MCP endpoint for AI assistants
 ├── tests/                                       # Unit and integration tests
 ├── docker/                                      # Docker development files
 ├── scripts/                                     # Setup and maintenance scripts

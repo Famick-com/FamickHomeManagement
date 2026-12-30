@@ -50,6 +50,9 @@
     <PackageVersion Include="Microsoft.IdentityModel.Tokens" Version="8.23.0" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.3.0" />
     <PackageVersion Include="Microsoft.OpenApi" Version="2.7.6" />
+    <!-- Held at 2.4.x: from 2.5.0 it needs the .NET 11 versions of Microsoft.Extensions.*, which
+         would move every project here. Raise it together with the target framework. -->
+    <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.4.1" />
     <PackageVersion Include="Moq" Version="4.20.72" />
     <PackageVersion Include="MudBlazor" Version="9.2.0" />
     <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.1" />

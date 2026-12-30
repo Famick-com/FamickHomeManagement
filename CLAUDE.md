@@ -40,6 +40,7 @@ FamickHomeManagement/                  # PUBLIC repo (Elastic License 2.0)
 │   ├── Famick.HomeManagement.FeatureFlags/     # Microsoft.FeatureManagement wrapper + flag constants
 │   ├── Famick.HomeManagement.Logging.Redaction/  # Serilog enricher + redactors (auth headers, tokens, paths)
 │   ├── Famick.HomeManagement.Messaging/        # Cross-process messaging primitives
+│   ├── Famick.HomeManagement.Mcp/              # MCP endpoint for AI assistants (/mcp): tools, auth scheme, gate
 │   ├── Famick.HomeManagement.Jobs/             # IJob abstractions + runner
 │   ├── Famick.HomeManagement.Web/              # Self-hosted web application (ASP.NET Core)
 │   ├── Famick.HomeManagement.Web.Client/       # Blazor WebAssembly client
@@ -231,9 +232,9 @@ If a feature requires changes here AND in the private cloud repo, work happens i
 
 ## Solution File
 
-**`Famick.sln`** at the repo root contains all 22 projects (13 src + 9 tests). Builds standalone with no external dependencies.
+**`Famick.sln`** at the repo root contains all 23 projects (14 src + 9 tests). Builds standalone with no external dependencies.
 
-**Source Projects (src/, 13 projects)**:
+**Source Projects (src/, 14 projects)**:
 - Famick.HomeManagement.Domain
 - Famick.HomeManagement.Core
 - Famick.HomeManagement.Infrastructure
@@ -243,6 +244,7 @@ If a feature requires changes here AND in the private cloud repo, work happens i
 - Famick.HomeManagement.FeatureFlags
 - Famick.HomeManagement.Logging.Redaction
 - Famick.HomeManagement.Messaging
+- Famick.HomeManagement.Mcp
 - Famick.HomeManagement.Jobs
 - Famick.HomeManagement.Web (self-hosted)
 - Famick.HomeManagement.Web.Client (Blazor WebAssembly)
@@ -334,11 +336,17 @@ Each deployment model handles authentication differently:
   on every request, so revoking takes effect at once, and `HouseholdDeviceGateMiddleware` refuses it every
   endpoint not marked `[AllowHouseholdDevice]` (the list is pinned in `HouseholdDeviceAllowlistTests`). A host must wire all three pieces listed on
   `HouseholdDeviceAuthenticationExtensions`; the scheme without the gate would open every endpoint to a device.
+- Tokens for AI assistants (`McpTokensController`, `fmcp_…`), which work only on `/mcp` in
+  `Famick.HomeManagement.Mcp`. The `Mcp` scheme is picked by path, so an app sign-in is refused there and a token
+  is refused everywhere else. `IMcpAccessPolicy` looks up the member, role, household and plan on every request
+  (cloud needs a current Home plan; self-hosted always passes). Every tool names `McpPolicies.Read` or
+  `McpPolicies.Write` and is registered by name in `AddMcp`. A host must wire everything listed on
+  `Famick.HomeManagement.Mcp.StartupExtensions`. Off unless the `mcp_server_enabled` flag is on.
 
 **OAuth server for assistants** (`AddOAuthServer`, in `Web.Shared/OAuth`): OpenIddict 7, off unless
 `FeatureManagement:mcp_server_enabled` is set **and** `BaseUrl` is a public https address (the startup log says why
 when it stays off). It issues tokens for the assistant endpoint `{BaseUrl}/mcp` only; the API's own schemes don't
-know them.
+know them. `/mcp` doesn't accept them yet: for now it takes only the `fmcp_…` tokens above.
 - It answers `/oauth/authorize`, `/oauth/token`, `/oauth/revoke` and `/.well-known/oauth-authorization-server` from
   inside `UseAuthentication()`. There are no controllers for them; our parts are event handlers in
   `OAuthServerHandlers.cs`.
@@ -347,7 +355,8 @@ know them.
   so whatever checks a token must check its connection too.
 - Whatever ends a member's sessions or access also calls `OAuthConnections.RevokeAllForUserAsync` with its own save,
   and `SweepAllForUserAsync` once the sessions have ended, next to the household-device calls. The exception is a
-  replayed web or mobile refresh token, which ends sessions but neither devices nor connections.
+  replayed web or mobile refresh token, which ends sessions but neither devices nor connections. The same places call
+  the same two on `McpAccessTokenService`, except that a changed role narrows an `fmcp_…` token instead of ending it.
 - A host keeps the `OpenIddict` log category at Warning: at Information it logs whole requests, approval ticket
   included.
 - **Clients** become known two ways. An id that is an https address is the client's metadata document

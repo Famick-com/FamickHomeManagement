@@ -39,6 +39,7 @@ public static class ExportRegistry
         [typeof(UserContactVcfToken)] = Secret("Unauthenticated feed URL, as above, for contacts."),
         [typeof(RecipeShareToken)] = Secret("Unauthenticated share URL."),
         [typeof(HouseholdDevice)] = Secret("A household device's sign-in credential. Restoring one would let a revoked device back in."),
+        [typeof(McpAccessToken)] = Secret("An AI assistant's sign-in credential. Restoring one would let a revoked token back in."),
         [typeof(OAuthConnection)] = Secret("A connected app's access. Restoring one would let a disconnected app back in."),
         [typeof(AuthProxyPairingConfig)] = Secret("Proxy pairing state. Meaningless off-box and leaks infrastructure identifiers."),
 

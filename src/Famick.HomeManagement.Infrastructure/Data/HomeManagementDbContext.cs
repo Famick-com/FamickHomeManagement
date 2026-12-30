@@ -174,6 +174,9 @@ public class HomeManagementDbContext : DbContext
     // Devices signed in to the household, such as a TV dashboard
     public DbSet<HouseholdDevice> HouseholdDevices => Set<HouseholdDevice>();
 
+    // Tokens members create for AI assistants
+    public DbSet<McpAccessToken> McpAccessTokens => Set<McpAccessToken>();
+
     // OAuth: apps that members let into the household, such as AI assistants
     public DbSet<OAuthConnection> OAuthConnections => Set<OAuthConnection>();
     public DbSet<OAuthSignInRequest> OAuthSignInRequests => Set<OAuthSignInRequest>();

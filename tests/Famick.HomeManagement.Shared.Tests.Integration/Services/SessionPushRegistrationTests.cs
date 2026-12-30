@@ -365,6 +365,25 @@ public class SessionPushRegistrationTests(PostgresContainerFixture fixture) : IC
     }
 
     [Fact]
+    public async Task Signing_out_everywhere_ends_assistant_tokens_too()
+    {
+        await SeedUserAsync();
+        await using var db = fixture.CreateDbContext();
+        var tenantId = (await db.Users.IgnoreQueryFilters().SingleAsync(u => u.Id == _userId)).TenantId;
+        var token = new McpAccessToken
+        {
+            Id = Guid.NewGuid(), TenantId = tenantId, UserId = _userId, Name = "Assistant",
+            TokenHash = Guid.NewGuid().ToString("N"), DisplayPrefix = "fmcp_abcd"
+        };
+        db.McpAccessTokens.Add(token);
+        await db.SaveChangesAsync();
+
+        await Auth().RevokeAllUserTokensAsync(_userId);
+
+        (await db.McpAccessTokens.AsNoTracking().IgnoreQueryFilters().SingleAsync(t => t.Id == token.Id)).RevokedAt.Should().NotBeNull();
+    }
+
+    [Fact]
     public async Task A_replayed_refresh_token_ends_its_session_and_the_devices_it_registered()
     {
         await SeedUserAsync();

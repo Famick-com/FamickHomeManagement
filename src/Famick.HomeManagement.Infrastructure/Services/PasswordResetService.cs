@@ -245,6 +245,7 @@ public class PasswordResetService : IPasswordResetService
         await FeedTokens.RevokeAllForUserAsync(_context, user.Id, cancellationToken);
         await PasswordResetLinks.RevokeAllForUserAsync(_context, user.Id, cancellationToken);
         await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, user.Id, cancellationToken);
+        await McpAccessTokenService.RevokeAllForUserAsync(_context, user.Id, cancellationToken);
         await OAuthConnections.RevokeAllForUserAsync(_context, user.Id, cancellationToken);
 
         await OAuthConnections.SaveAsync(_context, cancellationToken);
@@ -255,6 +256,7 @@ public class PasswordResetService : IPasswordResetService
         await _jwtMinIat.BumpAsync(user.Id, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1, CancellationToken.None);
         await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, CancellationToken.None);
         await OAuthConnections.SweepAllForUserAsync(_context, user.Id, CancellationToken.None);
+        await McpAccessTokenService.SweepAllForUserAsync(_context, user.Id, CancellationToken.None);
         // After the sessions end, so a registration racing the reset is removed here or takes itself back.
         await SessionDevices.RemoveEndedAsync(_context, user.Id);
 

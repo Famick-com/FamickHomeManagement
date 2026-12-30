@@ -24,6 +24,10 @@ public class AdminCliTests(PostgresContainerFixture postgres) : IClassFixture<Po
                 FirstName = "Ann", LastName = "Example", PasswordHash = "old", IsActive = true
             });
             db.OAuthConnections.Add(new OAuthConnection { TenantId = tenantId, UserId = userId, Status = "valid" });
+            db.McpAccessTokens.Add(new McpAccessToken
+            {
+                TenantId = tenantId, UserId = userId, Name = "Assistant", TokenHash = "hash", DisplayPrefix = "fmcp_abcd"
+            });
             await db.SaveChangesAsync();
         }
         var before = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -42,6 +46,7 @@ public class AdminCliTests(PostgresContainerFixture postgres) : IClassFixture<Po
         await using var after = postgres.CreateDbContext();
         (await after.Users.SingleAsync(u => u.Id == userId)).PasswordHash.Should().NotBe("old");
         (await after.OAuthConnections.SingleAsync(c => c.UserId == userId)).Status.Should().Be("revoked");
+        (await after.McpAccessTokens.IgnoreQueryFilters().SingleAsync(t => t.UserId == userId)).RevokedAt.Should().NotBeNull();
         (await after.UserJwtMinIats.SingleAsync(m => m.UserId == userId)).MinIat.Should().BeGreaterThan(before);
     }
 }

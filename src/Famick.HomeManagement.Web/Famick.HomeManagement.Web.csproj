@@ -7,6 +7,7 @@
     <ProjectReference Include="..\Famick.HomeManagement.Infrastructure\Famick.HomeManagement.Infrastructure.csproj" />
     <ProjectReference Include="..\Famick.HomeManagement.Jobs\Famick.HomeManagement.Jobs.csproj" />
     <ProjectReference Include="..\Famick.HomeManagement.Logging.Redaction\Famick.HomeManagement.Logging.Redaction.csproj" />
+    <ProjectReference Include="..\Famick.HomeManagement.Mcp\Famick.HomeManagement.Mcp.csproj" />
     <ProjectReference Include="..\Famick.HomeManagement.Shared\Famick.HomeManagement.Shared.csproj" />
     <ProjectReference Include="..\Famick.HomeManagement.Web.Shared\Famick.HomeManagement.Web.Shared.csproj" />
     <ProjectReference Include="..\Famick.HomeManagement.Web.Client\Famick.HomeManagement.Web.Client.csproj" />
