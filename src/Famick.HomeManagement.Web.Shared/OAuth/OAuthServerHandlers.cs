@@ -66,6 +66,68 @@ internal sealed class RefuseNulls<TContext> : IOpenIddictServerHandler<TContext>
 }
 
 /// <summary>
+/// Reads the document of a client that is identified by one, before anything looks the client up.
+/// </summary>
+internal sealed class RecognizeClient(ClientMetadataDocuments documents)
+    : IOpenIddictServerHandler<ValidateAuthorizationRequestContext>
+{
+    public static OpenIddictServerHandlerDescriptor Descriptor { get; } =
+        OpenIddictServerHandlerDescriptor.CreateBuilder<ValidateAuthorizationRequestContext>()
+            .UseScopedHandler<RecognizeClient>()
+            .SetOrder(int.MinValue)
+            .Build();
+
+    public async ValueTask HandleAsync(ValidateAuthorizationRequestContext context)
+    {
+        var http = context.Transaction.GetHttpRequest()!.HttpContext;
+        if (context.ClientId is { Length: > 0 } clientId
+            && await documents.EnsureAsync(clientId, http.Connection.RemoteIpAddress, http.RequestAborted) is { } problem)
+        {
+            context.Reject(Errors.InvalidRequest, problem);
+        }
+    }
+}
+
+/// <summary>
+/// Refuses a return address on the member's own device that isn't spelled the plain way. OpenIddict
+/// compares those by their parts, to let the port vary, and so takes spellings that can't be
+/// answered later.
+/// </summary>
+internal sealed class RequirePlainReturnAddress : IOpenIddictServerHandler<ValidateAuthorizationRequestContext>
+{
+    public static OpenIddictServerHandlerDescriptor Descriptor { get; } =
+        OpenIddictServerHandlerDescriptor.CreateBuilder<ValidateAuthorizationRequestContext>()
+            .UseSingletonHandler<RequirePlainReturnAddress>()
+            .SetOrder(int.MinValue)
+            .Build();
+
+    public ValueTask HandleAsync(ValidateAuthorizationRequestContext context)
+    {
+        if (Uri.TryCreate(context.RedirectUri, UriKind.Absolute, out var address) && address.IsLoopback
+            && !OAuthClients.IsPlain(address, context.RedirectUri!))
+        {
+            context.Reject(Errors.InvalidRequest, "The redirect_uri is not a plain address.");
+        }
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>Tells clients that their id may be the address of a metadata document.</summary>
+internal sealed class AdvertiseClientMetadata : IOpenIddictServerHandler<HandleConfigurationRequestContext>
+{
+    public static OpenIddictServerHandlerDescriptor Descriptor { get; } =
+        OpenIddictServerHandlerDescriptor.CreateBuilder<HandleConfigurationRequestContext>()
+            .UseSingletonHandler<AdvertiseClientMetadata>()
+            .Build();
+
+    public ValueTask HandleAsync(HandleConfigurationRequestContext context)
+    {
+        context.Metadata["client_id_metadata_document_supported"] = true;
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>
 /// Answers a request to connect: first by sending the member to approve it, then, when they come
 /// back with their answer, by issuing a code or a refusal.
 /// </summary>

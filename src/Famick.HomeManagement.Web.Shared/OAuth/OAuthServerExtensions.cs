@@ -1,6 +1,7 @@
 using Famick.HomeManagement.Core.Configuration;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Infrastructure.Data;
+using Famick.HomeManagement.Infrastructure.Net;
 using Famick.HomeManagement.Infrastructure.OAuth;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -60,6 +61,8 @@ public static class OAuthServerExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<IOAuthConsentService, OAuthConsentService>();
 
+        AddClients(services);
+
         services.AddOpenIddict()
             .AddCore(core => core
                 .UseEntityFrameworkCore()
@@ -67,6 +70,26 @@ public static class OAuthServerExtensions
                 .ReplaceDefaultEntities<OAuthClient, OAuthConnection, OAuthScope, OAuthToken, Guid>())
             .AddServer(server => Configure(server, address));
         return services;
+    }
+
+    private static void AddClients(IServiceCollection services)
+    {
+        services.AddHostedService<ConfiguredClientsSync>();
+        services.AddScoped<ClientMetadataDocuments>();
+        services.AddSingleton<ClientMetadataLimiter>();
+
+        // Not the shared fetcher: that one reaches the home network on a self-hosted server, for
+        // addresses members type in. These come from anyone.
+        const string name = ClientMetadataDocuments.FetcherName;
+        services.AddHttpClient(name, client => client.Timeout = Timeout.InfiniteTimeSpan)
+            .ConfigurePrimaryHttpMessageHandler(() =>
+                OutboundHttpFetcher.CreateHandler(allowPrivateNetworks: false, ClientMetadataDocuments.FetchTimeout));
+        services.AddKeyedSingleton<IOutboundHttpFetcher>(name, (sp, _) => new OutboundHttpFetcher(
+            sp.GetRequiredService<IHttpClientFactory>(),
+            new OutboundFetchOptions { MaxRedirects = 0 },
+            allowPrivateNetworks: false,
+            sp.GetRequiredService<ILogger<OutboundHttpFetcher>>(),
+            name));
     }
 
     private static void Configure(OpenIddictServerBuilder server, OAuthServerAddress address)
@@ -129,6 +152,9 @@ public static class OAuthServerExtensions
             .AddEventHandler(RefuseNulls<ExtractAuthorizationRequestContext>.Descriptor)
             .AddEventHandler(RefuseNulls<ExtractTokenRequestContext>.Descriptor)
             .AddEventHandler(RefuseNulls<ExtractRevocationRequestContext>.Descriptor)
+            .AddEventHandler(RequirePlainReturnAddress.Descriptor)
+            .AddEventHandler(RecognizeClient.Descriptor)
+            .AddEventHandler(AdvertiseClientMetadata.Descriptor)
             .AddEventHandler(AskMember.Descriptor)
             .AddEventHandler(CheckConnection.Descriptor)
             .AddEventHandler(EndConnection.Descriptor);

@@ -37,6 +37,10 @@ public static class OutboundAddressPolicy
                 && b.AsSpan(4, 8).IndexOfAnyExcept((byte)0) < 0)
                 return IsAllowedV4(new IPAddress(b.AsSpan(12, 4)), allowPrivateNetworks);
 
+            // NAT64 on the local network, 64:ff9b:1::/48: where the IPv4 address sits is up to that network.
+            if (b.AsSpan(0, 6).SequenceEqual((ReadOnlySpan<byte>)[0x00, 0x64, 0xff, 0x9b, 0x00, 0x01]))
+                return allowPrivateNetworks;
+
             // 6to4 2002::/16 carries it in bytes 2-5.
             if (b[0] == 0x20 && b[1] == 0x02)
                 return IsAllowedV4(new IPAddress(b.AsSpan(2, 4)), allowPrivateNetworks);

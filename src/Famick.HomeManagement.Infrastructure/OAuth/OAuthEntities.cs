@@ -9,7 +9,17 @@ namespace Famick.HomeManagement.Infrastructure.OAuth;
 // no use for OpenIddict.
 
 /// <summary>An app allowed to ask members for access, such as an AI assistant.</summary>
-public class OAuthClient : OpenIddictEntityFrameworkCoreApplication<Guid, OAuthConnection, OAuthToken>;
+public class OAuthClient : OpenIddictEntityFrameworkCoreApplication<Guid, OAuthConnection, OAuthToken>
+{
+    /// <summary>The <see cref="MetadataFetchedAt"/> of a client whose document could no longer be used when last read.</summary>
+    public static readonly DateTime MetadataRefused = DateTime.UnixEpoch;
+
+    /// <summary>
+    /// When the document that describes it was last read, for a client whose id is the address of
+    /// one. Null for a client the host set up.
+    /// </summary>
+    public DateTime? MetadataFetchedAt { get; set; }
+}
 
 /// <summary>
 /// One member's approval of one client for one household. Every code and token issued from the

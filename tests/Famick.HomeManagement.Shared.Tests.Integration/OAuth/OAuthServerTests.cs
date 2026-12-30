@@ -36,7 +36,7 @@ namespace Famick.HomeManagement.Shared.Tests.Integration.OAuth;
 /// The OAuth server over HTTP and against a real database, driven by a client registered for the
 /// test. Two copies of the host run side by side, as in the cloud, and take turns answering.
 /// </summary>
-public class OAuthServerTests(OAuthHostsFixture fixture) : IClassFixture<OAuthHostsFixture>, IAsyncLifetime
+public partial class OAuthServerTests(OAuthHostsFixture fixture) : IClassFixture<OAuthHostsFixture>, IAsyncLifetime
 {
     internal const string BaseUrl = "https://home.example.com";
     private const string Resource = $"{BaseUrl}/mcp";
@@ -545,6 +545,7 @@ public class OAuthServerTests(OAuthHostsFixture fixture) : IClassFixture<OAuthHo
         metadata.GetProperty("token_endpoint").GetString().Should().Be($"{BaseUrl}/oauth/token");
         metadata.GetProperty("revocation_endpoint").GetString().Should().Be($"{BaseUrl}/oauth/revoke");
         metadata.GetProperty("authorization_response_iss_parameter_supported").GetBoolean().Should().BeTrue();
+        metadata.GetProperty("client_id_metadata_document_supported").GetBoolean().Should().BeTrue();
         Strings(metadata, "code_challenge_methods_supported").Should().Equal("S256");
         Strings(metadata, "response_types_supported").Should().Equal("code");
         Strings(metadata, "response_modes_supported").Should().Equal("query");
@@ -702,7 +703,8 @@ public class OAuthServerTests(OAuthHostsFixture fixture) : IClassFixture<OAuthHo
 
     private HttpClient Client() => new(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
     {
-        BaseAddress = new Uri(fixture.NextHost().Urls.Single())
+        BaseAddress = new Uri(fixture.NextHost().Urls.Single()),
+        DefaultRequestHeaders = { { OAuthHostsFixture.CallerHeader, _caller } }
     };
 
     private async Task RegisterAsync(string clientId, string? secret = null, bool readOnlyByDefault = false)
@@ -786,6 +788,12 @@ public sealed class OAuthHostsFixture : IAsyncLifetime
     private readonly List<WebApplication> _hosts = [];
     private int _turn;
 
+    /// <summary>Names the address a request comes from, so that one test's fetches don't use up another's.</summary>
+    public const string CallerHeader = "X-Test-Caller";
+
+    /// <summary>What the internet answers when the hosts read a client's metadata document.</summary>
+    public StubSites Sites { get; } = new();
+
     public async Task InitializeAsync()
     {
         await _postgres.InitializeAsync();
@@ -808,7 +816,10 @@ public sealed class OAuthHostsFixture : IAsyncLifetime
     /// <summary>The hosts take turns, so the steps of a sign-in land on different ones.</summary>
     public WebApplication NextHost() => _hosts[(Interlocked.Increment(ref _turn) & int.MaxValue) % _hosts.Count];
 
-    private async Task<WebApplication> StartAsync()
+    /// <summary>Another copy of the host, with settings of its own.</summary>
+    public Task<WebApplication> StartWithAsync(Dictionary<string, string?> settings) => StartAsync(settings);
+
+    private async Task<WebApplication> StartAsync(Dictionary<string, string?>? settings = null)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -817,13 +828,14 @@ public sealed class OAuthHostsFixture : IAsyncLifetime
         {
             ["FeatureManagement:mcp_server_enabled"] = "true",
             ["BaseUrl"] = OAuthServerTests.BaseUrl
-        });
+        }).AddInMemoryCollection(settings ?? []);
         builder.Services.AddDbContext<HomeManagementDbContext>(options =>
             options.UseNpgsql(_postgres.ConnectionString, npgsql => npgsql.EnableRetryOnFailure()));
         builder.Services.AddSingleton<IOneTimeStore>(_oneTime);
         builder.Services.AddSingleton<IDataProtectionProvider>(_keys);
         builder.Services.AddSingleton<IMultiTenancyOptions>(new MultiTenancyOptions { IsMultiTenantEnabled = false });
         builder.Services.AddOAuthServer(builder.Configuration, NullLogger.Instance);
+        builder.Services.AddHttpClient("famick-oauth-client-metadata").ConfigurePrimaryHttpMessageHandler(() => Sites.Handler());
         // The schemes the self-hosted app signs members in with
         builder.Services.AddHaIngressUserResolution(builder.Configuration);
         builder.Services.AddScoped<IHouseholdDeviceService>(_ => throw new InvalidOperationException("Not a device's credential"));
@@ -846,6 +858,11 @@ public sealed class OAuthHostsFixture : IAsyncLifetime
         builder.Services.AddAuthorization();
 
         var app = builder.Build();
+        app.Use((context, next) =>
+        {
+            context.Connection.RemoteIpAddress = IPAddress.TryParse(context.Request.Headers[CallerHeader], out var caller) ? caller : null;
+            return next(context);
+        });
         app.UseAuthentication();
         app.UseHouseholdDeviceGate();
         app.UseAuthorization();

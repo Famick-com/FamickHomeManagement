@@ -52,6 +52,7 @@ public class OutboundAddressPolicyTests
     [InlineData("fd12:3456::1")]
     [InlineData("::ffff:10.0.0.5")]
     [InlineData("64:ff9b::c0a8:0114")]
+    [InlineData("64:ff9b:1::7f00:1")]
     public void Refuses_private_networks_unless_they_are_allowed(string address)
     {
         var ip = IPAddress.Parse(address);

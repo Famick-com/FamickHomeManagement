@@ -6908,6 +6908,10 @@ namespace Famick.HomeManagement.Infrastructure.Migrations
                         .HasColumnType("text")
                         .HasColumnName("json_web_key_set");
 
+                    b.Property<DateTime?>("MetadataFetchedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("metadata_fetched_at");
+
                     b.Property<string>("Permissions")
                         .HasColumnType("text")
                         .HasColumnName("permissions");
