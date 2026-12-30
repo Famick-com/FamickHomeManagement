@@ -28,6 +28,7 @@ public class ExportRegistryTests
         ["AuthProxyPairingConfig"] = ExportDisposition.ExcludeSecret,
         ["HouseholdDevice"] = ExportDisposition.ExcludeSecret,
         ["HouseholdInvitation"] = ExportDisposition.ExcludeSecret,
+        ["McpAccessToken"] = ExportDisposition.ExcludeSecret,
         ["OAuthConnection"] = ExportDisposition.ExcludeSecret,
         ["PasswordResetToken"] = ExportDisposition.ExcludeSecret,
         ["RecipeShareToken"] = ExportDisposition.ExcludeSecret,
@@ -209,7 +210,7 @@ public class ExportRegistryTests
             typeof(UserJwtMinIat), typeof(UserExternalLogin), typeof(TenantIntegrationToken),
             typeof(UserDeviceToken), typeof(UserCalendarIcsToken), typeof(UserContactVcfToken),
             typeof(RecipeShareToken), typeof(AuthProxyPairingConfig), typeof(HouseholdInvitation),
-            typeof(HouseholdDevice), typeof(OAuthConnection),
+            typeof(HouseholdDevice), typeof(McpAccessToken), typeof(OAuthConnection),
         ];
 
         foreach (var type in mustNeverExport)

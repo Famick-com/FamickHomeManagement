@@ -523,24 +523,8 @@ public class HouseholdDeviceService : IHouseholdDeviceService
         HomeManagementDbContext context, Guid userId, CancellationToken cancellationToken)
     {
         await RemoveAllApprovedByAsync(context, userId, cancellationToken);
-        while (true)
-        {
-            try
-            {
-                await context.SaveChangesAsync(cancellationToken);
-                return;
-            }
-            catch (DbUpdateConcurrencyException ex) when (ex.Entries.Count > 0)
-            {
-                // A device withdrawn by a refused redemption, or revoked, since it was read is
-                // already gone. Stop tracking it and remove the rest; the caller's other tracked
-                // changes stay as they are.
-                foreach (var entry in ex.Entries)
-                {
-                    entry.State = EntityState.Detached;
-                }
-            }
-        }
+        // A device withdrawn by a refused redemption, or revoked, since it was read is already gone
+        await CredentialSweep.SaveAsync(context, cancellationToken);
     }
 
     /// <summary>
@@ -633,7 +617,7 @@ public class HouseholdDeviceService : IHouseholdDeviceService
     /// Formatting characters include the right-to-left override and zero-width marks, which would
     /// let a device's name read differently from what it says on the approve page.
     /// </remarks>
-    private static string? CleanName(string? name)
+    internal static string? CleanName(string? name)
     {
         if (name is null)
         {

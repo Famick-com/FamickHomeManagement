@@ -707,6 +707,7 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
 
         // Apps the member connected are signed in as them too. Saved with the sessions, so a request
         // cut short can't end one without the other.
+        await McpAccessTokenService.RevokeAllForUserAsync(_context, userId, cancellationToken);
         await OAuthConnections.RevokeAllForUserAsync(_context, userId, cancellationToken);
         await OAuthConnections.SaveAsync(_context, cancellationToken);
 
@@ -725,6 +726,7 @@ public class AuthenticationService : IAuthenticationService, IHaIngressSessionIs
         var nowSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         await _jwtMinIatService.BumpAsync(userId, nowSeconds, CancellationToken.None);
         await OAuthConnections.SweepAllForUserAsync(_context, userId, CancellationToken.None);
+        await McpAccessTokenService.SweepAllForUserAsync(_context, userId, CancellationToken.None);
 
         // Every session is signed out, so every device registered for push goes with them. Last, so a
         // failure here can't leave any access standing.

@@ -49,8 +49,9 @@ public static class FeatureFlags
     public const string DietaryProfilesEnabled = "dietary_profiles_enabled";
 
     /// <summary>
-    /// Gates connecting assistants to a household: the <c>/mcp</c> endpoint and the OAuth server
-    /// they sign in with. Read at startup.
+    /// Gates connecting assistants to a household: the <c>/mcp</c> endpoint, creating the tokens that
+    /// open it, and the OAuth server they sign in with. The OAuth server reads it at startup, the
+    /// others on each request. Tokens can still be listed and revoked while it is off.
     /// </summary>
     public const string McpServerEnabled = "mcp_server_enabled";
 

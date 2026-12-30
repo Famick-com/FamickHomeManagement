@@ -196,6 +196,8 @@ public static class InfrastructureStartup
         services.AddScoped<ICalendarFeedService, CalendarFeedService>();
         services.AddScoped<IContactFeedService, ContactFeedService>();
         services.AddScoped<IHouseholdDeviceService, HouseholdDeviceService>();
+        services.AddScoped<IMcpAccessPolicy, McpAccessPolicy>();
+        services.AddScoped<IMcpAccessTokenService, McpAccessTokenService>();
         services.AddScoped<ICalendarAvailabilityService, CalendarAvailabilityService>();
 
         // Meal planner services

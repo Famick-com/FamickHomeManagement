@@ -196,7 +196,10 @@ public class UserManagementService : IUserManagementService
         user.FirstName = request.FirstName.Trim();
         user.LastName = request.LastName.Trim();
         if (deactivated)
+        {
             await FeedTokens.RevokeAllForUserAsync(_context, user.Id, cancellationToken);
+            await McpAccessTokenService.RevokeAllForUserAsync(_context, user.Id, cancellationToken);
+        }
         if (losesDevices)
             await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, user.Id, cancellationToken);
         if (losesConnections)
@@ -226,6 +229,8 @@ public class UserManagementService : IUserManagementService
 
         if (deactivated || rolesChanged)
             await EndAccessTokensAsync(user.Id);
+        if (deactivated)
+            await McpAccessTokenService.SweepAllForUserAsync(_context, user.Id, CancellationToken.None);
         if (losesDevices)
             await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, CancellationToken.None);
         if (losesConnections)
@@ -321,6 +326,7 @@ public class UserManagementService : IUserManagementService
         await FeedTokens.RevokeAllForUserAsync(_context, userId, cancellationToken);
         await PasswordResetLinks.RevokeAllForUserAsync(_context, userId, cancellationToken);
         await HouseholdDeviceService.RemoveAllApprovedByAsync(_context, userId, cancellationToken);
+        await McpAccessTokenService.RevokeAllForUserAsync(_context, userId, cancellationToken);
         await OAuthConnections.RevokeAllForUserAsync(_context, userId, cancellationToken);
 
         if (mailEnabled)
@@ -334,6 +340,7 @@ public class UserManagementService : IUserManagementService
             await EndAccessTokensAsync(user.Id);
             await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, CancellationToken.None);
             await OAuthConnections.SweepAllForUserAsync(_context, user.Id, CancellationToken.None);
+            await McpAccessTokenService.SweepAllForUserAsync(_context, user.Id, CancellationToken.None);
             await SessionDevices.RemoveEndedAsync(_context, user.Id);
 
             if (await _passwordReset.SendAdminResetAsync(user.Id, baseUrl, cancellationToken))
@@ -366,6 +373,7 @@ public class UserManagementService : IUserManagementService
         await EndAccessTokensAsync(user.Id);
         await HouseholdDeviceService.SweepAllApprovedByAsync(_context, user.Id, CancellationToken.None);
         await OAuthConnections.SweepAllForUserAsync(_context, user.Id, CancellationToken.None);
+        await McpAccessTokenService.SweepAllForUserAsync(_context, user.Id, CancellationToken.None);
         await SessionDevices.RemoveEndedAsync(_context, user.Id);
 
         _logger.LogInformation("Password reset by admin for user {UserId}", user.Id);

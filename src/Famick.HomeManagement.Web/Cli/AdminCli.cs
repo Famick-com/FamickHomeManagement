@@ -105,11 +105,13 @@ public static class AdminCli
             }
 
             // Apps they connected, such as AI assistants, go too, and the access tokens already out
+            await McpAccessTokenService.RevokeAllForUserAsync(context, user.Id, CancellationToken.None);
             await OAuthConnections.RevokeAllForUserAsync(context, user.Id, CancellationToken.None);
             await OAuthConnections.SaveAsync(context, CancellationToken.None);
             await new JwtMinIatService(context, NullLogger<JwtMinIatService>.Instance)
                 .BumpAsync(user.Id, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1);
             await OAuthConnections.SweepAllForUserAsync(context, user.Id, CancellationToken.None);
+            await McpAccessTokenService.SweepAllForUserAsync(context, user.Id, CancellationToken.None);
 
             Console.WriteLine($"Password reset successfully for user: {email}");
             if (activeTokens.Any())
