@@ -37,7 +37,7 @@ internal static class OAuthClients
         address.AbsoluteUri == spelled || address.AbsoluteUri == spelled + "/";
 
     /// <summary>
-    /// Adds a return address. One on the member's own computer is allowed on any port, because an
+    /// Adds a return address from a client's document. One on the member's own computer is allowed on any port, because an
     /// app there takes whichever is free (RFC 8252 §7.3); OpenIddict reads that from an address
     /// without a port.
     /// </summary>
@@ -71,7 +71,10 @@ public sealed class ConfiguredOAuthClient
 
     public string DisplayName { get; set; } = string.Empty;
 
-    /// <summary>Where the assistant may be answered, spelled exactly as it sends them.</summary>
+    /// <summary>
+    /// Where the assistant may be answered, spelled exactly as it sends them. One on the member's own
+    /// computer is allowed on any port when it is written without one.
+    /// </summary>
     public List<string> RedirectUris { get; set; } = [];
 
     /// <summary>Offer read only first, for an assistant that anyone in the room can speak to.</summary>
@@ -195,7 +198,7 @@ internal sealed class ConfiguredClientsSync(
             {
                 return Skip($"one of its RedirectUris has to be spelled {address.AbsoluteUri}, by the assistant too");
             }
-            OAuthClients.AllowReturnTo(descriptor, address);
+            descriptor.RedirectUris.Add(address);
         }
 
         return descriptor.RedirectUris.Count > 0 ? descriptor : Skip("it has no RedirectUris");

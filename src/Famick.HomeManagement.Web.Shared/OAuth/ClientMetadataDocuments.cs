@@ -63,6 +63,7 @@ internal sealed class ClientMetadataDocuments(
             return null;
         }
 
+        const string unreadable = "The client's metadata document could not be read.";
         const string notAnAddress = "The client_id is not a valid metadata document address.";
         if (clientId.Length > MaxClientIdLength || !clientId.All(c => c is > ' ' and <= '~'))
         {
@@ -84,7 +85,12 @@ internal sealed class ClientMetadataDocuments(
 
         if (!limiter.TryTake(caller, isKnown: known is not null))
         {
-            // However old the copy is: other callers using up the limit must not shut out a known client
+            // However old the copy is: other callers using up the limit must not shut out a known client.
+            // One that was refused stays refused until its document can be used again.
+            if (known?.MetadataFetchedAt == OAuthClient.MetadataRefused)
+            {
+                return unreadable;
+            }
             return known is not null ? null : "Too many new clients are connecting. Try again in a minute.";
         }
 
@@ -99,10 +105,16 @@ internal sealed class ClientMetadataDocuments(
         catch (OutboundFetchException ex)
         {
             logger.LogInformation("A client's metadata document could not be read: {Failure} {Status}", ex.Failure, ex.StatusCode);
-            return known?.MetadataFetchedAt > now - UsableFor && IsPassing(ex) ? null : "The client's metadata document could not be read.";
+            if (IsPassing(ex))
+            {
+                return known?.MetadataFetchedAt > now - UsableFor ? null : unreadable;
+            }
+            await RememberRefusalAsync(known, cancellationToken);
+            return unreadable;
         }
         catch (InvalidDocumentException ex)
         {
+            await RememberRefusalAsync(known, cancellationToken);
             return ex.Message;
         }
 
@@ -133,6 +145,23 @@ internal sealed class ClientMetadataDocuments(
                 ? null
                 : "The client's metadata document is not valid.";
         }
+    }
+
+    /// <summary>
+    /// Stops the saved copy from being used until the document has been read again, unless another
+    /// request has just done that.
+    /// </summary>
+    private async Task RememberRefusalAsync(OAuthClient? known, CancellationToken cancellationToken)
+    {
+        if (known is null)
+        {
+            return;
+        }
+
+        var read = known.MetadataFetchedAt;
+        await db.Set<OAuthClient>()
+            .Where(c => c.Id == known.Id && c.MetadataFetchedAt == read)
+            .ExecuteUpdateAsync(c => c.SetProperty(x => x.MetadataFetchedAt, OAuthClient.MetadataRefused), cancellationToken);
     }
 
     /// <summary>

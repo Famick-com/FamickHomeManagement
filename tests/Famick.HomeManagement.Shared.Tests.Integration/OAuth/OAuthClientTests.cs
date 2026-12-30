@@ -259,6 +259,32 @@ public partial class OAuthServerTests
             .Should().Be(HttpStatusCode.Redirect, "nor is one whose copy is too old");
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.OK)]
+    public async Task A_refused_client_stays_refused_until_its_document_is_back(HttpStatusCode status)
+    {
+        Publish(_documentId, Document());
+        await GetAsync(Authorize(("client_id", _documentId)));
+        await AgeAsync(_documentId, TimeSpan.FromDays(2));
+        fixture.Sites.Answer(_documentId, () => new HttpResponseMessage(status));
+        await ShouldRefuseAsync(_documentId);
+
+        fixture.Sites.Answer(_documentId, () => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        await ShouldRefuseAsync(_documentId);
+
+        Publish(_documentId, Document());
+        (await GetAsync(Authorize(("client_id", _documentId)))).StatusCode.Should().Be(HttpStatusCode.Redirect);
+
+        await AgeAsync(_documentId, TimeSpan.FromDays(2));
+        fixture.Sites.Answer(_documentId, () => new HttpResponseMessage(status));
+        for (var request = 0; request < 30; request++)
+        {
+            await ShouldRefuseAsync(_documentId);
+        }
+        fixture.Sites.Fetches(_documentId).Should().BeLessThan(30, "the caller's limit was used up on the way");
+    }
+
     [Fact]
     public async Task Cleanup_drops_documents_nobody_is_connected_through()
     {
@@ -361,6 +387,20 @@ public partial class OAuthServerTests
         var code = await CodeAsync(await SeedMemberAsync(), changes: ("client_id", id));
 
         (await ExchangeAsync(code, ("client_id", id))).Status.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Theory]
+    [InlineData("http://localhost:3118/callback", "http://localhost:3118/callback", true)]
+    [InlineData("http://localhost:3118/callback", "http://localhost:51234/callback", false)]
+    [InlineData("http://localhost:3118/callback", "http://localhost/callback", false)]
+    [InlineData("http://localhost/callback", "http://localhost:51234/callback", true)]
+    public async Task A_configured_port_is_the_only_one(string listed, string asked, bool allowed)
+    {
+        var id = $"configured-{Guid.NewGuid():N}";
+        await ConfigureAsync(id, ("Public", "true"), ("RedirectUris:0", listed));
+
+        (await GetAsync(Authorize(("client_id", id), ("redirect_uri", asked)))).StatusCode
+            .Should().Be(allowed ? HttpStatusCode.Redirect : HttpStatusCode.BadRequest);
     }
 
     [Fact]
