@@ -74,17 +74,13 @@ public class McpAccessPolicy : IMcpAccessPolicy
             return MemberMustAct;
         }
 
-        // Self-hosted households have no plan. In the cloud, assistants need a plan that is both
-        // Home and current: the app lets a lapsed household go on reading, an assistant doesn't.
-        if (_multiTenancy.IsMultiTenantEnabled)
+        // Self-hosted households have no plan
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        if (_multiTenancy.IsMultiTenantEnabled
+            && !SubscriptionFeatureMap.IncludesAssistants(
+                tenant.SubscriptionTier, tenant.TrialEndsAt > now, tenant.SubscriptionExpiresAt, now))
         {
-            var now = _timeProvider.GetUtcNow().UtcDateTime;
-            var trialActive = tenant.TrialEndsAt > now;
-            if (SubscriptionFeatureMap.GetEffectiveTier(tenant.SubscriptionTier, trialActive) < SubscriptionTier.Home
-                || !SubscriptionFeatureMap.CanWrite(tenant.SubscriptionTier, trialActive, tenant.SubscriptionExpiresAt, now))
-            {
-                return PlanNotIncluded;
-            }
+            return PlanNotIncluded;
         }
 
         return new McpAccess(

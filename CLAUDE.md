@@ -340,8 +340,10 @@ Each deployment model handles authentication differently:
   `Famick.HomeManagement.Mcp`. The `Mcp` scheme is picked by path, so an app sign-in is refused there and a token
   is refused everywhere else. `IMcpAccessPolicy` looks up the member, role, household and plan on every request
   (cloud needs a current Home plan; self-hosted always passes). Every tool names `McpPolicies.Read` or
-  `McpPolicies.Write` and is registered by name in `AddMcp`. A host must wire everything listed on
-  `Famick.HomeManagement.Mcp.StartupExtensions`. Off unless the `mcp_server_enabled` flag is on.
+  `McpPolicies.Write` and is registered by name in `AddMcp`. Read tools answer with short records of their own
+  rather than the API's DTOs, in the household's dates and times, and say how many results were left out. A member's
+  subscribed calendars go only to that member's own assistant (`GetUpcomingEventsForMemberAsync`).
+  A host must wire everything listed on `Famick.HomeManagement.Mcp.StartupExtensions`. Off unless the `mcp_server_enabled` flag is on.
 
 **OAuth server for assistants** (`AddOAuthServer`, in `Web.Shared/OAuth`): OpenIddict 7, off unless
 `FeatureManagement:mcp_server_enabled` is set **and** `BaseUrl` is a public https address (the startup log says why

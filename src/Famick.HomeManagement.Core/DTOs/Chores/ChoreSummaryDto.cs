@@ -5,6 +5,8 @@ public class ChoreSummaryDto
     public Guid Id { get; set; }
     public string Name { get; set; } = string.Empty;
     public string PeriodType { get; set; } = string.Empty;
+    /// <summary>What <see cref="PeriodType"/> counts by: the days between for dynamic-regular, the day of the month for monthly.</summary>
+    public int? PeriodDays { get; set; }
     public DateTime? NextExecutionDate { get; set; }
 
     /// <summary>

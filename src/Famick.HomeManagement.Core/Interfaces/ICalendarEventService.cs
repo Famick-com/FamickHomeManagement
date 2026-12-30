@@ -61,4 +61,15 @@ public interface ICalendarEventService
         int days = 7,
         Guid? userId = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Gets upcoming events as one member may pass them on: every household event, and events from
+    /// subscribed calendars only when the member subscribed to them. Other members' subscribed
+    /// calendars are never included.
+    /// </summary>
+    Task<List<CalendarOccurrenceDto>> GetUpcomingEventsForMemberAsync(
+        Guid memberId,
+        int days = 7,
+        bool includeSubscribedCalendars = true,
+        CancellationToken cancellationToken = default);
 }

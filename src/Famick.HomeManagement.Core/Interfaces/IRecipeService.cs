@@ -34,6 +34,17 @@ public interface IRecipeService
         CancellationToken ct = default);
 
     /// <summary>
+    /// The first <paramref name="limit"/> recipes that match, and how many match in all. Reads only what
+    /// a search result shows, where <see cref="ListAsync"/> reads every match in full.
+    /// <paramref name="userId"/> is whose rating is "my rating".
+    /// </summary>
+    Task<RecipeSearchResult> SearchAsync(
+        RecipeFilterRequest? filter,
+        Guid? userId,
+        int limit,
+        CancellationToken ct = default);
+
+    /// <summary>
     /// Updates an existing recipe. <paramref name="userId"/> is whose rating is "my rating".
     /// </summary>
     Task<RecipeDto> UpdateAsync(

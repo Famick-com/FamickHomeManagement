@@ -5,6 +5,10 @@ namespace Famick.HomeManagement.Core.Interfaces;
 public interface IMealPlanService
 {
     Task<MealPlanDto> GetOrCreateForWeekAsync(DateOnly weekStartDate, CancellationToken ct = default);
+
+    /// <summary>The week's plan, or null when it has none. Unlike <see cref="GetOrCreateForWeekAsync"/>, it only reads.</summary>
+    Task<MealPlanDto?> GetForWeekAsync(DateOnly weekStartDate, CancellationToken ct = default);
+
     Task<MealPlanDto?> GetByIdAsync(Guid id, CancellationToken ct = default);
     Task<List<MealPlanSummaryDto>> ListAsync(CancellationToken ct = default);
     Task DeleteAsync(Guid id, CancellationToken ct = default);

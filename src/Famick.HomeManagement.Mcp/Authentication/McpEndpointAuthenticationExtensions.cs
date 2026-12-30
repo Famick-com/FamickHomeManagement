@@ -28,4 +28,13 @@ public static class McpEndpointAuthenticationExtensions
 
     internal static string? CredentialId(this ClaimsPrincipal? user)
         => user?.FindFirst(McpEndpointAuthenticationDefaults.CredentialIdClaim)?.Value;
+
+    /// <summary>
+    /// The member who connected the assistant. The endpoint lets nobody through without one, so a
+    /// missing one is a fault, and answering as nobody in particular could show what isn't theirs.
+    /// </summary>
+    internal static Guid MemberId(this ClaimsPrincipal user)
+        => Guid.TryParse(user.FindFirst("sub")?.Value, out var id)
+            ? id
+            : throw new InvalidOperationException("The request has no member.");
 }
