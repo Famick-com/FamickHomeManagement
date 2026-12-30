@@ -65,13 +65,14 @@ public class MealTools
             throw new McpException("minimumRating goes from 1 to 5 in half stars, such as 3.5.");
         }
 
-        var found = await recipes.ListAsync(
-            new RecipeFilterRequest { SearchTerm = ToolLimits.Query(query), MinRating = minimumRating }, user.MemberId(), cancellationToken);
+        var found = await recipes.SearchAsync(
+            new RecipeFilterRequest { SearchTerm = ToolLimits.Query(query), MinRating = minimumRating },
+            user.MemberId(), ToolLimits.MaxResults, cancellationToken);
         return new RecipesResult(
-            found.Take(ToolLimits.MaxResults)
+            found.Recipes
                 .Select(r => new RecipeResult(r.Id, r.Name, r.Servings, r.AverageRating, r.MyRating))
                 .ToList(),
-            found.Count);
+            found.Total);
     }
 
     private static DateOnly MondayOf(DateOnly date)

@@ -430,6 +430,44 @@ public class McpReadToolsTests
     }
 
     [Fact]
+    public async Task Recipes_carry_the_household_average_and_the_members_own_rating()
+    {
+        await using var host = await McpTestHost.StartAsync(_fixture);
+        var member = await _seed.HouseholdAsync();
+        var token = await _seed.TokenAsync(member);
+        var other = await _seed.HouseholdAsync();
+        await _seed.ChangeAsync(db =>
+        {
+            Recipe Rated(string name, params (Guid User, short HalfStars)[] ratings) => new()
+            {
+                Id = Guid.NewGuid(),
+                TenantId = member.TenantId,
+                Name = name,
+                Ratings = ratings
+                    .Select(r => new RecipeRating { Id = Guid.NewGuid(), TenantId = member.TenantId, UserId = r.User, HalfStars = r.HalfStars })
+                    .ToList()
+            };
+            db.Recipes.AddRange(
+                Rated("Waffles", (member.UserId, 10), (other.UserId, 7)),
+                Rated("Bread", (other.UserId, 8)),
+                Rated("Porridge", (member.UserId, 4)),
+                Rated("Salad"));
+            return Task.CompletedTask;
+        });
+
+        var all = (await host.ReadAsync(token.Token, "find_recipes")).GetProperty("recipes");
+        var good = await host.ReadAsync(token.Token, "find_recipes", new { minimumRating = 4 });
+
+        Strings(all, "name").Should().Equal("Bread", "Porridge", "Salad", "Waffles");
+        all[3].GetProperty("averageRating").GetDecimal().Should().Be(4.3m);
+        all[3].GetProperty("myRating").GetDecimal().Should().Be(5m);
+        all[0].GetProperty("averageRating").GetDecimal().Should().Be(4m);
+        (all[0].TryGetProperty("myRating", out var mine) && mine.ValueKind != JsonValueKind.Null).Should().BeFalse();
+        Strings(good.GetProperty("recipes"), "name").Should().Equal("Bread", "Waffles");
+        good.GetProperty("total").GetInt32().Should().Be(2);
+    }
+
+    [Fact]
     public async Task Looking_ahead_stops_at_ninety_days_and_says_so()
     {
         await using var host = await McpTestHost.StartAsync(_fixture);
