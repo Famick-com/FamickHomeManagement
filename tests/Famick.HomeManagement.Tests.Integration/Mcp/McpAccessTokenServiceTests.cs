@@ -133,8 +133,10 @@ public class McpAccessTokenServiceTests
         (await _seed.Tokens(member).ListOwnAsync()).Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task A_session_that_has_ended_leaves_no_token_behind()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(0)] // The same second, so it could have ended after the session began
+    public async Task A_session_that_has_ended_leaves_no_token_behind(int endedAfter)
     {
         // The session was good when the request arrived and ended before the token was saved, too
         // late for the revocation that goes with it
@@ -142,7 +144,7 @@ public class McpAccessTokenServiceTests
         var issuedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 60;
         await _seed.ChangeAsync(db =>
         {
-            db.UserJwtMinIats.Add(new UserJwtMinIat { UserId = member.UserId, MinIat = issuedAt + 1 });
+            db.UserJwtMinIats.Add(new UserJwtMinIat { UserId = member.UserId, MinIat = issuedAt + endedAfter });
             return Task.CompletedTask;
         });
 
@@ -151,7 +153,7 @@ public class McpAccessTokenServiceTests
         creation.Should().Be(new McpTokenCreation(McpTokenCreationResult.NotAllowed));
         await using var db = _seed.Context();
         (await db.McpAccessTokens.AnyAsync(t => t.UserId == member.UserId && t.RevokedAt == null)).Should().BeFalse();
-        (await _seed.Tokens(member).CreateAsync(new() { Name = "a" }, issuedAt + 1)).Result
+        (await _seed.Tokens(member).CreateAsync(new() { Name = "a" }, issuedAt + endedAfter + 1)).Result
             .Should().Be(McpTokenCreationResult.Created, "a session signed in since is fine");
     }
 

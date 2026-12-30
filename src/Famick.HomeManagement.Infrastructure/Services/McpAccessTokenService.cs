@@ -125,10 +125,7 @@ public class McpAccessTokenService : IMcpAccessTokenService
             .FirstOrDefaultAsync(cancellationToken);
         // A caller without an issue time is taken to have signed in just now. Both are whole
         // seconds, so an end in the same second could have come either side of it and is refused.
-        var sessionEnded = sessionIssuedAt is { } issuedAt
-            ? issuedAt < minIat
-            : new DateTimeOffset(now).ToUnixTimeSeconds() <= minIat;
-        if (sessionEnded)
+        if ((sessionIssuedAt ?? new DateTimeOffset(now).ToUnixTimeSeconds()) <= minIat)
         {
             // Directly, so it doesn't matter if the sweep got here first or the member is gone
             await _context.McpAccessTokens

@@ -26,7 +26,7 @@ public class McpTokensControllerTests
     }
 
     [Theory]
-    [InlineData(McpTokenCreationResult.Created, 200)]
+    [InlineData(McpTokenCreationResult.Created, 201)]
     [InlineData(McpTokenCreationResult.NameRequired, 400)]
     [InlineData(McpTokenCreationResult.InvalidExpiry, 400)]
     [InlineData(McpTokenCreationResult.NotAllowed, 403)]
@@ -38,9 +38,14 @@ public class McpTokensControllerTests
         _tokens.Setup(t => t.CreateAsync(It.IsAny<CreateMcpAccessTokenRequest>(), 1234, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new McpTokenCreation(result, result == McpTokenCreationResult.Created ? new() { Token = "fmcp_x" } : null));
 
-        var response = await Controller("Editor").Create(new() { Name = "Assistant" }, CancellationToken.None);
+        var controller = Controller("Editor");
+        var response = await controller.Create(new() { Name = "Assistant" }, CancellationToken.None);
 
         response.Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(status);
+        if (status == 201)
+        {
+            controller.Response.Headers.CacheControl.ToString().Should().Be("no-store", "the answer holds the token");
+        }
     }
 
     [Fact]

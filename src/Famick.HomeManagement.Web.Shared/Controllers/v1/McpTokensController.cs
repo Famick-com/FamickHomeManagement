@@ -64,7 +64,7 @@ public class McpTokensController : ApiControllerBase
     [HttpPost]
     [NoRolePolicy("The token acts as the caller and is held to their role on every request; one that makes changes needs the Editor role, checked in the service.")]
     [StepUp]
-    [ProducesResponseType(typeof(CreatedMcpAccessTokenDto), 200)]
+    [ProducesResponseType(typeof(CreatedMcpAccessTokenDto), 201)]
     [ProducesResponseType(400)]
     [ProducesResponseType(401)]
     [ProducesResponseType(403)]
@@ -84,7 +84,7 @@ public class McpTokensController : ApiControllerBase
         var creation = await _tokens.CreateAsync(request, sessionIssuedAt, cancellationToken);
         return creation.Result switch
         {
-            McpTokenCreationResult.Created => ApiResponse(creation.Created!),
+            McpTokenCreationResult.Created => CreatedToken(creation.Created!),
             McpTokenCreationResult.NameRequired => ValidationErrorResponse(new()
             {
                 [nameof(request.Name)] = ["A token needs a name."]
@@ -102,6 +102,13 @@ public class McpTokensController : ApiControllerBase
                 ErrorResponse($"You already have {McpAccessTokenService.MaxTokensPerMember} tokens. Revoke one, then create this one.", StatusCodes.Status409Conflict),
             _ => ForbiddenResponse("You can't create a token right now. Sign in again and retry.")
         };
+    }
+
+    private ObjectResult CreatedToken(CreatedMcpAccessTokenDto created)
+    {
+        // It holds the token itself, so nothing on the way may keep a copy
+        Response.Headers.CacheControl = "no-store";
+        return StatusCode(StatusCodes.Status201Created, created);
     }
 
     /// <summary>
