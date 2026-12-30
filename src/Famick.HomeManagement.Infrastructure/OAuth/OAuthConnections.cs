@@ -114,24 +114,18 @@ public static class OAuthConnections
                 cancellationToken);
 
     /// <summary>
-    /// Whether an approval still counts: the session it was given in, issued at
-    /// <paramref name="sessionIssuedAt"/>, has not been ended since.
+    /// Whether the session an approval was given in is still signed in.
     /// </summary>
     /// <remarks>
     /// It goes by the session and not by the time of the approval, because an approval already under
-    /// way when the member signs out everywhere can finish after it. Both times are whole Unix
-    /// seconds, and a session issued in the same second is refused because it could have come first.
+    /// way when the member signs out everywhere can finish after it.
     /// </remarks>
-    public static async Task<bool> SessionStandsAsync(
-        HomeManagementDbContext context, Guid userId, long sessionIssuedAt, CancellationToken cancellationToken)
-    {
-        var minIat = await context.UserJwtMinIats
+    public static Task<bool> SessionStandsAsync(
+        HomeManagementDbContext context, Guid userId, Guid sessionId, CancellationToken cancellationToken) =>
+        context.RefreshTokens
             .IgnoreQueryFilters()
-            .Where(m => m.UserId == userId)
-            .Select(m => (long?)m.MinIat)
-            .FirstOrDefaultAsync(cancellationToken);
-        return minIat is null || minIat < sessionIssuedAt;
-    }
+            .AnyAsync(t => t.UserId == userId && t.FamilyId == sessionId && !t.IsRevoked && t.ExpiresAt > DateTime.UtcNow,
+                cancellationToken);
 
     /// <summary>
     /// Removes codes and tokens that have expired or whose connection has ended, then connections

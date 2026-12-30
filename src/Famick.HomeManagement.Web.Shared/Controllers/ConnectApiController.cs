@@ -3,7 +3,9 @@ using System.Net;
 using System.Text;
 using Famick.HomeManagement.Core.DTOs.OAuth;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Core.Services;
 using Famick.HomeManagement.Web.Shared.Authorization;
+using Famick.HomeManagement.Web.Shared.OAuth;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -19,16 +21,15 @@ namespace Famick.HomeManagement.Web.Shared.Controllers;
 [ApiController]
 [Route("api/auth/connect")]
 [Authorize]
+[RequireOAuthServer]
 public class ConnectApiController : ControllerBase
 {
     private const long BodyLimit = 4 * 1024;
 
     private readonly ITenantProvider _tenantProvider;
-    private readonly IOAuthConsentService? _consent;
+    private readonly IOAuthConsentService _consent;
 
-    /// <param name="tenantProvider">The signed-in member and their household.</param>
-    /// <param name="consent">Registered only while the host runs the OAuth server.</param>
-    public ConnectApiController(ITenantProvider tenantProvider, IOAuthConsentService? consent = null)
+    public ConnectApiController(ITenantProvider tenantProvider, IOAuthConsentService consent)
     {
         _tenantProvider = tenantProvider;
         _consent = consent;
@@ -44,7 +45,7 @@ public class ConnectApiController : ControllerBase
     [ProducesResponseType(404)]
     public async Task<IActionResult> Pending(string requestId, CancellationToken cancellationToken)
     {
-        if (_consent is null || await _consent.GetPendingAsync(requestId, cancellationToken) is not { } pending)
+        if (await _consent.GetPendingAsync(requestId, cancellationToken) is not { } pending)
         {
             return RequestNotFound();
         }
@@ -97,20 +98,19 @@ public class ConnectApiController : ControllerBase
     public async Task<IActionResult> Approve(
         [FromBody] ApproveConnectionRequest request, CancellationToken cancellationToken)
     {
-        if (_consent is null)
-        {
-            return RequestNotFound();
-        }
-
         if (_tenantProvider.TenantId is not { } tenantId || _tenantProvider.UserId is not { } userId)
         {
             return SignInFirst();
         }
 
-        long? sessionIssuedAt = long.TryParse(
-            User.FindFirst("iat")?.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var iat) ? iat : null;
+        // A token from before sessions were named has nothing to tie the approval to
+        if (TokenService.ReadSessionId(User) is not { } sessionId)
+        {
+            return NotAllowed();
+        }
+
         return Answered(await _consent.ApproveAsync(
-            request.RequestId, tenantId, userId, request.AllowWrite, sessionIssuedAt, cancellationToken));
+            request.RequestId, tenantId, userId, request.AllowWrite, sessionId, cancellationToken));
     }
 
     /// <summary>
@@ -124,9 +124,7 @@ public class ConnectApiController : ControllerBase
     [ProducesResponseType(404)]
     public async Task<IActionResult> Deny(
         [FromBody] DenyConnectionRequest request, CancellationToken cancellationToken) =>
-        _consent is null
-            ? RequestNotFound()
-            : Answered(await _consent.DenyAsync(request.RequestId, cancellationToken));
+        Answered(await _consent.DenyAsync(request.RequestId, cancellationToken));
 
     private IActionResult Answered(OAuthAnswer answer)
     {

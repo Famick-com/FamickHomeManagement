@@ -351,10 +351,11 @@ know them.
 - A host keeps the `OpenIddict` log category at Warning: at Information it logs whole requests, approval ticket
   included.
 - Tokens are protected with **Data Protection**: losing the key ring disconnects every assistant.
-- `IOAuthConsentService` is the member's side. The `/connect` page (`ConnectAssistant.razor`) reads the waiting request
-  and answers it through `ConnectApiController` (`api/auth/connect`), which is 404 while the server is off. Consent is
-  never skipped. An approval counts only while the session it was given in stands (its token's `iat`), and in the cloud
-  only with a current Home plan (`SubscriptionFeatureMap.IncludesAssistants`).
+- `IOAuthConsentService` is the member's side. The `/connect` page (`ConnectAssistant.razor`) reads the waiting
+  request and answers it through `ConnectApiController` (`api/auth/connect`), which is 404 while the server is off.
+  Consent is never skipped. An approval counts only while the session it was given in stands (its refresh token
+  family, the `sid` claim), and in the cloud only with a current Home plan
+  (`SubscriptionFeatureMap.IncludesAssistants`).
 - The page shows where the answer goes, since a client picks its own name. A client with the setting
   `famick:read_only_by_default` = `true` is offered read only first.
 - The `oauth-cleanup` job runs daily. It keeps replaced refresh tokens until they expire, because one turning up

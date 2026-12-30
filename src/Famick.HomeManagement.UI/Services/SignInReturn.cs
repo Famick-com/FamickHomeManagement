@@ -64,7 +64,8 @@ public static class SignInReturn
         }
         catch (JSException)
         {
-            // No storage, such as in a locked-down browser: signing in still works, and ends at home
+            // No storage, such as in a locked-down browser: signing in still works, and ends at home.
+            // Opening the page again then finds the visitor signed in.
         }
     }
 

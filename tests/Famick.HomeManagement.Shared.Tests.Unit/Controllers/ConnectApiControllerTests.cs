@@ -1,13 +1,19 @@
+using System.Net;
+using System.Net.Http.Json;
 using System.Reflection;
 using System.Security.Claims;
 using Famick.HomeManagement.Core.DTOs.OAuth;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.FeatureFlags;
 using Famick.HomeManagement.Web.Shared.Authorization;
 using Famick.HomeManagement.Web.Shared.Controllers;
 using FluentAssertions;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Moq;
 
 namespace Famick.HomeManagement.Shared.Tests.Unit.Controllers;
@@ -17,6 +23,7 @@ public class ConnectApiControllerTests
 {
     private readonly Guid _tenantId = Guid.NewGuid();
     private readonly Guid _userId = Guid.NewGuid();
+    private readonly Guid _sessionId = Guid.NewGuid();
     private readonly Mock<IOAuthConsentService> _consent = new();
     private readonly Mock<ITenantProvider> _tenant = new();
     private readonly ConnectApiController _controller;
@@ -29,7 +36,7 @@ public class ConnectApiControllerTests
             .ReturnsAsync(new OAuthMember("Home", MayWrite: true, PlanIncluded: true));
         _controller = new ConnectApiController(_tenant.Object, _consent.Object)
         {
-            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = SignedIn(("sid", _sessionId.ToString())) } }
         };
     }
 
@@ -97,8 +104,7 @@ public class ConnectApiControllerTests
     [Fact]
     public async Task An_approval_goes_by_the_signed_in_member_and_their_session()
     {
-        _controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("iat", "1700000000")], "test"));
-        _consent.Setup(c => c.ApproveAsync("id", _tenantId, _userId, true, 1700000000, It.IsAny<CancellationToken>()))
+        _consent.Setup(c => c.ApproveAsync("id", _tenantId, _userId, true, _sessionId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new OAuthAnswer(OAuthAnswerResult.Answered, "/oauth/authorize?x"));
 
         var result = await _controller.Approve(new ApproveConnectionRequest { RequestId = "id", AllowWrite = true }, default);
@@ -113,7 +119,7 @@ public class ConnectApiControllerTests
     [InlineData(OAuthAnswerResult.PlanNotIncluded, 403)]
     public async Task An_approval_that_does_not_count_says_why(OAuthAnswerResult answer, int status)
     {
-        _consent.Setup(c => c.ApproveAsync("id", _tenantId, _userId, false, null, It.IsAny<CancellationToken>()))
+        _consent.Setup(c => c.ApproveAsync("id", _tenantId, _userId, false, _sessionId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new OAuthAnswer(answer));
 
         var result = await _controller.Approve(new ApproveConnectionRequest { RequestId = "id" }, default);
@@ -122,15 +128,57 @@ public class ConnectApiControllerTests
     }
 
     [Fact]
-    public async Task Everything_is_not_found_while_the_host_runs_no_OAuth_server()
+    public async Task A_sign_in_without_a_session_cannot_approve()
     {
-        // Made the way MVC makes it, with nothing registered for the consent service
-        await using var services = new ServiceCollection().AddSingleton(_tenant.Object).BuildServiceProvider();
-        var controller = ActivatorUtilities.CreateInstance<ConnectApiController>(services);
+        _controller.HttpContext.User = SignedIn();
 
-        (await controller.Pending("id", default)).Should().BeOfType<NotFoundObjectResult>();
-        (await controller.Approve(new ApproveConnectionRequest(), default)).Should().BeOfType<NotFoundObjectResult>();
-        (await controller.Deny(new DenyConnectionRequest(), default)).Should().BeOfType<NotFoundObjectResult>();
+        (await _controller.Approve(new ApproveConnectionRequest { RequestId = "id" }, default))
+            .Should().BeOfType<ObjectResult>().Which.StatusCode.Should().Be(403);
+
+        _consent.Verify(c => c.ApproveAsync(
+            It.IsAny<string>(), It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<bool>(), It.IsAny<Guid>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>Over HTTP, with a sign-in too old for a step-up.</summary>
+    [Theory]
+    [InlineData(false, "GET", "pending/id", HttpStatusCode.NotFound)]
+    [InlineData(false, "POST", "approve", HttpStatusCode.NotFound)]
+    [InlineData(false, "POST", "deny", HttpStatusCode.NotFound)]
+    [InlineData(true, "POST", "approve", HttpStatusCode.Forbidden)]
+    public async Task Everything_is_not_found_while_the_host_runs_no_OAuth_server(
+        bool running, string method, string path, HttpStatusCode expected)
+    {
+        var flags = new Mock<IFeatureFlagService>();
+        flags.Setup(f => f.IsEnabledAsync("step_up_enabled", It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton(flags.Object).AddSingleton(_tenant.Object).AddAuthorization();
+        builder.Services.AddControllers(o => o.Filters.Add<StepUpFilter>())
+            .AddApplicationPart(typeof(ConnectApiController).Assembly);
+        if (running)
+        {
+            builder.Services.AddSingleton(_consent.Object);
+        }
+        await using var app = builder.Build();
+        app.Use((context, next) =>
+        {
+            context.User = SignedIn(("sid", _sessionId.ToString()), ("auth_time", "1700000000"));
+            return next(context);
+        });
+        app.UseAuthorization();
+        app.MapControllers();
+        await app.StartAsync();
+        using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri(app.Urls.Single()) };
+
+        var response = await client.SendAsync(new HttpRequestMessage(new HttpMethod(method), $"api/auth/connect/{path}")
+        {
+            Content = method == "POST" ? JsonContent.Create(new { requestId = "id" }) : null
+        });
+
+        response.StatusCode.Should().Be(expected);
+        (await response.Content.ReadAsStringAsync()).Contains("STEP_UP_REQUIRED").Should().Be(running);
     }
 
     [Fact]
@@ -139,4 +187,7 @@ public class ConnectApiControllerTests
         typeof(ConnectApiController).GetMethod(nameof(ConnectApiController.Approve))!
             .GetCustomAttribute<StepUpAttribute>().Should().NotBeNull();
     }
+
+    private static ClaimsPrincipal SignedIn(params (string Type, string Value)[] claims) =>
+        new(new ClaimsIdentity(claims.Select(c => new Claim(c.Type, c.Value)), "test"));
 }

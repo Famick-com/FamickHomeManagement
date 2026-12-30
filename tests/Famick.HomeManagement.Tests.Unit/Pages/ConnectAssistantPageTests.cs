@@ -114,7 +114,7 @@ public class ConnectAssistantPageTests
 
         _denied!.RequestId.Should().Be(RequestId);
         _approved.Should().BeNull();
-        _navigation.Went.Should().ContainSingle();
+        _navigation.Went.Should().ContainSingle().Which.Should().Be((ContinueUrl[1..], true, true));
     }
 
     [Fact]

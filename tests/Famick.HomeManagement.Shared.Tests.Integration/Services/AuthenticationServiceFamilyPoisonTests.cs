@@ -510,17 +510,4 @@ public class AuthenticationServiceFamilyPoisonTests : IClassFixture<PostgresCont
         await save.Should().ThrowAsync<DbUpdateException>(
             "the ck_refresh_tokens_family_id_not_empty check constraint must refuse Guid.Empty");
     }
-
-    [Fact]
-    public async Task Signing_in_the_second_the_sessions_ended_counts_as_after_them()
-    {
-        var harness = await SeedAsync();
-        var ended = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1;
-        await harness.MinIatFactory().BumpAsync(harness.UserId, ended);
-
-        var login = await LoginAsync(harness);
-
-        var token = new System.IdentityModel.Tokens.Jwt.JwtSecurityTokenHandler().ReadJwtToken(login.AccessToken);
-        long.Parse(token.Claims.First(c => c.Type == "iat").Value).Should().BeGreaterThan(ended);
-    }
 }

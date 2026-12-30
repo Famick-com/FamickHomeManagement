@@ -102,13 +102,12 @@ public class OAuthConsentService(
     }
 
     public async Task<OAuthAnswer> ApproveAsync(
-        string requestId, Guid tenantId, Guid userId, bool allowWrite, long? sessionIssuedAt,
+        string requestId, Guid tenantId, Guid userId, bool allowWrite, Guid sessionId,
         CancellationToken cancellationToken = default)
     {
-        var approvedAt = clock.GetUtcNow();
-        var sessionStart = sessionIssuedAt ?? approvedAt.ToUnixTimeSeconds();
+        var approvedAt = clock.GetUtcNow().UtcDateTime;
         if (await GetMemberAsync(tenantId, userId, cancellationToken) is not { } member
-            || !await OAuthConnections.SessionStandsAsync(context, userId, sessionStart, cancellationToken))
+            || !await OAuthConnections.SessionStandsAsync(context, userId, sessionId, cancellationToken))
         {
             return new OAuthAnswer(OAuthAnswerResult.NotAllowed);
         }
@@ -121,7 +120,7 @@ public class OAuthConsentService(
         return await AnswerAsync(
             requestId,
             request => new OAuthApproval(
-                tenantId, userId, allowWrite && member.MayWrite && request.WriteRequested, approvedAt.UtcDateTime, sessionStart),
+                tenantId, userId, allowWrite && member.MayWrite && request.WriteRequested, approvedAt, sessionId),
             cancellationToken);
     }
 

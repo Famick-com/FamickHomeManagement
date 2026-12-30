@@ -27,12 +27,12 @@ public interface IOAuthConsentService
     /// for them, <paramref name="allowWrite"/> is set and the member may make them. The caller has
     /// checked that <paramref name="userId"/> is the signed-in member.
     /// </summary>
-    /// <param name="sessionIssuedAt">
-    /// When the access token used to approve was issued, in Unix seconds. The approval counts for
-    /// nothing once that session has been ended. Null when the sign-in carries no such time.
+    /// <param name="sessionId">
+    /// The signed-in session the member approves in. The approval counts for nothing once that
+    /// session has ended.
     /// </param>
     Task<OAuthAnswer> ApproveAsync(
-        string requestId, Guid tenantId, Guid userId, bool allowWrite, long? sessionIssuedAt,
+        string requestId, Guid tenantId, Guid userId, bool allowWrite, Guid sessionId,
         CancellationToken cancellationToken = default);
 
     /// <summary>Refuses a waiting request, and tells the client so.</summary>
@@ -80,5 +80,5 @@ public enum OAuthAnswerResult
 /// <param name="Approval">Null when the member refused.</param>
 public record OAuthDecision(OAuthApproval? Approval);
 
-/// <param name="SessionIssuedAt">When the session that approved was issued, in Unix seconds.</param>
-public record OAuthApproval(Guid TenantId, Guid UserId, bool Write, DateTime ApprovedAt, long SessionIssuedAt);
+/// <param name="SessionId">The signed-in session it was approved in.</param>
+public record OAuthApproval(Guid TenantId, Guid UserId, bool Write, DateTime ApprovedAt, Guid SessionId);

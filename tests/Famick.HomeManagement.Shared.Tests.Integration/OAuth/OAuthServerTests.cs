@@ -66,7 +66,7 @@ public class OAuthServerTests(OAuthHostsFixture fixture) : IClassFixture<OAuthHo
         pending.RedirectUri.Should().Be(Callback);
         pending.WriteRequested.Should().BeTrue();
 
-        var answer = await ConsentAsync(c => c.ApproveAsync(requestId, tenantId, userId, allowWrite: true, sessionIssuedAt: null));
+        var answer = await ConsentAsync(c => c.ApproveAsync(requestId, tenantId, userId, allowWrite: true, sessionId: userId));
         var back = await GetAsync(answer.ContinueUrl!);
         back.StatusCode.Should().Be(HttpStatusCode.Redirect);
         back.Headers.Location!.GetLeftPart(UriPartial.Path).Should().Be(Callback);
@@ -271,7 +271,7 @@ public class OAuthServerTests(OAuthHostsFixture fixture) : IClassFixture<OAuthHo
         var requestId = Query((await GetAsync(Authorize())).Headers.Location!)["request"];
 
         var answers = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ =>
-            ConsentAsync(c => c.ApproveAsync(requestId, member.TenantId, member.UserId, true, null))));
+            ConsentAsync(c => c.ApproveAsync(requestId, member.TenantId, member.UserId, true, member.UserId))));
 
         answers.Count(a => a.Result == OAuthAnswerResult.Answered).Should().Be(1);
         answers.Count(a => a.Result == OAuthAnswerResult.NotFound).Should().Be(3);
@@ -318,60 +318,56 @@ public class OAuthServerTests(OAuthHostsFixture fixture) : IClassFixture<OAuthHo
     }
 
     [Fact]
-    public async Task A_member_whose_sessions_ended_after_approving_is_not_connected()
+    public async Task A_member_whose_session_ended_after_approving_is_not_connected()
     {
         var member = await SeedMemberAsync();
         var approved = await ApproveAsync(member);
-        await using (var db = fixture.CreateDbContext())
-        {
-            db.UserJwtMinIats.Add(new UserJwtMinIat
-            {
-                UserId = member.UserId, TenantId = member.TenantId, MinIat = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1
-            });
-            await db.SaveChangesAsync();
-        }
+        await EndSessionAsync(member.UserId);
 
         Query((await GetAsync(approved)).Headers.Location!)["error"].Should().Be("access_denied");
         (await StatusAsync(member.UserId)).Should().Be(Statuses.Revoked);
     }
 
     [Fact]
-    public async Task An_approval_under_way_when_the_member_signs_out_everywhere_does_not_count()
+    public async Task An_approval_outlasts_a_refresh_of_its_session_but_not_its_expiry()
     {
         var member = await SeedMemberAsync();
-        var requestId = Query((await GetAsync(Authorize())).Headers.Location!)["request"];
-        var signedOutAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 5;
-        await using (var db = fixture.CreateDbContext())
-        {
-            db.UserJwtMinIats.Add(new UserJwtMinIat { UserId = member.UserId, TenantId = member.TenantId, MinIat = signedOutAt });
-            await db.SaveChangesAsync();
-        }
+        var refreshed = await ApproveAsync(member);
+        var expired = await ApproveAsync(member);
+        await EndSessionAsync(member.UserId);
+        await using var db = fixture.CreateDbContext();
+        var next = Session(member, member.UserId);
+        db.RefreshTokens.Add(next);
+        await db.SaveChangesAsync();
 
-        // Approved seconds after the sign-out, but from a session it ended
-        var late = await ConsentAsync(c => c.ApproveAsync(requestId, member.TenantId, member.UserId, true, signedOutAt));
-        late.Result.Should().Be(OAuthAnswerResult.NotAllowed);
+        Query((await GetAsync(refreshed)).Headers.Location!).Should().ContainKey("code");
 
-        // Still waiting, for the member to sign in again
-        var again = await ConsentAsync(c => c.ApproveAsync(requestId, member.TenantId, member.UserId, true, signedOutAt + 1));
-        Query((await GetAsync(again.ContinueUrl!)).Headers.Location!).Should().ContainKey("code");
+        next.ExpiresAt = DateTime.UtcNow.AddMinutes(-1);
+        await db.SaveChangesAsync();
+        Query((await GetAsync(expired)).Headers.Location!)["error"].Should().Be("access_denied");
     }
 
     [Fact]
-    public async Task An_approval_stops_counting_when_its_session_ends_before_the_client_is_answered()
+    public async Task An_approval_from_a_session_that_ended_does_not_count()
     {
         var member = await SeedMemberAsync();
+        var other = await SeedMemberAsync();
         var requestId = Query((await GetAsync(Authorize())).Headers.Location!)["request"];
-        var session = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 60;
-        var answer = await ConsentAsync(c => c.ApproveAsync(requestId, member.TenantId, member.UserId, true, session));
+        await EndSessionAsync(member.UserId);
+        Task<OAuthAnswer> Approve(Guid sessionId) =>
+            ConsentAsync(c => c.ApproveAsync(requestId, member.TenantId, member.UserId, true, sessionId));
+
+        (await Approve(member.UserId)).Result.Should().Be(OAuthAnswerResult.NotAllowed);
+        (await Approve(other.UserId)).Result.Should().Be(OAuthAnswerResult.NotAllowed, "that session is another member's");
+
+        // Still waiting, for the member to sign in again, even within the same second
+        var again = Guid.NewGuid();
         await using (var db = fixture.CreateDbContext())
         {
-            // Later than the session, though earlier than the approval
-            db.UserJwtMinIats.Add(new UserJwtMinIat { UserId = member.UserId, TenantId = member.TenantId, MinIat = session + 1 });
+            db.RefreshTokens.Add(Session(member, again));
             await db.SaveChangesAsync();
         }
-
-        Query((await GetAsync(answer.ContinueUrl!)).Headers.Location!)["error"].Should().Be("access_denied");
-        (await StatusAsync(member.UserId)).Should().Be(Statuses.Revoked);
+        Query((await GetAsync((await Approve(again)).ContinueUrl!)).Headers.Location!).Should().ContainKey("code");
     }
 
     [Theory]
@@ -412,7 +408,7 @@ public class OAuthServerTests(OAuthHostsFixture fixture) : IClassFixture<OAuthHo
         var cloud = new OAuthConsentService(
             db, oneTime, new MultiTenancyOptions { IsMultiTenantEnabled = true }, TimeProvider.System);
 
-        (await cloud.ApproveAsync(requestId, tenantId, userId, true, null)).Result.Should().Be(expected);
+        (await cloud.ApproveAsync(requestId, tenantId, userId, true, userId)).Result.Should().Be(expected);
         (await cloud.GetPendingAsync(requestId) is null).Should().Be(expected == OAuthAnswerResult.Answered);
     }
 
@@ -640,7 +636,7 @@ public class OAuthServerTests(OAuthHostsFixture fixture) : IClassFixture<OAuthHo
         (Guid TenantId, Guid UserId) member, bool allowWrite = true, params (string, string?)[] changes)
     {
         var requestId = Query((await GetAsync(Authorize(changes))).Headers.Location!)["request"];
-        var answer = await ConsentAsync(c => c.ApproveAsync(requestId, member.TenantId, member.UserId, allowWrite, null));
+        var answer = await ConsentAsync(c => c.ApproveAsync(requestId, member.TenantId, member.UserId, allowWrite, member.UserId));
         answer.Result.Should().Be(OAuthAnswerResult.Answered);
         return answer.ContinueUrl!;
     }
@@ -748,8 +744,26 @@ public class OAuthServerTests(OAuthHostsFixture fixture) : IClassFixture<OAuthHo
         });
         await db.SaveChangesAsync();
         db.UserRoles.Add(new UserRole { Id = Guid.NewGuid(), TenantId = tenantId, UserId = userId, Role = role });
+        db.RefreshTokens.Add(Session((tenantId, userId), userId));
         await db.SaveChangesAsync();
         return (tenantId, userId);
+    }
+
+    /// <summary>A signed-in session. The one a member is seeded with has their own id, to keep the tests short.</summary>
+    private static RefreshToken Session((Guid TenantId, Guid UserId) member, Guid sessionId)
+    {
+        var session = RefreshToken.StartFamily(
+            member.UserId, member.TenantId, $"hash-{Guid.NewGuid():N}", DateTime.UtcNow.AddDays(7), DateTime.UtcNow,
+            deviceInfo: null, ipAddress: null, rememberMe: false);
+        session.FamilyId = sessionId;
+        return session;
+    }
+
+    private async Task EndSessionAsync(Guid sessionId)
+    {
+        await using var db = fixture.CreateDbContext();
+        await db.RefreshTokens.IgnoreQueryFilters().Where(t => t.FamilyId == sessionId)
+            .ExecuteUpdateAsync(t => t.SetProperty(x => x.IsRevoked, true));
     }
 
     private sealed record Answer(HttpStatusCode Status, JsonElement Json)
