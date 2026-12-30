@@ -2,6 +2,7 @@
 @inject NavigationManager Navigation
 @inject IJSRuntime JSRuntime
 @inject ILocalizer L
+@inject Famick.HomeManagement.Shared.Net.IRedirectUrlValidator RedirectValidator
 @using Famick.HomeManagement.Core.DTOs.ExternalAuth
 
 <div class="external-auth-buttons">
@@ -162,13 +163,13 @@
 
         try
         {
-            var returnUrl = ReturnUrl ?? "/";
-            var callbackUrl = Navigation.ToAbsoluteUri($"auth/external/callback/{provider.ToLower()}?returnUrl={Uri.EscapeDataString(returnUrl)}").ToString();
+            var callbackUrl = Navigation.ToAbsoluteUri(SignInReturn.CallbackPath(provider)).ToString();
 
             var result = await ApiClient.GetAsync<ExternalAuthChallengeResponse>($"api/auth/external/{provider.ToLower()}/challenge?callbackUrl={Uri.EscapeDataString(callbackUrl)}");
 
             if (result.IsSuccess && !string.IsNullOrEmpty(result.Data?.AuthorizationUrl))
             {
+                await SignInReturn.KeepAsync(JSRuntime, result.Data.State, SignInReturn.Safe(RedirectValidator, ReturnUrl));
                 Navigation.NavTo(result.Data.AuthorizationUrl, forceLoad: true);
             }
             else

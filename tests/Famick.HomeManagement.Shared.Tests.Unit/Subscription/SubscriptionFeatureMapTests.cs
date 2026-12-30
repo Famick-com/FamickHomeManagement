@@ -191,4 +191,21 @@ public class SubscriptionFeatureMapTests
     {
         SubscriptionFeatureMap.CanWrite(SubscriptionTier.Home, false, Now, Now).Should().BeFalse();
     }
+
+    [Theory]
+    [InlineData(SubscriptionTier.Home, false, null, true)]
+    [InlineData(SubscriptionTier.Home, false, 1, true)]
+    [InlineData(SubscriptionTier.Home, false, -1, false)]
+    [InlineData(SubscriptionTier.Organize, false, null, false)]
+    [InlineData(SubscriptionTier.Organize, true, null, true)]
+    [InlineData(SubscriptionTier.Free, true, null, true)]
+    [InlineData(SubscriptionTier.Free, false, null, false)]
+    public void Assistants_need_a_current_plan_at_Home_level(
+        SubscriptionTier tier, bool trial, int? expiresInDays, bool included)
+    {
+        var now = DateTime.UtcNow;
+
+        SubscriptionFeatureMap.IncludesAssistants(tier, trial, expiresInDays is { } days ? now.AddDays(days) : null, now)
+            .Should().Be(included);
+    }
 }

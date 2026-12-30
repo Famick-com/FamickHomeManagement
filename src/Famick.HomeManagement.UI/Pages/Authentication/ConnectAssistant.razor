@@ -1,0 +1,215 @@
+@page "/connect"
+@attribute [Authorize]
+@inject IApiClient ApiClient
+@inject ILocalizer L
+@inject NavigationManager Navigation
+@using Famick.HomeManagement.Core.DTOs.OAuth
+
+@* Where a member lets an AI assistant connect to their household. The assistant sends the browser
+   here with a request; a visitor who isn't signed in goes through login and comes back with it. *@
+
+<PageTitle>@L["connect.title"]</PageTitle>
+
+<MudContainer MaxWidth="MaxWidth.Small" Class="pa-4">
+    @switch (_step)
+    {
+        case Step.Loading:
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+            break;
+
+        case Step.Review:
+            <MudCard Elevation="1">
+                <MudCardContent>
+                    <MudStack Spacing="3">
+                        <div class="d-flex align-center gap-3">
+                            <MudIcon Icon="@Icons.Material.Filled.Link" Size="Size.Large" Color="Color.Primary" />
+                            <MudText Typo="Typo.h5" Style="overflow-wrap: anywhere">
+                                @L["connect.review", _pending!.ClientName, _pending.HouseholdName]
+                            </MudText>
+                        </div>
+                        @* The assistant chose its own name. Where the answer goes is what it can't make up. *@
+                        <div>
+                            <MudText Typo="Typo.subtitle2">@L["connect.returnsTo"]</MudText>
+                            <MudText Typo="Typo.body1" Style="overflow-wrap: anywhere"><strong>@_pending.ReturnsTo</strong></MudText>
+                        </div>
+                        @if (_pending.ReturnsToThisDevice)
+                        {
+                            <MudAlert Severity="Severity.Warning" Dense="true">@L["connect.thisDevice"]</MudAlert>
+                        }
+                        <MudAlert Severity="Severity.Info" Dense="true">@L["connect.nameNotProof"]</MudAlert>
+
+                        @if (!_pending.PlanIncluded)
+                        {
+                            <MudAlert Severity="Severity.Warning" Dense="true">@L["connect.planNeeded"]</MudAlert>
+                        }
+                        else if (CanChooseWrite)
+                        {
+                            <MudText Typo="Typo.subtitle2">@L["connect.access"]</MudText>
+                            <MudRadioGroup @bind-Value="_allowWrite">
+                                <MudStack Spacing="1">
+                                    <MudRadio Value="@false" Color="Color.Primary" Dense="true">@L["connect.readOnly"]</MudRadio>
+                                    <MudRadio Value="@true" Color="Color.Primary" Dense="true">@L["connect.readWrite"]</MudRadio>
+                                </MudStack>
+                            </MudRadioGroup>
+                        }
+                        else
+                        {
+                            <MudText Typo="Typo.body1">@L["connect.readOnly"]</MudText>
+                            @if (_pending.WriteRequested)
+                            {
+                                <MudText Typo="Typo.body2" Color="Color.Secondary">@L["connect.viewerReadOnly"]</MudText>
+                            }
+                        }
+                        @if (_problem != null)
+                        {
+                            <MudAlert Severity="Severity.Error" Dense="true">@_problem</MudAlert>
+                        }
+                    </MudStack>
+                </MudCardContent>
+                <MudCardActions Class="pa-4 gap-2">
+                    <MudButton Variant="Variant.Outlined" Color="Color.Default" Disabled="@_busy" OnClick="CancelAsync">
+                        @L["common.cancel"]
+                    </MudButton>
+                    <MudSpacer />
+                    @if (_pending.PlanIncluded)
+                    {
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@_busy" OnClick="AllowAsync">
+                            @L["connect.allow"]
+                        </MudButton>
+                    }
+                </MudCardActions>
+            </MudCard>
+            break;
+
+        case Step.Answered:
+            @* Seen for a moment, or left behind when the answer opens an app instead of a page *@
+            <MudStack AlignItems="AlignItems.Center" Spacing="4" Class="pa-8">
+                <MudText Typo="Typo.h5" Align="Align.Center">@L["connect.returning", _pending!.ClientName]</MudText>
+                <MudText Typo="Typo.body1" Align="Align.Center" Color="Color.Secondary">@L["connect.returningDetail"]</MudText>
+            </MudStack>
+            break;
+
+        case Step.Unavailable:
+            <MudStack AlignItems="AlignItems.Center" Spacing="4" Class="pa-8">
+                <MudIcon Icon="@Icons.Material.Filled.LinkOff" Size="Size.Large" Color="Color.Secondary" />
+                <MudText Typo="Typo.h5" Align="Align.Center">@L["connect.unavailable"]</MudText>
+                <MudText Typo="Typo.body1" Align="Align.Center" Color="Color.Secondary">@_problem</MudText>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => Navigation.NavTo("/"))">
+                    @L["connect.done"]
+                </MudButton>
+            </MudStack>
+            break;
+    }
+</MudContainer>
+
+@code {
+    private const string Endpoint = "api/auth/connect";
+
+    public enum Step
+    {
+        Loading,
+        Review,
+        Answered,
+        Unavailable
+    }
+
+    /// <summary>The id the authorization endpoint sent the browser here with.</summary>
+    [SupplyParameterFromQuery(Name = "request")]
+    public string? RequestId { get; set; }
+
+    private Step _step = Step.Loading;
+    private PendingConnectionDto? _pending;
+    private bool _allowWrite;
+    private string? _problem;
+    private bool _busy;
+
+    private bool CanChooseWrite => _pending is { WriteRequested: true, MayAllowWrite: true };
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (string.IsNullOrWhiteSpace(RequestId))
+        {
+            Unavailable(L["connect.notWaiting"]);
+            return;
+        }
+
+        try
+        {
+            var result = await ApiClient.GetAsync<PendingConnectionDto>($"{Endpoint}/pending/{Uri.EscapeDataString(RequestId)}");
+            if (result.IsSuccess && result.Data != null)
+            {
+                _pending = result.Data;
+                _allowWrite = CanChooseWrite && !_pending.ReadOnlyByDefault;
+                _step = Step.Review;
+            }
+            else
+            {
+                Unavailable(Problem(result));
+            }
+        }
+        catch (Exception ex) when (Unreachable(ex))
+        {
+            Unavailable(L["common.error"]);
+        }
+    }
+
+    // A step-up prompt may come first: the connection outlasts the member's sign-in
+    private Task AllowAsync() => AnswerAsync(() => ApiClient.PostAsync<ApproveConnectionRequest, ConnectionAnswerDto>(
+        $"{Endpoint}/approve",
+        new ApproveConnectionRequest { RequestId = RequestId!, AllowWrite = CanChooseWrite && _allowWrite }));
+
+    private Task CancelAsync() => AnswerAsync(() => ApiClient.PostAsync<DenyConnectionRequest, ConnectionAnswerDto>(
+        $"{Endpoint}/deny", new DenyConnectionRequest { RequestId = RequestId! }));
+
+    private async Task AnswerAsync(Func<Task<ApiResult<ConnectionAnswerDto>>> send)
+    {
+        if (_busy || _step != Step.Review)
+            return;
+
+        _busy = true;
+        _problem = null;
+        try
+        {
+            var result = await send();
+            if (result.IsSuccess && result.Data != null)
+            {
+                _step = Step.Answered;
+                // A full load, because the server answers there. It replaces this page, which has
+                // nothing left to show if the member goes back.
+                Navigation.NavTo(result.Data.ContinueUrl, forceLoad: true, replace: true);
+            }
+            else if (result.StatusCode == 404)
+            {
+                Unavailable(Problem(result));
+            }
+            else
+            {
+                _problem = Problem(result);
+            }
+        }
+        catch (Exception ex) when (Unreachable(ex))
+        {
+            _problem = L["common.error"];
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void Unavailable(string problem)
+    {
+        _problem = problem;
+        _step = Step.Unavailable;
+    }
+
+    // The API client returns a result for every response; these mean there wasn't one
+    private static bool Unreachable(Exception ex) => ex is HttpRequestException or TaskCanceledException;
+
+    private string Problem(ApiResult result) => result switch
+    {
+        { StatusCode: 404 } => L["connect.notWaiting"],
+        { ErrorCode: "STEP_UP_REQUIRED" } => L["connect.confirmToAllow"],
+        _ => result.ErrorMessage ?? L["common.error"]
+    };
+}

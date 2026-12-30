@@ -6,6 +6,7 @@
 @inject SubscriptionStateProvider SubscriptionStateProvider
 @inject NavigationManager Navigation
 @inject ILocalizer L
+@inject Famick.HomeManagement.Shared.Net.IRedirectUrlValidator RedirectValidator
 @using Famick.HomeManagement.UI.Theme
 @using Famick.HomeManagement.UI.Components.Shared
 @using Famick.HomeManagement.UI.Localization
@@ -76,6 +77,10 @@
 </LocalizationInitializer>
 
 @code {
+    /// <summary>The page the visitor was headed for when they signed in.</summary>
+    [SupplyParameterFromQuery]
+    public string? ReturnUrl { get; set; }
+
     private MudForm? _form;
     private bool _formValid;
     private bool _isLoading;
@@ -90,14 +95,14 @@
 
         if (user.Identity?.IsAuthenticated != true)
         {
-            Navigation.NavTo("/login");
+            Navigation.NavTo(SignInReturn.Via("/login", SignInReturn.Safe(RedirectValidator, ReturnUrl)));
             return;
         }
 
         var mustAcceptTerms = user.FindFirst("must_accept_terms");
         if (mustAcceptTerms?.Value != "true")
         {
-            Navigation.NavTo("/");
+            Navigation.NavTo(SignInReturn.Safe(RedirectValidator, ReturnUrl));
             return;
         }
     }
@@ -126,7 +131,7 @@
                 // doesn't either, so the plan and features may still be the defaults.
                 await SubscriptionStateProvider.RefreshAfterSignInAsync();
                 await AuthStateProvider.NotifyAuthenticationStateChangedAsync();
-                Navigation.NavTo("/");
+                Navigation.NavTo(SignInReturn.Safe(RedirectValidator, ReturnUrl));
             }
             else
             {

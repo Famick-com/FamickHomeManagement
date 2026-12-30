@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Core.Subscription;
+using Famick.HomeManagement.Infrastructure.Configuration;
 using Famick.HomeManagement.Infrastructure.Data;
 using Famick.HomeManagement.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
@@ -11,13 +13,20 @@ namespace Famick.HomeManagement.Infrastructure.OAuth;
 /// Waiting requests are rows and tickets are in <see cref="IOneTimeStore"/>, so each step can land
 /// on a different instance. Only hashes of the id and the ticket are kept.
 /// </remarks>
-public class OAuthConsentService(HomeManagementDbContext context, IOneTimeStore oneTime, TimeProvider clock)
+public class OAuthConsentService(
+    HomeManagementDbContext context, IOneTimeStore oneTime, IMultiTenancyOptions multiTenancy, TimeProvider clock)
     : IOAuthConsentService
 {
     /// <summary>The parameter that carries a ticket back to the authorization endpoint.</summary>
     public const string TicketParameter = "approval";
 
     public const string AuthorizePath = "/oauth/authorize";
+
+    /// <summary>
+    /// A client setting: <c>true</c> offers read only first. For assistants that anyone in the room
+    /// can speak to, such as a shared speaker.
+    /// </summary>
+    public const string ReadOnlyByDefaultSetting = "famick:read_only_by_default";
 
     /// <summary>Long enough to sign in first, with a second factor.</summary>
     public static readonly TimeSpan RequestLifetime = TimeSpan.FromMinutes(10);
@@ -46,30 +55,72 @@ public class OAuthConsentService(HomeManagementDbContext context, IOneTimeStore 
         return requestId;
     }
 
-    public async Task<PendingOAuthSignIn?> GetPendingAsync(string requestId, CancellationToken cancellationToken = default) =>
-        await Waiting(requestId)
-            .Select(r => new PendingOAuthSignIn(
-                r.ClientId,
-                context.Set<OAuthClient>().Where(c => c.ClientId == r.ClientId).Select(c => c.DisplayName).FirstOrDefault(),
-                r.RedirectUri,
-                r.WriteRequested,
-                r.ExpiresAt))
+    public async Task<PendingOAuthSignIn?> GetPendingAsync(string requestId, CancellationToken cancellationToken = default)
+    {
+        var waiting = await Waiting(requestId)
+            .Select(r => new
+            {
+                Request = r,
+                Client = context.Set<OAuthClient>()
+                    .Where(c => c.ClientId == r.ClientId)
+                    .Select(c => new { c.DisplayName, c.Settings })
+                    .FirstOrDefault()
+            })
             .FirstOrDefaultAsync(cancellationToken);
+        return waiting is null
+            ? null
+            : new PendingOAuthSignIn(
+                waiting.Request.ClientId,
+                waiting.Client?.DisplayName,
+                waiting.Request.RedirectUri,
+                waiting.Request.WriteRequested,
+                IsReadOnlyByDefault(waiting.Client?.Settings),
+                waiting.Request.ExpiresAt);
+    }
+
+    public async Task<OAuthMember?> GetMemberAsync(
+        Guid tenantId, Guid userId, CancellationToken cancellationToken = default)
+    {
+        if (!await OAuthConnections.MemberMayConnectAsync(context, tenantId, userId, write: false, cancellationToken))
+        {
+            return null;
+        }
+
+        var mayWrite = await OAuthConnections.MemberMayConnectAsync(context, tenantId, userId, write: true, cancellationToken);
+        var household = await context.Tenants
+            .IgnoreQueryFilters()
+            .Where(t => t.Id == tenantId)
+            .Select(t => new { t.Name, t.SubscriptionTier, t.SubscriptionExpiresAt, t.TrialEndsAt })
+            .FirstAsync(cancellationToken);
+
+        // Self-hosted households have no plan
+        var now = clock.GetUtcNow().UtcDateTime;
+        var planIncluded = !multiTenancy.IsMultiTenantEnabled
+            || SubscriptionFeatureMap.IncludesAssistants(
+                household.SubscriptionTier, household.TrialEndsAt > now, household.SubscriptionExpiresAt, now);
+        return new OAuthMember(household.Name, mayWrite, planIncluded);
+    }
 
     public async Task<OAuthAnswer> ApproveAsync(
-        string requestId, Guid tenantId, Guid userId, bool allowWrite, CancellationToken cancellationToken = default)
+        string requestId, Guid tenantId, Guid userId, bool allowWrite, Guid sessionId,
+        CancellationToken cancellationToken = default)
     {
         var approvedAt = clock.GetUtcNow().UtcDateTime;
-        if (!await OAuthConnections.MemberMayConnectAsync(context, tenantId, userId, write: false, cancellationToken))
+        if (await GetMemberAsync(tenantId, userId, cancellationToken) is not { } member
+            || !await OAuthConnections.SessionStandsAsync(context, userId, sessionId, cancellationToken))
         {
             return new OAuthAnswer(OAuthAnswerResult.NotAllowed);
         }
 
-        var mayWrite = allowWrite
-            && await OAuthConnections.MemberMayConnectAsync(context, tenantId, userId, write: true, cancellationToken);
+        if (!member.PlanIncluded)
+        {
+            return new OAuthAnswer(OAuthAnswerResult.PlanNotIncluded);
+        }
+
         return await AnswerAsync(
             requestId,
-            request => new OAuthApproval(tenantId, userId, mayWrite && request.WriteRequested, approvedAt),
+            request => new OAuthApproval(
+                tenantId, userId, allowWrite && member.MayWrite && request.WriteRequested, approvedAt, sessionId),
             cancellationToken);
     }
 
@@ -110,6 +161,12 @@ public class OAuthConsentService(HomeManagementDbContext context, IOneTimeStore 
         return new OAuthAnswer(
             OAuthAnswerResult.Answered, $"{AuthorizePath}?{request.Parameters}&{TicketParameter}={ticket}");
     }
+
+    /// <summary>OpenIddict keeps a client's settings as a JSON object of strings.</summary>
+    private static bool IsReadOnlyByDefault(string? settings) =>
+        !string.IsNullOrEmpty(settings)
+        && JsonSerializer.Deserialize<Dictionary<string, string>>(settings)!
+            .GetValueOrDefault(ReadOnlyByDefaultSetting) == "true";
 
     private IQueryable<OAuthSignInRequest> Waiting(string requestId)
     {

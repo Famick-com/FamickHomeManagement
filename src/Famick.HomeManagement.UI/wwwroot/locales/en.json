@@ -3111,5 +3111,24 @@
     },
     "expired": "Expired",
     "expiredHint": "Not used for 90 days, so it's signed out. Revoke it, and sign the TV in again with a new code."
+  },
+  "connect": {
+    "title": "Connect an assistant",
+    "review": "Let {0} connect to {1}?",
+    "returnsTo": "It returns to",
+    "thisDevice": "This goes to an app on your own device. Allow it only if you just started connecting from an app you trust there.",
+    "nameNotProof": "Assistants choose their own names, so a name isn't proof of who is asking. Allow this only if you started it and recognize the address above.",
+    "planNeeded": "Connecting an assistant needs an active Home plan, which this household doesn't have.",
+    "access": "What it can do",
+    "readOnly": "Read only: see what you can see in the household",
+    "readWrite": "Read and write: also add, change and delete things for you",
+    "viewerReadOnly": "It asked to make changes too. Your role is Viewer, so it can only read.",
+    "allow": "Allow",
+    "confirmToAllow": "Confirm it's you to allow the connection.",
+    "returning": "Returning to {0}",
+    "returningDetail": "You can close this page if it stays open.",
+    "unavailable": "This request can't be answered",
+    "notWaiting": "It may have expired, or been answered already. Connect again from the assistant.",
+    "done": "Go to Famick"
   }
 }

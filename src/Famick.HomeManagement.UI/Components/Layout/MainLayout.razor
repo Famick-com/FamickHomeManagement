@@ -127,14 +127,14 @@
             var mustChange = user.FindFirst("must_change_password");
             if (mustChange?.Value == "true")
             {
-                Navigation.NavTo("/force-change-password");
+                SignInReturn.Interrupt(Navigation, "/force-change-password");
                 return;
             }
 
             var mustAcceptTerms = user.FindFirst("must_accept_terms");
             if (mustAcceptTerms?.Value == "true")
             {
-                Navigation.NavTo("/accept-terms");
+                SignInReturn.Interrupt(Navigation, "/accept-terms");
                 return;
             }
         }

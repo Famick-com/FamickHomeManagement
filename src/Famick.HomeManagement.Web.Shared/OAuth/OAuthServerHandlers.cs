@@ -167,7 +167,7 @@ internal sealed class AskMember(
         // finds it, and whatever ended it before shows up here.
         if (!await OAuthConnections.MemberMayConnectAsync(
                 db, approval.TenantId, approval.UserId, approval.Write, cancellationToken)
-            || !await OAuthConnections.ApprovalStandsAsync(db, approval.UserId, approval.ApprovedAt, cancellationToken))
+            || !await OAuthConnections.SessionStandsAsync(db, approval.UserId, approval.SessionId, cancellationToken))
         {
             await OAuthConnections.RevokeAsync(db, connection.Id, cancellationToken);
             context.Reject(Errors.AccessDenied, "The member's access changed. Connect again.");
