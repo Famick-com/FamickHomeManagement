@@ -30,7 +30,7 @@ public class McpReadToolsTests
     private static DateOnly Today => HouseholdTimeZone.LocalDate(DateTime.UtcNow, Zone);
 
     [Fact]
-    public async Task Every_token_gets_the_read_tools_and_nothing_else()
+    public async Task A_token_that_only_reads_gets_the_read_tools_and_nothing_else()
     {
         await using var host = await McpTestHost.StartAsync(_fixture);
         var token = await _seed.TokenAsync(await _seed.HouseholdAsync(role: Role.Viewer));
@@ -581,57 +581,4 @@ public class McpReadToolsTests
             }
         }
     };
-
-    /// <summary>A pantry to put products in.</summary>
-    private sealed class Shelf
-    {
-        private readonly HomeManagementDbContext _db;
-        private readonly Guid _tenantId;
-        private readonly Location _location;
-        private readonly QuantityUnit _unit;
-
-        public Shelf(HomeManagementDbContext db, Guid tenantId)
-        {
-            _db = db;
-            _tenantId = tenantId;
-            _location = new Location { Id = Guid.NewGuid(), TenantId = tenantId, Name = "Pantry" };
-            _unit = new QuantityUnit { Id = Guid.NewGuid(), TenantId = tenantId, Name = "Piece", NamePlural = "Pieces" };
-            db.AddRange(_location, _unit);
-        }
-
-        public Product Product(string name, decimal minimum = 0, Product? parent = null, string? unit = null)
-        {
-            var countedIn = _unit;
-            if (unit is not null)
-            {
-                countedIn = new QuantityUnit { Id = Guid.NewGuid(), TenantId = _tenantId, Name = unit, NamePlural = unit + "s" };
-                _db.Add(countedIn);
-            }
-            var product = new Product
-            {
-                Id = Guid.NewGuid(),
-                TenantId = _tenantId,
-                Name = name,
-                LocationId = _location.Id,
-                QuantityUnitIdPurchase = countedIn.Id,
-                QuantityUnitIdStock = countedIn.Id,
-                MinStockAmount = minimum,
-                ParentProductId = parent?.Id
-            };
-            _db.Products.Add(product);
-            return product;
-        }
-
-        public void Stock(Product product, decimal amount, DateOnly? bestBefore = null) => _db.Stock.Add(new StockEntry
-        {
-            Id = Guid.NewGuid(),
-            TenantId = _tenantId,
-            ProductId = product.Id,
-            Amount = amount,
-            LocationId = _location.Id,
-            StockId = Guid.NewGuid().ToString(),
-            PurchasedDate = DateTime.UtcNow,
-            BestBeforeDate = bestBefore?.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc)
-        });
-    }
 }

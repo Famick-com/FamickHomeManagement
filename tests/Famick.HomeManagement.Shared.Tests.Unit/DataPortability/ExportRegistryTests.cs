@@ -48,6 +48,7 @@ public class ExportRegistryTests
         ["HouseholdDataTransfer"] = ExportDisposition.ExcludeSystem,
         ["HouseholdDataTransferItem"] = ExportDisposition.ExcludeSystem,
         ["RecipeImportJob"] = ExportDisposition.ExcludeSystem,
+        ["McpChange"] = ExportDisposition.ExcludeSystem,
         ["Notification"] = ExportDisposition.ExcludeSystem,
         ["NotificationPreference"] = ExportDisposition.ExcludeSystem,
         ["NotificationDispatch"] = ExportDisposition.ExcludeSystem,

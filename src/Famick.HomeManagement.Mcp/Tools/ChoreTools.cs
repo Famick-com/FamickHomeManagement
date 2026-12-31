@@ -2,7 +2,9 @@ using System.ComponentModel;
 using System.Security.Claims;
 using Famick.HomeManagement.Core.DTOs.Chores;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Mcp.Authentication;
+using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using ModelContextProtocol.Server;
 
@@ -11,6 +13,8 @@ namespace Famick.HomeManagement.Mcp.Tools;
 [McpServerToolType]
 public class ChoreTools
 {
+    private const string ChoreIdDescription = "The chore's id, from upcoming_chores.";
+
     [McpServerTool(
         Name = "upcoming_chores",
         Title = "Get upcoming chores",
@@ -37,11 +41,69 @@ public class ChoreTools
             .OrderBy(c => c.NextDueDate)
             .ThenBy(c => c.DueTime ?? TimeOnly.MaxValue)
             .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(c => new ChoreResult(
-                c.Id, c.Name, c.NextDueDate, c.DueTime?.ToString("HH:mm"), c.IsOverdue, c.AssignedToUserName, Repeats(c)))
+            .Select(ToResult)
             .ToList();
         return new ChoresResult(today, until, results.Take(ToolLimits.MaxResults).ToList(), results.Count);
     }
+
+    [McpServerTool(
+        Name = "complete_chore",
+        Title = "Complete a chore",
+        ReadOnly = false,
+        Destructive = false,
+        Idempotent = false,
+        OpenWorld = false,
+        UseStructuredContent = true)]
+    [Description("Marks a chore as done just now by the member who connected this assistant, and says when it's due next. Call it once for each time the chore was done: every call records it again. Ask first if another member did it, since that can't be recorded here.")]
+    [Authorize(Policy = McpPolicies.Write)]
+    public static async Task<ChoreResult> CompleteChore(
+        IChoreService chores,
+        IValidator<ExecuteChoreRequest> validator,
+        McpChangeLog changes,
+        ClaimsPrincipal user,
+        [Description(ChoreIdDescription)] Guid choreId,
+        CancellationToken cancellationToken = default)
+    {
+        var request = new ExecuteChoreRequest { DoneByUserId = user.MemberId() };
+        await ToolInput.CheckAsync(validator, request, cancellationToken);
+
+        await chores.ExecuteChoreAsync(choreId, request, CancellationToken.None);
+        await changes.RecordAsync(user, "complete_chore", nameof(Chore), choreId);
+        return await NextAsync(chores, choreId);
+    }
+
+    [McpServerTool(
+        Name = "skip_chore",
+        Title = "Skip a chore",
+        ReadOnly = false,
+        Destructive = false,
+        Idempotent = false,
+        OpenWorld = false,
+        UseStructuredContent = true)]
+    [Description("Skips a chore this time, without marking it done, and says when it's due next. Every call skips another time.")]
+    [Authorize(Policy = McpPolicies.Write)]
+    public static async Task<ChoreResult> SkipChore(
+        IChoreService chores,
+        IValidator<SkipChoreRequest> validator,
+        McpChangeLog changes,
+        ClaimsPrincipal user,
+        [Description(ChoreIdDescription)] Guid choreId,
+        CancellationToken cancellationToken = default)
+    {
+        var request = new SkipChoreRequest();
+        await ToolInput.CheckAsync(validator, request, cancellationToken);
+
+        await chores.SkipChoreAsync(choreId, request, CancellationToken.None);
+        await changes.RecordAsync(user, "skip_chore", nameof(Chore), choreId);
+        return await NextAsync(chores, choreId);
+    }
+
+    /// <summary>The chore as upcoming_chores gives it, with its new due date and whose turn it is.</summary>
+    private static async Task<ChoreResult> NextAsync(IChoreService chores, Guid choreId) =>
+        ToResult((await chores.ListAsync(new ChoreFilterRequest(), CancellationToken.None)).First(c => c.Id == choreId));
+
+    private static ChoreResult ToResult(ChoreSummaryDto c) => new(
+        c.Id, c.Name, c.NextDueDate, c.DueTime?.ToString("HH:mm"), c.IsOverdue, c.AssignedToUserName, Repeats(c));
 
     private static string Repeats(ChoreSummaryDto chore) => chore.PeriodType switch
     {

@@ -43,7 +43,7 @@ public class ChoreServiceRotationTests : IDisposable
         foreach (var user in new[] { Alice, Bob, Carol })
             _db.Users.Add(new User { Id = user, TenantId = TenantId, IsActive = true });
         _db.SaveChanges();
-        _service = new ChoreService(_db, tenantProvider.Object, NullLogger<ChoreService>.Instance);
+        _service = new ChoreService(_db, tenantProvider.Object, Mock.Of<IReminderSyncPushService>(), NullLogger<ChoreService>.Instance);
     }
 
     public void Dispose() => _db.Dispose();

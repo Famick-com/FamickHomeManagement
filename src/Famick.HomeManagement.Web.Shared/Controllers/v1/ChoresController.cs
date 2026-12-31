@@ -17,7 +17,6 @@ namespace Famick.HomeManagement.Web.Shared.Controllers.v1;
 public class ChoresController : ApiControllerBase
 {
     private readonly IChoreService _choreService;
-    private readonly IReminderSyncPushService _reminderSyncPush;
     private readonly IValidator<CreateChoreRequest> _createValidator;
     private readonly IValidator<UpdateChoreRequest> _updateValidator;
     private readonly IValidator<ExecuteChoreRequest> _executeValidator;
@@ -25,7 +24,6 @@ public class ChoresController : ApiControllerBase
 
     public ChoresController(
         IChoreService choreService,
-        IReminderSyncPushService reminderSyncPush,
         IValidator<CreateChoreRequest> createValidator,
         IValidator<UpdateChoreRequest> updateValidator,
         IValidator<ExecuteChoreRequest> executeValidator,
@@ -35,7 +33,6 @@ public class ChoresController : ApiControllerBase
         : base(tenantProvider, logger)
     {
         _choreService = choreService;
-        _reminderSyncPush = reminderSyncPush;
         _createValidator = createValidator;
         _updateValidator = updateValidator;
         _executeValidator = executeValidator;
@@ -122,9 +119,6 @@ public class ChoresController : ApiControllerBase
 
         var chore = await _choreService.CreateAsync(request, cancellationToken);
 
-        // A chore's due date is a device-scheduled reminder (cloud: silent push; self-hosted: no-op).
-        _ = _reminderSyncPush.NotifyRemindersChangedAsync(TenantId);
-
         return CreatedAtAction(
             nameof(GetById),
             new { id = chore.Id },
@@ -166,7 +160,6 @@ public class ChoresController : ApiControllerBase
 
         var chore = await _choreService.UpdateAsync(id, request, cancellationToken);
 
-        _ = _reminderSyncPush.NotifyRemindersChangedAsync(TenantId);
         return ApiResponse(chore);
     }
 
@@ -190,7 +183,6 @@ public class ChoresController : ApiControllerBase
 
         await _choreService.DeleteAsync(id, cancellationToken);
 
-        _ = _reminderSyncPush.NotifyRemindersChangedAsync(TenantId);
         return NoContent();
     }
 
@@ -230,8 +222,6 @@ public class ChoresController : ApiControllerBase
         _logger.LogInformation("Executing chore {ChoreId} for tenant {TenantId}", id, TenantId);
 
         var log = await _choreService.ExecuteChoreAsync(id, request, cancellationToken);
-
-        _ = _reminderSyncPush.NotifyRemindersChangedAsync(TenantId);
 
         return CreatedAtAction(
             nameof(GetExecutionHistory),
@@ -273,7 +263,6 @@ public class ChoresController : ApiControllerBase
 
         await _choreService.SkipChoreAsync(id, request, cancellationToken);
 
-        _ = _reminderSyncPush.NotifyRemindersChangedAsync(TenantId);
         return NoContent();
     }
 
@@ -300,7 +289,6 @@ public class ChoresController : ApiControllerBase
 
         await _choreService.UndoExecutionAsync(logId, cancellationToken);
 
-        _ = _reminderSyncPush.NotifyRemindersChangedAsync(TenantId);
         return NoContent();
     }
 

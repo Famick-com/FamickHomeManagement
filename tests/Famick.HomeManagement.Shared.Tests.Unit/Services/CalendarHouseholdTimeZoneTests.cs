@@ -279,7 +279,7 @@ public class CalendarHouseholdTimeZoneTests
     }
 
     private CalendarEventService EventService() =>
-        new(Context(), Mock.Of<IFileUrlService>(), NullLogger<CalendarEventService>.Instance);
+        new(Context(), Mock.Of<IFileUrlService>(), Mock.Of<IReminderSyncPushService>(), NullLogger<CalendarEventService>.Instance);
 
     private HomeManagementDbContext Context()
     {

@@ -139,7 +139,7 @@ public class CalendarUpcomingEventsTests
     };
 
     private CalendarEventService Service(DateTimeOffset now) =>
-        new(Context(), Mock.Of<IFileUrlService>(), NullLogger<CalendarEventService>.Instance, new Clock(now));
+        new(Context(), Mock.Of<IFileUrlService>(), Mock.Of<IReminderSyncPushService>(), NullLogger<CalendarEventService>.Instance, new Clock(now));
 
     private HomeManagementDbContext Context()
     {

@@ -98,6 +98,15 @@ public interface IShoppingListService
         MarkItemPurchasedRequest? request = null,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Checks an item off, or puts it back. Leaves one that is already that way as it is, so asking
+    /// twice is harmless, and says whether it changed anything.
+    /// </summary>
+    Task<(ShoppingListItemDto Item, bool Changed)> SetPurchasedAsync(
+        Guid itemId,
+        bool purchased,
+        CancellationToken cancellationToken = default);
+
     // Barcode scanning in shopping session
     Task<BarcodeScanResultDto> ScanBarcodeAsync(
         Guid listId,

@@ -51,7 +51,7 @@ public class ChoreServiceSharedTests : IDisposable
         _db.Users.Add(new User { Id = Dave, TenantId = TenantId, IsActive = false, FirstName = "Dave", LastName = "Davis" });
         _db.Users.Add(new User { Id = Stranger, TenantId = OtherTenantId, IsActive = true, FirstName = "Sam" });
         _db.SaveChanges();
-        _service = new ChoreService(_db, tenantProvider.Object, NullLogger<ChoreService>.Instance);
+        _service = new ChoreService(_db, tenantProvider.Object, Mock.Of<IReminderSyncPushService>(), NullLogger<ChoreService>.Instance);
     }
 
     public void Dispose() => _db.Dispose();

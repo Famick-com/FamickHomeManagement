@@ -1,8 +1,12 @@
 using System.ComponentModel;
 using System.Security.Claims;
+using Famick.HomeManagement.Core.DTOs.MealPlanner;
 using Famick.HomeManagement.Core.DTOs.Recipes;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Domain.Entities;
+using Famick.HomeManagement.Infrastructure.Services;
 using Famick.HomeManagement.Mcp.Authentication;
+using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
@@ -41,7 +45,7 @@ public class MealTools
             .OrderBy(e => e.DayOfWeek)
             .ThenBy(e => order.GetValueOrDefault(e.MealTypeId, int.MaxValue))
             .ThenBy(e => e.SortOrder)
-            .Select(e => new PlannedMealResult(monday.AddDays(e.DayOfWeek), e.MealTypeName, e.MealId, e.MealName, e.InlineNote))
+            .Select(e => ToResult(e, monday))
             .ToList());
     }
 
@@ -74,6 +78,71 @@ public class MealTools
                 .ToList(),
             found.Total);
     }
+
+    [McpServerTool(
+        Name = "add_meal_to_plan",
+        Title = "Add to the meal plan",
+        ReadOnly = false,
+        Destructive = false,
+        Idempotent = false,
+        OpenWorld = false,
+        UseStructuredContent = true)]
+    [Description("Adds something to eat to the household's meal plan for a day, beside whatever is already planned. A name that's exactly one of the household's saved meals plans that meal; anything else is written in as a note, such as \"Leftovers\".")]
+    [Authorize(Policy = McpPolicies.Write)]
+    public static async Task<PlannedMealResult> AddMealToPlan(
+        IMealPlanService mealPlans,
+        IMealTypeService mealTypes,
+        IMealService meals,
+        HouseholdCalendar calendar,
+        IValidator<CreateMealPlanEntryRequest> validator,
+        McpChangeLog changes,
+        ClaimsPrincipal user,
+        [Description("The day, as YYYY-MM-DD, within a year of today.")] DateOnly date,
+        [Description("When in the day it's for, such as Breakfast or Dinner.")] string mealType,
+        [Description("What to eat.")] string meal,
+        CancellationToken cancellationToken = default)
+    {
+        var today = (await calendar.TodayAsync(cancellationToken)).Today;
+        if (date < today.AddYears(-1) || date > today.AddYears(1))
+        {
+            throw new McpException("Give a date within a year of today.");
+        }
+
+        var name = ToolInput.Text(meal, "meal", 200) ?? throw new McpException("Say what to eat.");
+        var types = await mealTypes.ListAsync(cancellationToken);
+        var type = types.FirstOrDefault(t => string.Equals(t.Name, mealType.Trim(), StringComparison.OrdinalIgnoreCase))
+            ?? throw new McpException(types.Count == 0
+                ? "The household has no meal types yet. A member can add them in the app's meal planner."
+                : $"mealType has to be one of: {string.Join(", ", types.Select(t => t.Name))}.");
+        var saved = (await meals.ListAsync(new MealFilterRequest { SearchTerm = name }, cancellationToken))
+            .FirstOrDefault(m => string.Equals(m.Name.Trim(), name, StringComparison.OrdinalIgnoreCase));
+
+        var monday = MondayOf(date);
+        var request = new CreateMealPlanEntryRequest
+        {
+            MealId = saved?.Id,
+            InlineNote = saved is null ? name : null,
+            MealTypeId = type.Id,
+            DayOfWeek = date.DayNumber - monday.DayNumber
+        };
+        await ToolInput.CheckAsync(validator, request, cancellationToken);
+
+        var plan = await mealPlans.GetOrCreateForWeekAsync(monday, CancellationToken.None);
+        MealPlanEntryDto entry;
+        try
+        {
+            entry = await mealPlans.AddEntryAsync(plan.Id, request, plan.Version, user.MemberId(), CancellationToken.None);
+        }
+        catch (MealPlanConcurrencyException)
+        {
+            throw new McpException("Someone else changed the meal plan at the same moment, so nothing was added. Try again.");
+        }
+        await changes.RecordAsync(user, "add_meal_to_plan", nameof(MealPlanEntry), entry.Id);
+        return ToResult(entry, monday);
+    }
+
+    private static PlannedMealResult ToResult(MealPlanEntryDto e, DateOnly monday) =>
+        new(monday.AddDays(e.DayOfWeek), e.MealTypeName, e.MealId, e.MealName, e.InlineNote);
 
     private static DateOnly MondayOf(DateOnly date)
     {

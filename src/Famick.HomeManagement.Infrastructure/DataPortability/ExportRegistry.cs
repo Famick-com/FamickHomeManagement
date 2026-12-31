@@ -56,6 +56,8 @@ public static class ExportRegistry
         [typeof(ExternalCalendarSubscription)] = System("A personal subscription to a third-party feed, whose URL can embed a token."),
         [typeof(ExternalCalendarEvent)] = System("Cached copies of someone else's calendar, refetched from the source."),
 
+        [typeof(McpChange)] = System("What a member's AI assistants changed. The changed records are exported; restoring the list would credit assistants that aren't connected there."),
+
         // ── The deployment's own bookkeeping ─────────────────────────────────────────────
         [typeof(HouseholdDataTransfer)] = System("The record of exports and restores. Exporting the export log is self-referential noise."),
         [typeof(HouseholdDataTransferItem)] = System("As above."),

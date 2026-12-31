@@ -17,16 +17,19 @@ public class ChoreService : IChoreService
 {
     private readonly HomeManagementDbContext _context;
     private readonly ITenantProvider _tenantProvider;
+    private readonly IReminderSyncPushService _reminderSyncPush;
     private readonly ILogger<ChoreService> _logger;
     private readonly Dictionary<Guid, TimeZoneInfo> _timeZones = new();
 
     public ChoreService(
         HomeManagementDbContext context,
         ITenantProvider tenantProvider,
+        IReminderSyncPushService reminderSyncPush,
         ILogger<ChoreService> logger)
     {
         _context = context;
         _tenantProvider = tenantProvider;
+        _reminderSyncPush = reminderSyncPush;
         _logger = logger;
     }
 
@@ -64,6 +67,7 @@ public class ChoreService : IChoreService
         await _context.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation("Created chore: {Id} - {Name}", chore.Id, chore.Name);
+        RefreshReminders(chore.TenantId);
 
         var choreDto = ChoreMapper.ToDto(chore);
         ApplyNextDue(choreDto, await NextDueAsync(chore, null, cancellationToken));
@@ -214,6 +218,7 @@ public class ChoreService : IChoreService
         await _context.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation("Updated chore: {Id} - {Name}", id, request.Name);
+        RefreshReminders(chore.TenantId);
 
         // Reload and calculate next execution date
         chore = await _context.Chores
@@ -244,6 +249,7 @@ public class ChoreService : IChoreService
         await _context.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation("Deleted chore: {Id}", id);
+        RefreshReminders(chore.TenantId);
     }
 
     // Execution
@@ -305,6 +311,7 @@ public class ChoreService : IChoreService
         await _context.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation("Executed chore: {ChoreId}, Log: {LogId}", choreId, log.Id);
+        RefreshReminders(chore.TenantId);
 
         // Reload with navigation properties
         log = await _context.ChoresLog
@@ -340,6 +347,7 @@ public class ChoreService : IChoreService
         await _context.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation("Undone chore execution: {LogId}", logId);
+        RefreshReminders(log.TenantId);
     }
 
     public async Task SkipChoreAsync(
@@ -389,6 +397,7 @@ public class ChoreService : IChoreService
         await _context.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation("Skipped chore: {ChoreId}", choreId);
+        RefreshReminders(chore.TenantId);
     }
 
     // Scheduling & querying
@@ -523,6 +532,13 @@ public class ChoreService : IChoreService
     }
 
     // Private helper methods
+
+    /// <summary>
+    /// A chore's due date is a reminder devices schedule for themselves, so every change that can
+    /// move it tells them to refresh (cloud: silent push; self-hosted: no-op). Not awaited: the
+    /// change is saved, and doesn't wait on push delivery.
+    /// </summary>
+    private void RefreshReminders(Guid tenantId) => _ = _reminderSyncPush.NotifyRemindersChangedAsync(tenantId);
 
     /// <summary>
     /// The latest occurrence the schedule moves on from, done or skipped. See

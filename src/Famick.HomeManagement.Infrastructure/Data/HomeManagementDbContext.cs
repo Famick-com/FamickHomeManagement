@@ -177,6 +177,9 @@ public class HomeManagementDbContext : DbContext
     // Tokens members create for AI assistants
     public DbSet<McpAccessToken> McpAccessTokens => Set<McpAccessToken>();
 
+    // What AI assistants have changed
+    public DbSet<McpChange> McpChanges => Set<McpChange>();
+
     // OAuth: apps that members let into the household, such as AI assistants
     public DbSet<OAuthConnection> OAuthConnections => Set<OAuthConnection>();
     public DbSet<OAuthSignInRequest> OAuthSignInRequests => Set<OAuthSignInRequest>();
