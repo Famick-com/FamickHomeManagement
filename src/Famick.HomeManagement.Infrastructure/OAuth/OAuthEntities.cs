@@ -35,6 +35,9 @@ public class OAuthConnection
 
     public virtual User? User { get; set; }
 
+    /// <summary>When an assistant last used the MCP endpoint with it, to within a few minutes.</summary>
+    public DateTime? LastUsedAt { get; set; }
+
     public DateTime CreatedAt { get; set; }
 
     public DateTime? UpdatedAt { get; set; }
