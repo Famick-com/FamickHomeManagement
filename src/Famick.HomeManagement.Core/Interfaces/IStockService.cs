@@ -50,6 +50,12 @@ public interface IStockService
     Task<StockEntryDto> OpenProductAsync(Guid id, OpenProductRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Mark a stock entry as opened with nothing taken out of it, tracked by count. The amount is
+    /// left alone rather than written back, so stock used at the same moment stays used.
+    /// </summary>
+    Task<StockEntryDto> OpenUnusedAsync(Guid id, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Consume (use/remove) stock from an entry.
     /// Returns the affected product's refreshed overview row so callers can patch one row
     /// instead of reloading the list, or null when that row no longer exists.

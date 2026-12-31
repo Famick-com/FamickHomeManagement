@@ -20,6 +20,9 @@ public interface IChoreService
         ChoreFilterRequest? filter = null,
         CancellationToken cancellationToken = default);
 
+    /// <summary>One chore as <see cref="ListAsync"/> gives it, or null when there's no such chore.</summary>
+    Task<ChoreSummaryDto?> GetSummaryAsync(Guid id, CancellationToken cancellationToken = default);
+
     Task<ChoreDto> UpdateAsync(
         Guid id,
         UpdateChoreRequest request,

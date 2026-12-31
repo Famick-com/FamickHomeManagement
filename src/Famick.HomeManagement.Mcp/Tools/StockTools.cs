@@ -5,7 +5,6 @@ using Famick.HomeManagement.Core.DTOs.Stock;
 using Famick.HomeManagement.Core.Exceptions;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Domain.Entities;
-using Famick.HomeManagement.Domain.Enums;
 using Microsoft.AspNetCore.Authorization;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
@@ -281,8 +280,7 @@ public class StockTools
                 ? $"There's no {product.Name} at home."
                 : $"All the {product.Name} at home is already open.");
 
-        var opened = await stock.OpenProductAsync(
-            entry.Id, new OpenProductRequest { TrackingMode = OpenTrackingMode.Count, RemainingAmount = entry.Amount }, CancellationToken.None);
+        var opened = await stock.OpenUnusedAsync(entry.Id, CancellationToken.None);
         await changes.RecordAsync(user, "mark_opened", nameof(Product), opened.ProductId);
         return new OpenedResult(
             opened.ProductId, opened.ProductName, ToolLimits.Tidy(opened.Amount), opened.QuantityUnitName,

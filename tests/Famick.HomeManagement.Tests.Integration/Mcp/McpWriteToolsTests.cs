@@ -1,12 +1,18 @@
 using System.Text.Json;
+using Famick.HomeManagement.Core.Configuration;
+using Famick.HomeManagement.Core.DTOs.ShoppingLists;
+using Famick.HomeManagement.Core.Exceptions;
+using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Core.Scheduling;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Data;
+using Famick.HomeManagement.Infrastructure.Services;
 using Famick.HomeManagement.Mcp;
 using Famick.HomeManagement.TestSupport.Containers;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Moq;
 
 namespace Famick.HomeManagement.Tests.Integration.Mcp;
@@ -244,6 +250,61 @@ public class McpWriteToolsTests
         back.GetProperty("leftToBuy").GetDecimal().Should().Be(3);
         await using var changed = _seed.Context(member);
         (await changed.McpChanges.CountAsync()).Should().Be(2, "the second call changed nothing");
+    }
+
+    [Fact]
+    public async Task Variants_already_picked_up_count_towards_what_is_left_to_buy()
+    {
+        await using var host = await McpTestHost.StartAsync(_fixture);
+        var member = await _seed.HouseholdAsync();
+        var token = (await _seed.TokenAsync(member, allowWrite: true)).Token;
+        var item = Item(member);
+        item.ChildPurchasesJson = JsonSerializer.Serialize(
+            new[] { new ChildPurchaseEntry { ChildProductId = Guid.NewGuid(), ChildProductName = "Acme 2%", Quantity = 1 } });
+        await _seed.ChangeAsync(async db =>
+        {
+            item.ShoppingListId = await ListIdAsync(db, member);
+            db.Add(item);
+        });
+
+        (await LeftToBuyAsync(false)).Should().Be(2, "nothing changed");
+        (await LeftToBuyAsync(true)).Should().Be(0);
+        (await LeftToBuyAsync(false)).Should().Be(2);
+
+        async Task<decimal> LeftToBuyAsync(bool checkedOff) =>
+            (await host.ReadAsync(token, "check_off_shopping_item", new { itemId = item.Id, checkedOff }))
+            .GetProperty("leftToBuy").GetDecimal();
+    }
+
+    [Fact]
+    public async Task Opening_stock_keeps_what_was_used_at_the_same_moment()
+    {
+        var member = await _seed.HouseholdAsync();
+        Guid milk = default;
+        await _seed.ChangeAsync(db =>
+        {
+            var shelf = new Shelf(db, member.TenantId);
+            var product = shelf.Product("Milk");
+            shelf.Stock(product, 5);
+            milk = product.Id;
+            return Task.CompletedTask;
+        });
+        await using var opening = _seed.Context(member);
+        var entry = await opening.Stock.SingleAsync(s => s.ProductId == milk);
+        await _seed.ChangeAsync(db => db.Stock.IgnoreQueryFilters().Where(s => s.Id == entry.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(e => e.Amount, 3)));
+
+        var opened = await StockServiceOn(opening, member).OpenUnusedAsync(entry.Id);
+
+        opened.Amount.Should().Be(3);
+        await using var saved = _seed.Context(member);
+        var after = await saved.Stock.SingleAsync(s => s.Id == entry.Id);
+        (after.Open, after.Amount, after.OriginalAmount).Should().Be((true, 3m, 3m));
+
+        await using var late = _seed.Context(member);
+        await late.Stock.SingleAsync(s => s.Id == entry.Id);
+        await saved.Stock.Where(s => s.Id == entry.Id).ExecuteDeleteAsync();
+        await FluentActions.Awaiting(() => StockServiceOn(late, member).OpenUnusedAsync(entry.Id)).Should().ThrowAsync<EntityNotFoundException>();
     }
 
     [Fact]
@@ -495,6 +556,9 @@ public class McpWriteToolsTests
             || await db.MealPlans.AnyAsync()).Should().BeFalse();
         (await db.Stock.SingleAsync()).Amount.Should().Be(1);
     }
+
+    private static StockService StockServiceOn(HomeManagementDbContext db, Member member) => new(
+        db, Mock.Of<ITenantProvider>(t => t.TenantId == member.TenantId && t.UserId == member.UserId), Mock.Of<IFileUrlService>(), Options.Create(new NotificationSettings()));
 
     private static async Task<Guid> ListIdAsync(HomeManagementDbContext db, Member member) =>
         (await db.ShoppingLists.SingleAsync(l => l.TenantId == member.TenantId)).Id;

@@ -106,6 +106,19 @@ public class ChoreServiceSharedTests : IDisposable
     }
 
     [Fact]
+    public async Task One_chores_summary_is_the_one_in_the_list()
+    {
+        var shared = await CreateAsync("shared", Members(Alice, Bob));
+        await CreateAsync(null, null, "Vacuum");
+
+        var summary = await _service.GetSummaryAsync(shared.Id);
+
+        summary!.AssignedToUserName.Should().NotBeNullOrEmpty();
+        summary.Should().BeEquivalentTo((await _service.ListAsync()).Single(c => c.Id == shared.Id));
+        (await _service.GetSummaryAsync(Guid.NewGuid())).Should().BeNull();
+    }
+
+    [Fact]
     public async Task A_shared_chore_sent_comma_separated_is_saved_as_a_json_list()
     {
         var created = await CreateAsync("shared", $"{Alice},{Bob}");

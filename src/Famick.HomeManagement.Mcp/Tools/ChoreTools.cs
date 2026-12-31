@@ -6,6 +6,7 @@ using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Mcp.Authentication;
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
+using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
 namespace Famick.HomeManagement.Mcp.Tools;
@@ -100,7 +101,9 @@ public class ChoreTools
 
     /// <summary>The chore as upcoming_chores gives it, with its new due date and whose turn it is.</summary>
     private static async Task<ChoreResult> NextAsync(IChoreService chores, Guid choreId) =>
-        ToResult((await chores.ListAsync(new ChoreFilterRequest(), CancellationToken.None)).First(c => c.Id == choreId));
+        await chores.GetSummaryAsync(choreId, CancellationToken.None) is { } chore
+            ? ToResult(chore)
+            : throw new McpException("That was recorded, but the chore has been deleted since, so it isn't due again.");
 
     private static ChoreResult ToResult(ChoreSummaryDto c) => new(
         c.Id, c.Name, c.NextDueDate, c.DueTime?.ToString("HH:mm"), c.IsOverdue, c.AssignedToUserName, Repeats(c));

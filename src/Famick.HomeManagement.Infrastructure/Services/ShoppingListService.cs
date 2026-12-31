@@ -1078,9 +1078,12 @@ public partial class ShoppingListService : IShoppingListService
         CancellationToken cancellationToken = default)
     {
         var item = await FindItemToCheckOffAsync(itemId, cancellationToken);
-        return item.IsPurchased == purchased
-            ? (ShoppingListMapper.ToItemDto(item), false)
-            : (await SavePurchasedAsync(item, purchased, null, cancellationToken), true);
+        var changed = item.IsPurchased != purchased;
+        var dto = changed
+            ? await SavePurchasedAsync(item, purchased, null, cancellationToken)
+            : ShoppingListMapper.ToItemDto(item);
+        ApplyChildPurchases(dto, item);
+        return (dto, changed);
     }
 
     private async Task<ShoppingListItem> FindItemToCheckOffAsync(Guid itemId, CancellationToken cancellationToken) =>

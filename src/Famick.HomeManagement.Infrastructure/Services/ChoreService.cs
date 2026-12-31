@@ -131,28 +131,10 @@ public class ChoreService : IChoreService
                 .ToList();
         }
 
-        var memberNames = await GetMemberNamesAsync(chores, cancellationToken);
-
-        // Calculate next execution dates and overdue status
-        var summaries = new List<ChoreSummaryDto>();
-        foreach (var chore in chores)
+        var summaries = await SummarizeAsync(chores, cancellationToken);
+        if (filter?.IsOverdue is { } isOverdue)
         {
-            var lastExecution = await GetLastExecutionTimeAsync(chore.Id, cancellationToken);
-            var due = await NextDueAsync(chore, lastExecution, cancellationToken);
-
-            var summary = ChoreMapper.ToSummaryDto(chore);
-            ApplyMemberNames(summary, chore, memberNames);
-            summary.NextExecutionDate = due?.DueAtUtc;
-            summary.NextDueDate = due?.DueDate;
-            summary.IsOverdue = due?.IsOverdue(DateTime.UtcNow) ?? false;
-
-            // Apply overdue filter if specified
-            if (filter?.IsOverdue.HasValue == true && filter.IsOverdue.Value != summary.IsOverdue)
-            {
-                continue;
-            }
-
-            summaries.Add(summary);
+            summaries = summaries.Where(s => s.IsOverdue == isOverdue).ToList();
         }
 
         // Apply sorting
@@ -167,6 +149,35 @@ public class ChoreService : IChoreService
             _ => summaries.OrderBy(c => c.NextExecutionDate).ToList() // Default sort
         };
 
+        return summaries;
+    }
+
+    public async Task<ChoreSummaryDto?> GetSummaryAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        var chore = await _context.Chores
+            .Include(c => c.NextExecutionAssignedToUser)
+            .FirstOrDefaultAsync(c => c.Id == id, cancellationToken);
+        return chore == null ? null : (await SummarizeAsync([chore], cancellationToken)).Single();
+    }
+
+    /// <summary>The chores with their next due dates, whether they're overdue, and who they're for.</summary>
+    private async Task<List<ChoreSummaryDto>> SummarizeAsync(List<Chore> chores, CancellationToken cancellationToken)
+    {
+        var memberNames = await GetMemberNamesAsync(chores, cancellationToken);
+
+        var summaries = new List<ChoreSummaryDto>();
+        foreach (var chore in chores)
+        {
+            var lastExecution = await GetLastExecutionTimeAsync(chore.Id, cancellationToken);
+            var due = await NextDueAsync(chore, lastExecution, cancellationToken);
+
+            var summary = ChoreMapper.ToSummaryDto(chore);
+            ApplyMemberNames(summary, chore, memberNames);
+            summary.NextExecutionDate = due?.DueAtUtc;
+            summary.NextDueDate = due?.DueDate;
+            summary.IsOverdue = due?.IsOverdue(DateTime.UtcNow) ?? false;
+            summaries.Add(summary);
+        }
         return summaries;
     }
 
