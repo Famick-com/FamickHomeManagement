@@ -59,6 +59,8 @@
     <PackageVersion Include="OpenIddict.EntityFrameworkCore" Version="7.10.1" />
     <PackageVersion Include="OpenIddict.Server.AspNetCore" Version="7.10.1" />
     <PackageVersion Include="OpenIddict.Server.DataProtection" Version="7.10.1" />
+    <PackageVersion Include="OpenIddict.Validation.DataProtection" Version="7.10.1" />
+    <PackageVersion Include="OpenIddict.Validation.ServerIntegration" Version="7.10.1" />
     <PackageVersion Include="QRCoder" Version="1.7.0" />
     <PackageVersion Include="QuestPDF" Version="2026.2.4" />
     <PackageVersion Include="Riok.Mapperly" Version="4.3.0" />

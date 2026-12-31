@@ -1,5 +1,6 @@
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Data;
+using Famick.HomeManagement.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
 using static OpenIddict.Abstractions.OpenIddictConstants;
 
@@ -95,6 +96,25 @@ public static class OAuthConnections
                     .SetProperty(x => x.ConcurrencyToken, Guid.NewGuid().ToString())
                     .SetProperty(x => x.UpdatedAt, DateTime.UtcNow),
                 cancellationToken);
+
+    /// <summary>
+    /// Records a use, unless <paramref name="lastUsedAt"/> is recent. It isn't a change to the
+    /// connection, so it leaves <c>UpdatedAt</c> and the concurrency token alone.
+    /// </summary>
+    public static async Task RecordUseAsync(
+        HomeManagementDbContext context, Guid id, DateTime? lastUsedAt, DateTime now, CancellationToken cancellationToken)
+    {
+        var staleBefore = now - McpAccessTokenService.LastUsedResolution;
+        if (lastUsedAt > staleBefore)
+        {
+            return;
+        }
+
+        await context.OAuthConnections
+            .IgnoreQueryFilters()
+            .Where(c => c.Id == id && (c.LastUsedAt == null || c.LastUsedAt <= staleBefore))
+            .ExecuteUpdateAsync(c => c.SetProperty(x => x.LastUsedAt, now), cancellationToken);
+    }
 
     /// <summary>
     /// Whether a member may still hold a connection to the household: both active, neither being

@@ -21,7 +21,7 @@ namespace Famick.HomeManagement.Web.Shared.OAuth;
 /// It answers <c>/oauth/authorize</c>, <c>/oauth/token</c>, <c>/oauth/revoke</c> and
 /// <c>/.well-known/oauth-authorization-server</c> from inside <c>UseAuthentication()</c>, so a host
 /// adds nothing to its pipeline. It is not a way in to the API: a token opens the assistant
-/// endpoint only, and the API's own schemes don't know it.
+/// endpoint only, through <see cref="IMcpOAuthConnections"/>, and the API's own schemes don't know it.
 /// </remarks>
 public static class OAuthServerExtensions
 {
@@ -60,6 +60,7 @@ public static class OAuthServerExtensions
         services.AddSingleton(address);
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<IOAuthConsentService, OAuthConsentService>();
+        services.AddScoped<IMcpOAuthConnections, McpOAuthConnections>();
 
         AddClients(services);
 
@@ -68,7 +69,14 @@ public static class OAuthServerExtensions
                 .UseEntityFrameworkCore()
                 .UseDbContext<HomeManagementDbContext>()
                 .ReplaceDefaultEntities<OAuthClient, OAuthConnection, OAuthScope, OAuthToken, Guid>())
-            .AddServer(server => Configure(server, address));
+            .AddServer(server => Configure(server, address))
+            // Reads tokens for the MCP endpoint, which asks for it by hand. No scheme is added, so no
+            // other endpoint can be opened with one.
+            .AddValidation(validation => validation
+                .UseLocalServer(local => { })
+                .UseDataProtection(protection => { })
+                .AddAudiences(address.Resource)
+                .EnableTokenEntryValidation());
         return services;
     }
 

@@ -10,6 +10,9 @@ public sealed record OAuthServerAddress(Uri Issuer, string Resource)
 {
     public const string ResourcePath = "mcp";
 
+    /// <summary>Where the endpoint says who issues its tokens: RFC 9728's place for a resource with a path.</summary>
+    public const string ResourceMetadataPath = $".well-known/oauth-protected-resource/{ResourcePath}";
+
     /// <summary>Names that only mean something inside a home or office network.</summary>
     private static readonly string[] PrivateSuffixes = [".local", ".localhost", ".lan", ".internal", ".home.arpa"];
 
@@ -20,9 +23,6 @@ public sealed record OAuthServerAddress(Uri Issuer, string Resource)
     public static OAuthServerAddress? From(string? baseUrl, out string? problem)
     {
         problem = null;
-        // A name may end in a dot, which changes nothing about where it leads
-        static string Name(Uri uri) => uri.Host.TrimEnd('.');
-
         if (string.IsNullOrWhiteSpace(baseUrl))
         {
             problem = "BaseUrl is not set";
@@ -35,17 +35,39 @@ public sealed record OAuthServerAddress(Uri Issuer, string Resource)
         {
             problem = "BaseUrl has more than a host name in it";
         }
-        else if (Uri.CheckHostName(Name(uri)) != UriHostNameType.Dns
-            || !Name(uri).Contains('.')
-            || PrivateSuffixes.Any(suffix => Name(uri).EndsWith(suffix, StringComparison.OrdinalIgnoreCase)))
+        else if (AsciiHost(uri) is not { } host || !IsPublicName(host))
         {
             problem = "BaseUrl is not a public host name";
         }
         else
         {
-            return new OAuthServerAddress(uri, new Uri(uri, ResourcePath).AbsoluteUri);
+            // An international name in its ASCII form, the only one that fits in a header
+            var issuer = new UriBuilder(uri) { Host = host }.Uri;
+            return new OAuthServerAddress(issuer, new Uri(issuer, ResourcePath).AbsoluteUri);
         }
 
         return null;
+    }
+
+    /// <summary>The host in its ASCII form, or null when it has none: a URI can hold a name that isn't valid.</summary>
+    private static string? AsciiHost(Uri uri)
+    {
+        try
+        {
+            return uri.IdnHost;
+        }
+        catch (UriFormatException)
+        {
+            return null;
+        }
+    }
+
+    private static bool IsPublicName(string host)
+    {
+        // A name may end in a dot, which changes nothing about where it leads
+        var name = host.TrimEnd('.');
+        return Uri.CheckHostName(name) == UriHostNameType.Dns
+            && name.Contains('.')
+            && !PrivateSuffixes.Any(suffix => name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
     }
 }

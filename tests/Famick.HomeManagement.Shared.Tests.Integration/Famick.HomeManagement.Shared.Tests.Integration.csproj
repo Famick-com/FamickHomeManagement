@@ -36,6 +36,7 @@
     <ProjectReference Include="..\..\src\Famick.HomeManagement.Core\Famick.HomeManagement.Core.csproj" />
     <ProjectReference Include="..\..\src\Famick.HomeManagement.Infrastructure\Famick.HomeManagement.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\Famick.HomeManagement.Logging.Redaction\Famick.HomeManagement.Logging.Redaction.csproj" />
+    <ProjectReference Include="..\..\src\Famick.HomeManagement.Mcp\Famick.HomeManagement.Mcp.csproj" />
     <ProjectReference Include="..\..\src\Famick.HomeManagement.Web.Shared\Famick.HomeManagement.Web.Shared.csproj" />
     <ProjectReference Include="..\Famick.HomeManagement.TestSupport\Famick.HomeManagement.TestSupport.csproj" />
   </ItemGroup>

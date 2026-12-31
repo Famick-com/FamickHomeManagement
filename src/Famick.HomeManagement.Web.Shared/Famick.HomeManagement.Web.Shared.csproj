@@ -26,6 +26,8 @@
     <PackageReference Include="FluentValidation.AspNetCore" />
     <PackageReference Include="OpenIddict.Server.AspNetCore" />
     <PackageReference Include="OpenIddict.Server.DataProtection" />
+    <PackageReference Include="OpenIddict.Validation.DataProtection" />
+    <PackageReference Include="OpenIddict.Validation.ServerIntegration" />
     <PackageReference Include="QRCoder" />
     <PackageReference Include="QuestPDF" />
   </ItemGroup>

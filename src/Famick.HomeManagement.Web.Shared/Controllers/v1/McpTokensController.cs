@@ -9,7 +9,8 @@ using FlagNames = Famick.HomeManagement.FeatureFlags.FeatureFlags;
 namespace Famick.HomeManagement.Web.Shared.Controllers.v1;
 
 /// <summary>
-/// The tokens members create so AI assistants can use the household through the MCP endpoint.
+/// The tokens members create so AI assistants can use the household through the MCP endpoint, and the
+/// connections assistants made by having a member sign in.
 /// </summary>
 [ApiController]
 [Route("api/v1/mcp-tokens")]
@@ -31,7 +32,7 @@ public class McpTokensController : ApiControllerBase
     }
 
     /// <summary>
-    /// Lists the caller's own tokens, newest first
+    /// Lists the caller's own tokens and connections, newest first
     /// </summary>
     [HttpGet]
     [ProducesResponseType(typeof(List<McpAccessTokenDto>), 200)]
@@ -42,7 +43,7 @@ public class McpTokensController : ApiControllerBase
     }
 
     /// <summary>
-    /// Lists every member's tokens, newest first
+    /// Lists every member's tokens and connections, newest first
     /// </summary>
     [HttpGet("household")]
     [Authorize(Policy = "RequireAdmin")]
@@ -112,7 +113,7 @@ public class McpTokensController : ApiControllerBase
     }
 
     /// <summary>
-    /// Revokes a token: the caller's own, or for an admin any member's. Its next request is refused
+    /// Revokes a token or connection: the caller's own, or for an admin any member's. Its next request is refused
     /// </summary>
     [HttpDelete("{id}")]
     [NoRolePolicy("Members end their own access; the service refuses anyone else's unless the caller is an Admin.")]

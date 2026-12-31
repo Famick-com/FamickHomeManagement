@@ -11,6 +11,7 @@ namespace Famick.HomeManagement.Infrastructure.Services;
 public class McpAccessPolicy : IMcpAccessPolicy
 {
     private static readonly McpAccess NotAllowed = new(McpAccessStatus.NotAllowed, CanWrite: false);
+    private static readonly McpAccess MemberMustAct = new(McpAccessStatus.MemberMustAct, CanWrite: false);
     private static readonly McpAccess PlanNotIncluded = new(McpAccessStatus.PlanNotIncluded, CanWrite: false);
 
     private readonly HomeManagementDbContext _context;
@@ -42,9 +43,7 @@ public class McpAccessPolicy : IMcpAccessPolicy
             .AsNoTracking()
             .FirstOrDefaultAsync(u => u.Id == userId && u.TenantId == tenantId
                 && u.IsActive && u.DeletionRequestedAt == null, cancellationToken);
-        if (user is null
-            || user.MustChangePassword
-            || LoginResponseHelper.MustAcceptTerms(user, _multiTenancy, _configuration))
+        if (user is null)
         {
             return NotAllowed;
         }
@@ -68,6 +67,11 @@ public class McpAccessPolicy : IMcpAccessPolicy
         if (tenant is null)
         {
             return NotAllowed;
+        }
+
+        if (user.MustChangePassword || LoginResponseHelper.MustAcceptTerms(user, _multiTenancy, _configuration))
+        {
+            return MemberMustAct;
         }
 
         // Self-hosted households have no plan

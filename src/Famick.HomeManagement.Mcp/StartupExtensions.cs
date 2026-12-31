@@ -84,6 +84,8 @@ public static class StartupExtensions
             return Task.CompletedTask;
         }).AllowAnonymous();
 
+        endpoints.MapResourceMetadata();
+
         return endpoints.MapMcp(EndpointPath).RequireAuthorization(McpPolicies.Endpoint);
     }
 }

@@ -1,11 +1,15 @@
 using System.Buffers;
 using System.Linq.Expressions;
+using System.Text.Json;
+using Famick.HomeManagement.Core.Configuration;
 using Famick.HomeManagement.Core.DTOs.Mcp;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Infrastructure.Data;
+using Famick.HomeManagement.Infrastructure.OAuth;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using OpenIddict.Abstractions;
 
 namespace Famick.HomeManagement.Infrastructure.Services;
 
@@ -36,7 +40,7 @@ public class McpAccessTokenService : IMcpAccessTokenService
     /// Writing the last-used time on every request would turn each read into a write. Within this
     /// window the earlier time stands.
     /// </summary>
-    private static readonly TimeSpan LastUsedResolution = TimeSpan.FromMinutes(5);
+    internal static readonly TimeSpan LastUsedResolution = TimeSpan.FromMinutes(5);
 
     private readonly HomeManagementDbContext _context;
     private readonly ITenantProvider _tenantProvider;
@@ -146,14 +150,18 @@ public class McpAccessTokenService : IMcpAccessTokenService
         return new(McpTokenCreationResult.Created, new CreatedMcpAccessTokenDto { Token = secret, Details = details });
     }
 
-    public Task<List<McpAccessTokenDto>> ListOwnAsync(CancellationToken cancellationToken = default)
+    public async Task<List<McpAccessTokenDto>> ListOwnAsync(CancellationToken cancellationToken = default)
     {
         var (_, userId) = CurrentMember();
-        return ListAsync(t => t.UserId == userId, cancellationToken);
+        return NewestFirst(
+            await ListAsync(t => t.UserId == userId, cancellationToken),
+            await ListConnectionsAsync(c => c.UserId == userId, cancellationToken));
     }
 
-    public Task<List<McpAccessTokenDto>> ListHouseholdAsync(CancellationToken cancellationToken = default) =>
-        ListAsync(_ => true, cancellationToken);
+    public async Task<List<McpAccessTokenDto>> ListHouseholdAsync(CancellationToken cancellationToken = default) =>
+        NewestFirst(
+            await ListAsync(_ => true, cancellationToken),
+            await ListConnectionsAsync(_ => true, cancellationToken));
 
     public async Task<bool> RevokeAsync(Guid id, bool anyMember, CancellationToken cancellationToken = default)
     {
@@ -163,12 +171,27 @@ public class McpAccessTokenService : IMcpAccessTokenService
             cancellationToken);
         if (token is null)
         {
-            return false;
+            return await RevokeConnectionAsync(id, tenantId, anyMember ? null : userId, userId, cancellationToken);
         }
 
         token.RevokedAt = Now;
         await _context.SaveChangesAsync(cancellationToken);
         _logger.LogInformation("Revoked MCP access token {TokenId}, by user {UserId}", id, userId);
+        return true;
+    }
+
+    private async Task<bool> RevokeConnectionAsync(
+        Guid id, Guid tenantId, Guid? ownedBy, Guid revokedBy, CancellationToken cancellationToken)
+    {
+        if (!await _context.OAuthConnections.AnyAsync(
+                c => c.Id == id && c.TenantId == tenantId && c.Status == OpenIddictConstants.Statuses.Valid
+                    && (ownedBy == null || c.UserId == ownedBy), cancellationToken))
+        {
+            return false;
+        }
+
+        await OAuthConnections.RevokeAsync(_context, id, cancellationToken);
+        _logger.LogInformation("Revoked assistant connection {ConnectionId}, by user {UserId}", id, revokedBy);
         return true;
     }
 
@@ -271,4 +294,51 @@ public class McpAccessTokenService : IMcpAccessTokenService
             IsExpired = t.ExpiresAt <= now
         }).ToList();
     }
+
+    /// <summary>
+    /// The connections that still have a code or token left to use. One without any has lapsed: the
+    /// assistant stayed away until its last refresh token expired.
+    /// </summary>
+    private async Task<List<McpAccessTokenDto>> ListConnectionsAsync(
+        Expression<Func<OAuthConnection, bool>> which, CancellationToken cancellationToken)
+    {
+        var (tenantId, _) = CurrentMember();
+        var now = Now;
+        var connections = await _context.OAuthConnections
+            .AsNoTracking()
+            .Where(c => c.TenantId == tenantId && c.Status == OpenIddictConstants.Statuses.Valid)
+            .Where(which)
+            .Select(c => new
+            {
+                c.Id,
+                c.UserId,
+                c.User!.FirstName,
+                c.User.LastName,
+                c.Scopes,
+                c.CreatedAt,
+                c.LastUsedAt,
+                Client = c.Application!.DisplayName ?? c.Application.ClientId,
+                ExpiresAt = c.Tokens
+                    .Where(t => t.Status == OpenIddictConstants.Statuses.Valid && t.ExpirationDate > now)
+                    .Max(t => t.ExpirationDate)
+            })
+            .Where(c => c.ExpiresAt != null)
+            .ToListAsync(cancellationToken);
+        return connections.Select(c => new McpAccessTokenDto
+        {
+            Id = c.Id,
+            IsConnection = true,
+            Name = c.Client ?? string.Empty,
+            UserId = c.UserId,
+            UserName = $"{c.FirstName} {c.LastName}".Trim(),
+            AllowWrite = JsonSerializer.Deserialize<string[]>(c.Scopes ?? "[]")!.Contains(McpScopes.Write),
+            CreatedAt = c.CreatedAt,
+            LastUsedAt = c.LastUsedAt,
+            ExpiresAt = c.ExpiresAt
+        }).ToList();
+    }
+
+    private static List<McpAccessTokenDto> NewestFirst(
+        IEnumerable<McpAccessTokenDto> tokens, IEnumerable<McpAccessTokenDto> connections) =>
+        tokens.Concat(connections).OrderByDescending(t => t.CreatedAt).ToList();
 }
