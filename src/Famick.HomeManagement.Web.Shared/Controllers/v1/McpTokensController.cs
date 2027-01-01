@@ -3,6 +3,7 @@ using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.FeatureFlags;
 using Famick.HomeManagement.Infrastructure.Services;
 using Famick.HomeManagement.Web.Shared.Authorization;
+using Famick.HomeManagement.Web.Shared.OAuth;
 using Microsoft.AspNetCore.Authorization;
 using FlagNames = Famick.HomeManagement.FeatureFlags.FeatureFlags;
 
@@ -19,16 +20,47 @@ public class McpTokensController : ApiControllerBase
 {
     private readonly IMcpAccessTokenService _tokens;
     private readonly IFeatureFlagService _featureFlags;
+    private readonly IMcpAccessPolicy _policy;
+    private readonly OAuthServerAddress? _address;
 
     public McpTokensController(
         IMcpAccessTokenService tokens,
         IFeatureFlagService featureFlags,
+        IMcpAccessPolicy policy,
         ITenantProvider tenantProvider,
-        ILogger<McpTokensController> logger)
+        ILogger<McpTokensController> logger,
+        // Registered only where assistants can sign in
+        OAuthServerAddress? address = null)
         : base(tenantProvider, logger)
     {
         _tokens = tokens;
         _featureFlags = featureFlags;
+        _policy = policy;
+        _address = address;
+    }
+
+    /// <summary>
+    /// Says whether AI assistants are available to the caller, and the address they connect to
+    /// </summary>
+    [HttpGet("setup")]
+    [ProducesResponseType(typeof(McpSetupDto), 200)]
+    [ProducesResponseType(401)]
+    public async Task<IActionResult> Setup(CancellationToken cancellationToken)
+    {
+        if (!await _featureFlags.IsEnabledAsync(FlagNames.McpServerEnabled))
+        {
+            return ApiResponse(new McpSetupDto());
+        }
+
+        var access = await _policy.CheckAsync(
+            _tenantProvider.UserId!.Value, TenantId, writeGranted: true, cancellationToken);
+        return ApiResponse(new McpSetupDto
+        {
+            Enabled = true,
+            PlanIncluded = access.Status != McpAccessStatus.PlanNotIncluded,
+            MayAllowWrite = access.CanWrite,
+            PublicAddress = _address?.Resource
+        });
     }
 
     /// <summary>
@@ -110,6 +142,20 @@ public class McpTokensController : ApiControllerBase
         // It holds the token itself, so nothing on the way may keep a copy
         Response.Headers.CacheControl = "no-store";
         return StatusCode(StatusCodes.Status201Created, created);
+    }
+
+    /// <summary>
+    /// Lists the latest changes made with a token or connection, newest first: the caller's own, or for an admin any member's
+    /// </summary>
+    [HttpGet("{id}/changes")]
+    [ProducesResponseType(typeof(List<McpChangeDto>), 200)]
+    [ProducesResponseType(401)]
+    [ProducesResponseType(404)]
+    public async Task<IActionResult> Changes(Guid id, CancellationToken cancellationToken)
+    {
+        return await _tokens.ListChangesAsync(id, anyMember: User.IsInRole("Admin"), cancellationToken) is { } changes
+            ? ApiResponse(changes)
+            : NotFoundResponse("Token not found");
     }
 
     /// <summary>

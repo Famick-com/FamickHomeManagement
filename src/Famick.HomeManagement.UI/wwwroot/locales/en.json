@@ -3130,5 +3130,116 @@
     "unavailable": "This request can't be answered",
     "notWaiting": "It may have expired, or been answered already. Connect again from the assistant.",
     "done": "Go to Famick"
+  },
+  "assistants": {
+    "title": "AI assistants",
+    "description": "Connect Claude, ChatGPT and other assistants to your household, and see what they've changed.",
+    "intro": "Assistants you connect can see your household's shopping lists, pantry, chores, to-dos, calendar, meal plan and recipes. Ending one's access takes effect at once.",
+    "loadFailed": "AI assistants couldn't be loaded.",
+    "homeAssistant": "Assistants can't connect to Famick when it runs as a Home Assistant add-on. The add-on is reached through Home Assistant's own sign-in, which an outside assistant can't get past.",
+    "planNeeded": "AI assistants need an active Home plan, which this household doesn't have.",
+    "seePlans": "See plans",
+    "askAdmin": "Ask an admin of your household about it.",
+    "empty": "No assistants are connected yet. Follow the steps below to connect one.",
+    "name": "Name",
+    "member": "Member",
+    "access": "Access",
+    "lastUsed": "Last used",
+    "expires": "Expires",
+    "expired": "Expired",
+    "expiresUnlessUsed": "{0}, unless used",
+    "signedIn": "Connected by signing in",
+    "tokenStarting": "Token starting {0}",
+    "readOnly": "Read only",
+    "readWrite": "Read and write",
+    "viewerNow": "The member is a Viewer, so it can't make changes",
+    "copyFailed": "The browser didn't allow copying. Select the text and copy it yourself.",
+    "sharedWarning": "Anyone who can use an app or workspace you give a token to can use your household as you. Don't add one to a workspace you share, such as a work account.",
+    "create": {
+      "title": "Create a token",
+      "name": "Name",
+      "nameHint": "What you'll know it by, such as Claude Code on my laptop",
+      "expires": "Expires",
+      "expiresInDays": "In {0} days",
+      "neverWarning": "A token that never expires works until someone revokes it. Choose a date unless you need this.",
+      "readWrite": "Read and write: also add things and make changes for you",
+      "viewerReadOnly": "Your role is Viewer, so it can only read.",
+      "confirmToCreate": "Confirm it's you to create the token.",
+      "create": "Create"
+    },
+    "created": {
+      "title": "Token created",
+      "date": "Created",
+      "onlyNow": "Copy the token now. It can't be shown again.",
+      "token": "Token",
+      "leaveTitle": "Have you copied the token?",
+      "leaveConfirm": "It can't be shown again once you close this.",
+      "done": "Done"
+    },
+    "revoke": {
+      "action": "Revoke",
+      "title": "Revoke token?",
+      "confirm": "Anything using {0} will lose access at once.",
+      "done": "Token revoked"
+    },
+    "disconnect": {
+      "action": "Disconnect",
+      "title": "Disconnect assistant?",
+      "confirm": "{0} will lose access at once. To use it again, connect it from the assistant.",
+      "done": "Assistant disconnected"
+    },
+    "changes": {
+      "show": "Recent changes",
+      "hide": "Hide changes",
+      "title": "Recent changes",
+      "none": "No changes in the last 90 days.",
+      "loadFailed": "Recent changes couldn't be loaded.",
+      "tools": {
+        "add_to_shopping_list": "Added to a shopping list",
+        "check_off_shopping_item": "Checked off or put back a shopping item",
+        "add_stock": "Added stock",
+        "consume_stock": "Took out stock",
+        "mark_opened": "Marked opened",
+        "complete_chore": "Completed a chore",
+        "skip_chore": "Skipped a chore",
+        "add_todo": "Added a to-do",
+        "complete_todo": "Completed a to-do",
+        "add_meal_to_plan": "Added to the meal plan",
+        "create_calendar_event": "Added a calendar event",
+        "other": "Made a change"
+      }
+    },
+    "setup": {
+      "title": "Connect an assistant",
+      "intro": "Give the assistant this address. Claude and ChatGPT then ask you to sign in; other apps need a token.",
+      "address": "Address",
+      "homeOnly": "Claude and ChatGPT connect over the internet, and this server has no public https address. Apps on your home network, such as Claude Code, can still connect with a token.",
+      "homeOnlyAdmin": "To use Claude and ChatGPT, give the server a public https address, set BaseUrl to it and restart Famick.",
+      "claude": {
+        "title": "Claude",
+        "open": "Open Claude's connectors:",
+        "add": "Choose Add, then Add custom connector.",
+        "address": "Paste the address above and follow the steps, keeping the sign-in settings Claude detects.",
+        "connect": "Choose Connect, sign in to Famick, and pick what Claude can do.",
+        "team": "On a Team or Enterprise plan, an owner adds the connector first, and then each member connects with their own Famick sign-in."
+      },
+      "chatgpt": {
+        "title": "ChatGPT",
+        "open": "In ChatGPT's settings on the web, open Apps or Connectors, turn on developer mode under the advanced settings, and create an app.",
+        "address": "Paste the address above and choose OAuth for signing in.",
+        "connect": "Connect it, sign in to Famick, and pick what ChatGPT can do.",
+        "plans": "OpenAI decides which ChatGPT plans can add an app this way, and whether it can make changes."
+      },
+      "claudeCode": {
+        "title": "Claude Code",
+        "run": "Run this in a terminal:",
+        "token": "Create a token, then run this in a terminal with the token in place of YOUR_TOKEN:"
+      },
+      "other": {
+        "title": "Other apps",
+        "config": "Most other apps that support MCP take these settings:",
+        "token": "Create a token, then use these settings with the token in place of YOUR_TOKEN. Most apps that support MCP take them:"
+      }
+    }
   }
 }

@@ -100,7 +100,18 @@ public partial class OAuthServerTests
         (await db.TodoItems.IgnoreQueryFilters().Where(t => t.TenantId == reader.TenantId || t.TenantId == writer.TenantId)
             .Select(t => t.Description).ToListAsync()).Should().Equal("Granted");
         var change = await db.McpChanges.IgnoreQueryFilters().SingleAsync(c => c.UserId == reader.UserId || c.UserId == writer.UserId);
-        (change.Tool, change.CredentialId).Should().Be(("add_todo", (await ConnectionAsync(writer)).Id));
+        var connection = (await ConnectionAsync(writer)).Id;
+        (change.Tool, change.CredentialId).Should().Be(("add_todo", connection));
+        (await Tokens(db, writer).ListOwnAsync()).Should().ContainSingle(t => t.AllowWrite && t.WriteBlockedByRole);
+
+        // The member and an admin of the household can look back at it, until the connection ends
+        var housemate = (writer.TenantId, Guid.NewGuid());
+        (await Tokens(db, writer).ListChangesAsync(connection, anyMember: false)).Should().ContainSingle(c => c.RecordName == "Granted");
+        (await Tokens(db, housemate).ListChangesAsync(connection, anyMember: true)).Should().ContainSingle();
+        (await Tokens(db, housemate).ListChangesAsync(connection, anyMember: false)).Should().BeNull();
+        (await Tokens(db, reader).ListChangesAsync(connection, anyMember: true)).Should().BeNull();
+        await Tokens(db, writer).RevokeAsync(connection, anyMember: false);
+        (await Tokens(db, writer).ListChangesAsync(connection, anyMember: false)).Should().BeNull();
 
         Task AddTodoAsync(string accessToken, string title) =>
             McpAsync(accessToken, "tools/call", parameters: new { name = "add_todo", arguments = new { title } });
