@@ -1068,17 +1068,38 @@ public partial class ShoppingListService : IShoppingListService
     {
         _logger.LogInformation("Toggling purchased status for item: {ItemId}", itemId);
 
-        var item = await _context.ShoppingListItems
+        var item = await FindItemToCheckOffAsync(itemId, cancellationToken);
+        return await SavePurchasedAsync(item, !item.IsPurchased, request, cancellationToken);
+    }
+
+    public async Task<(ShoppingListItemDto Item, bool Changed)> SetPurchasedAsync(
+        Guid itemId,
+        bool purchased,
+        CancellationToken cancellationToken = default)
+    {
+        var item = await FindItemToCheckOffAsync(itemId, cancellationToken);
+        var changed = item.IsPurchased != purchased;
+        var dto = changed
+            ? await SavePurchasedAsync(item, purchased, null, cancellationToken)
+            : ShoppingListMapper.ToItemDto(item);
+        ApplyChildPurchases(dto, item);
+        return (dto, changed);
+    }
+
+    private async Task<ShoppingListItem> FindItemToCheckOffAsync(Guid itemId, CancellationToken cancellationToken) =>
+        await _context.ShoppingListItems
             .Include(i => i.Product)
                 .ThenInclude(p => p!.QuantityUnitPurchase)
-            .FirstOrDefaultAsync(i => i.Id == itemId, cancellationToken);
+            .FirstOrDefaultAsync(i => i.Id == itemId, cancellationToken)
+        ?? throw new EntityNotFoundException(nameof(ShoppingListItem), itemId);
 
-        if (item == null)
-        {
-            throw new EntityNotFoundException(nameof(ShoppingListItem), itemId);
-        }
-
-        item.IsPurchased = !item.IsPurchased;
+    private async Task<ShoppingListItemDto> SavePurchasedAsync(
+        ShoppingListItem item,
+        bool purchased,
+        MarkItemPurchasedRequest? request,
+        CancellationToken cancellationToken)
+    {
+        item.IsPurchased = purchased;
         item.PurchasedAt = item.IsPurchased ? DateTime.UtcNow : null;
 
         // Sync PurchasedQuantity with toggle state
@@ -1106,7 +1127,7 @@ public partial class ShoppingListService : IShoppingListService
         await _context.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation("Toggled purchased status for item: {ItemId} to {IsPurchased}",
-            itemId, item.IsPurchased);
+            item.Id, item.IsPurchased);
 
         return ShoppingListMapper.ToItemDto(item);
     }

@@ -51,7 +51,7 @@ public class ChoreServiceSharedTests : IDisposable
         _db.Users.Add(new User { Id = Dave, TenantId = TenantId, IsActive = false, FirstName = "Dave", LastName = "Davis" });
         _db.Users.Add(new User { Id = Stranger, TenantId = OtherTenantId, IsActive = true, FirstName = "Sam" });
         _db.SaveChanges();
-        _service = new ChoreService(_db, tenantProvider.Object, NullLogger<ChoreService>.Instance);
+        _service = new ChoreService(_db, tenantProvider.Object, Mock.Of<IReminderSyncPushService>(), NullLogger<ChoreService>.Instance);
     }
 
     public void Dispose() => _db.Dispose();
@@ -103,6 +103,19 @@ public class ChoreServiceSharedTests : IDisposable
         created.AssignmentType.Should().Be("shared");
         created.AssignmentConfig.Should().Be(Members(Alice, Bob));
         created.NextExecutionAssignedToUserId.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task One_chores_summary_is_the_one_in_the_list()
+    {
+        var shared = await CreateAsync("shared", Members(Alice, Bob));
+        await CreateAsync(null, null, "Vacuum");
+
+        var summary = await _service.GetSummaryAsync(shared.Id);
+
+        summary!.AssignedToUserName.Should().NotBeNullOrEmpty();
+        summary.Should().BeEquivalentTo((await _service.ListAsync()).Single(c => c.Id == shared.Id));
+        (await _service.GetSummaryAsync(Guid.NewGuid())).Should().BeNull();
     }
 
     [Fact]

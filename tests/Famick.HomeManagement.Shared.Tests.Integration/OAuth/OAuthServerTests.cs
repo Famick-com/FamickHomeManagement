@@ -850,6 +850,7 @@ public sealed class OAuthHostsFixture : IAsyncLifetime
         builder.Services.AddScoped<ITenantProvider, ClaimsTenantProvider>();
         builder.Services.AddScoped<IMcpAccessPolicy, McpAccessPolicy>();
         builder.Services.AddScoped<IMcpAccessTokenService, McpAccessTokenService>();
+        builder.Services.AddScoped<ITodoItemService, TodoItemService>();
         builder.Services.AddFeatureFlags(builder.Configuration);
         builder.Services.AddMcp(builder.Configuration);
         builder.Services.AddMcpServer().WithTools<ProbeTools>();

@@ -1,6 +1,12 @@
 using System.ComponentModel;
+using System.Security.Claims;
+using Famick.HomeManagement.Core.DTOs.TodoItems;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Domain.Entities;
+using Famick.HomeManagement.Domain.Enums;
+using Famick.HomeManagement.Mcp.Authentication;
 using Microsoft.AspNetCore.Authorization;
+using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
 namespace Famick.HomeManagement.Mcp.Tools;
@@ -27,13 +33,77 @@ public class TodoTools
         return new TodosResult(
             all.OrderBy(t => t.IsCompleted)
                 .Take(ToolLimits.MaxResults)
-                .Select(t => new TodoResult(
-                    // As the app titles it: what there is to do, or failing that why it was added
-                    t.Id, string.IsNullOrWhiteSpace(t.Description) ? t.Reason : t.Description, t.Reason, t.TaskType.ToString(),
-                    DateOnly.FromDateTime(day.Local(t.DateEntered).DateTime), t.IsCompleted))
+                .Select(t => ToResult(t, day))
                 .ToList(),
             all.Count);
     }
+
+    [McpServerTool(
+        Name = "add_todo",
+        Title = "Add a to-do",
+        ReadOnly = false,
+        Destructive = false,
+        Idempotent = false,
+        OpenWorld = false,
+        UseStructuredContent = true)]
+    [Description("Adds something to the household's to-do list, which every member sees. To-dos have no due date: use create_calendar_event for something on a certain day.")]
+    [Authorize(Policy = McpPolicies.Write)]
+    public static async Task<TodoResult> AddTodo(
+        ITodoItemService todos,
+        HouseholdCalendar calendar,
+        McpChangeLog changes,
+        ClaimsPrincipal user,
+        [Description("What there is to do.")] string title,
+        [Description("Why it needs doing, if that helps.")] string? reason = null,
+        CancellationToken cancellationToken = default)
+    {
+        var day = await calendar.TodayAsync(cancellationToken);
+        var item = await todos.CreateAsync(
+            new CreateTodoItemRequest
+            {
+                TaskType = TaskType.Other,
+                Description = ToolInput.Text(title, "title", 1000) ?? throw new McpException("Give a title that says what there is to do."),
+                Reason = ToolInput.Text(reason, "reason", 500) ?? ""
+            },
+            CancellationToken.None);
+        await changes.RecordAsync(user, "add_todo", nameof(TodoItem), item.Id);
+        return ToResult(item, day);
+    }
+
+    [McpServerTool(
+        Name = "complete_todo",
+        Title = "Complete a to-do",
+        ReadOnly = false,
+        Destructive = false,
+        Idempotent = true,
+        OpenWorld = false,
+        UseStructuredContent = true)]
+    [Description("Marks something on the household's to-do list as done.")]
+    [Authorize(Policy = McpPolicies.Write)]
+    public static async Task<TodoResult> CompleteTodo(
+        ITodoItemService todos,
+        HouseholdCalendar calendar,
+        McpChangeLog changes,
+        ClaimsPrincipal user,
+        [Description("The to-do's id, from get_todos.")] Guid todoId,
+        CancellationToken cancellationToken = default)
+    {
+        var day = await calendar.TodayAsync(cancellationToken);
+        var item = await todos.GetByIdAsync(todoId, cancellationToken)
+            ?? throw new McpException("There's no to-do with that id. Use get_todos to find it.");
+        // One that's done keeps who did it and when
+        if (!item.IsCompleted)
+        {
+            item = await todos.MarkCompletedAsync(todoId, user.MemberId().ToString(), CancellationToken.None);
+            await changes.RecordAsync(user, "complete_todo", nameof(TodoItem), todoId);
+        }
+        return ToResult(item, day);
+    }
+
+    private static TodoResult ToResult(TodoItemDto t, HouseholdDay day) => new(
+        // As the app titles it: what there is to do, or failing that why it was added
+        t.Id, string.IsNullOrWhiteSpace(t.Description) ? t.Reason : t.Description, t.Reason, t.TaskType.ToString(),
+        DateOnly.FromDateTime(day.Local(t.DateEntered).DateTime), t.IsCompleted);
 }
 
 public sealed record TodosResult(

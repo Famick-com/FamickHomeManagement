@@ -84,6 +84,29 @@ public partial class OAuthServerTests
     }
 
     [Fact]
+    public async Task A_change_needs_write_access_and_is_kept_with_the_connection()
+    {
+        var reader = await SeedMemberAsync();
+        var readOnly = await ExchangeAsync(await CodeAsync(reader, allowWrite: false));
+        var writer = await SeedMemberAsync();
+        var tokens = await ConnectAsync(writer);
+
+        await AddTodoAsync(readOnly["access_token"], "Not granted");
+        await AddTodoAsync(tokens["access_token"], "Granted");
+        await using var db = fixture.CreateDbContext();
+        await db.UserRoles.Where(r => r.UserId == writer.UserId).ExecuteUpdateAsync(r => r.SetProperty(x => x.Role, Role.Viewer));
+        await AddTodoAsync(tokens["access_token"], "No longer an Editor");
+
+        (await db.TodoItems.IgnoreQueryFilters().Where(t => t.TenantId == reader.TenantId || t.TenantId == writer.TenantId)
+            .Select(t => t.Description).ToListAsync()).Should().Equal("Granted");
+        var change = await db.McpChanges.IgnoreQueryFilters().SingleAsync(c => c.UserId == reader.UserId || c.UserId == writer.UserId);
+        (change.Tool, change.CredentialId).Should().Be(("add_todo", (await ConnectionAsync(writer)).Id));
+
+        Task AddTodoAsync(string accessToken, string title) =>
+            McpAsync(accessToken, "tools/call", parameters: new { name = "add_todo", arguments = new { title } });
+    }
+
+    [Fact]
     public async Task A_token_opens_the_endpoint_and_nothing_else()
     {
         var tokens = await ConnectAsync(await SeedMemberAsync());

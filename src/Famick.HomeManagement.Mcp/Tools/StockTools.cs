@@ -1,7 +1,10 @@
 using System.ComponentModel;
+using System.Security.Claims;
 using Famick.HomeManagement.Core.DTOs.Products;
 using Famick.HomeManagement.Core.DTOs.Stock;
+using Famick.HomeManagement.Core.Exceptions;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Domain.Entities;
 using Microsoft.AspNetCore.Authorization;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
@@ -11,6 +14,8 @@ namespace Famick.HomeManagement.Mcp.Tools;
 [McpServerToolType]
 public class StockTools
 {
+    internal const string NoSuchProduct = "There's no product with that id. Use search_products to find it.";
+
     [McpServerTool(
         Name = "search_products",
         Title = "Search products",
@@ -158,6 +163,150 @@ public class StockTools
             .ToList();
         return new ExpiringResult(today, until, results.Take(ToolLimits.MaxResults).ToList(), results.Count);
     }
+
+    [McpServerTool(
+        Name = "add_stock",
+        Title = "Add to what's at home",
+        ReadOnly = false,
+        Destructive = false,
+        Idempotent = false,
+        OpenWorld = false,
+        UseStructuredContent = true)]
+    [Description("Adds some of a product to what the household has at home, in the product's usual place. Each call adds more.")]
+    [Authorize(Policy = McpPolicies.Write)]
+    public static async Task<StockChangeResult> AddStock(
+        IStockService stock,
+        IProductsService products,
+        McpChangeLog changes,
+        ClaimsPrincipal user,
+        [Description("The product's id, from search_products.")] Guid productId,
+        [Description("How much to add, in the unit search_products gives for it.")] decimal amount = 1,
+        [Description("The best-before date on it, as YYYY-MM-DD. If left out, it's worked out from how long the product usually keeps, when the household has set that.")] DateOnly? bestBefore = null,
+        CancellationToken cancellationToken = default)
+    {
+        ToolInput.Amount(amount);
+        var product = await products.GetByIdAsync(productId, cancellationToken) ?? throw new McpException(NoSuchProduct);
+
+        await stock.QuickAddAsync(
+            productId, amount, bestBefore?.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc), cancellationToken: CancellationToken.None);
+        await changes.RecordAsync(user, "add_stock", nameof(Product), productId);
+        return await ChangeAsync(stock, product);
+    }
+
+    [McpServerTool(
+        Name = "consume_stock",
+        Title = "Use up what's at home",
+        ReadOnly = false,
+        Destructive = true,
+        Idempotent = false,
+        OpenWorld = false,
+        UseStructuredContent = true)]
+    [Description("Takes some of a product out of what the household has at home, because it was used up or thrown away. What's open goes first, then what expires first. For a product with variants, it takes from any of them: give the variant's id to take from just that one. Each call takes more.")]
+    [Authorize(Policy = McpPolicies.Write)]
+    public static async Task<StockChangeResult> ConsumeStock(
+        IStockService stock,
+        IProductsService products,
+        McpChangeLog changes,
+        ClaimsPrincipal user,
+        [Description("The product's id, from search_products.")] Guid productId,
+        [Description("How much to take out, in the unit search_products gives for it. 1 if left out.")] decimal? amount = null,
+        [Description("Take out all of it, instead of an amount.")] bool all = false,
+        [Description("Whether it had spoiled, rather than been used.")] bool spoiled = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (all && amount is not null)
+        {
+            throw new McpException("Give either an amount or all, not both.");
+        }
+        var product = await products.GetByIdAsync(productId, cancellationToken) ?? throw new McpException(NoSuchProduct);
+
+        // An amount is taken from each variant in the variant's own unit, so it can't be in the product's
+        if (!all && (await EntriesAsync(stock, product, cancellationToken)).Any(e => e.QuantityUnitName != product.QuantityUnitStockName))
+        {
+            throw new McpException(
+                $"Some {product.Name} at home isn't counted in {product.QuantityUnitStockName}. Give the id of the variant to take from, which search_products lists. If it isn't one of the variants, it has to be used up in the app.");
+        }
+
+        try
+        {
+            await stock.QuickConsumeAsync(
+                new QuickConsumeRequest
+                {
+                    ProductId = productId, Amount = ToolInput.Amount(amount ?? 1), ConsumeAll = all, Spoiled = spoiled
+                },
+                cancellationToken: CancellationToken.None);
+        }
+        catch (EntityNotFoundException)
+        {
+            // The product is there, so what wasn't found is any of it at home
+            throw new McpException($"There's no {product.Name} at home.");
+        }
+        catch (InsufficientStockException ex)
+        {
+            throw new McpException(
+                $"There's only {ToolLimits.Tidy(ex.Available)} {product.QuantityUnitStockName} of {product.Name} at home, so nothing was taken out.");
+        }
+        await changes.RecordAsync(user, "consume_stock", nameof(Product), productId);
+        return await ChangeAsync(stock, product);
+    }
+
+    [McpServerTool(
+        Name = "mark_opened",
+        Title = "Mark a product opened",
+        ReadOnly = false,
+        Destructive = false,
+        Idempotent = false,
+        OpenWorld = false,
+        UseStructuredContent = true)]
+    [Description("Marks a product at home as opened: the one that expires first of those not open yet. Everything added to the household's stock together is opened together, and the answer says how much that was. It takes nothing out: use consume_stock for what has been used. Each call opens another.")]
+    [Authorize(Policy = McpPolicies.Write)]
+    public static async Task<OpenedResult> MarkOpened(
+        IStockService stock,
+        IProductsService products,
+        McpChangeLog changes,
+        ClaimsPrincipal user,
+        [Description("The product's id, from search_products.")] Guid productId,
+        CancellationToken cancellationToken = default)
+    {
+        var product = await products.GetByIdAsync(productId, cancellationToken) ?? throw new McpException(NoSuchProduct);
+
+        var entries = await EntriesAsync(stock, product, cancellationToken);
+        var entry = entries
+            .Where(e => !e.Open)
+            .OrderBy(e => e.BestBeforeDate ?? DateTime.MaxValue)
+            .ThenBy(e => e.PurchasedDate)
+            .FirstOrDefault()
+            ?? throw new McpException(entries.Count == 0
+                ? $"There's no {product.Name} at home."
+                : $"All the {product.Name} at home is already open.");
+
+        var opened = await stock.OpenUnusedAsync(entry.Id, CancellationToken.None);
+        await changes.RecordAsync(user, "mark_opened", nameof(Product), opened.ProductId);
+        return new OpenedResult(
+            opened.ProductId, opened.ProductName, ToolLimits.Tidy(opened.Amount), opened.QuantityUnitName,
+            opened.BestBeforeDate is { } bestBefore ? DateOnly.FromDateTime(bestBefore) : null, opened.LocationName);
+    }
+
+    /// <summary>What's at home of a product and its variants, which may hold all of it.</summary>
+    private static async Task<List<StockEntryDto>> EntriesAsync(
+        IStockService stock, ProductDto product, CancellationToken cancellationToken)
+    {
+        var entries = new List<StockEntryDto>();
+        foreach (var id in product.ChildProducts.Select(c => c.Id).Prepend(product.Id))
+        {
+            entries.AddRange(await stock.GetByProductAsync(id, cancellationToken));
+        }
+        return entries;
+    }
+
+    /// <summary>What's at home now, counted as search_products counts it.</summary>
+    private static async Task<StockChangeResult> ChangeAsync(IStockService stock, ProductDto product)
+    {
+        var inStock = product.ChildProducts.Count > 0
+            ? (await stock.GetOverviewItemAsync(product.Id, cancellationToken: CancellationToken.None))?.TotalAmount ?? 0
+            : (await stock.GetByProductAsync(product.Id, CancellationToken.None)).Sum(e => e.Amount);
+        return new StockChangeResult(product.Id, product.Name, ToolLimits.Tidy(inStock), product.QuantityUnitStockName);
+    }
 }
 
 public sealed record ProductSearchResult(
@@ -211,4 +360,18 @@ public sealed record ExpiringItemResult(
     string Unit,
     DateOnly BestBefore,
     [property: Description("Days from today to the best-before date. Below 0, the date has passed.")] int DaysLeft,
+    string? Location);
+
+public sealed record StockChangeResult(
+    Guid ProductId,
+    string Name,
+    [property: Description("How much is at home now, its variants included when their units convert.")] decimal InStock,
+    string Unit);
+
+public sealed record OpenedResult(
+    [property: Description("The product opened, which may be a variant of the one asked for.")] Guid ProductId,
+    string Name,
+    [property: Description("How much was opened.")] decimal Amount,
+    string Unit,
+    DateOnly? BestBefore,
     string? Location);

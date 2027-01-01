@@ -17,16 +17,19 @@ public class ChoreService : IChoreService
 {
     private readonly HomeManagementDbContext _context;
     private readonly ITenantProvider _tenantProvider;
+    private readonly IReminderSyncPushService _reminderSyncPush;
     private readonly ILogger<ChoreService> _logger;
     private readonly Dictionary<Guid, TimeZoneInfo> _timeZones = new();
 
     public ChoreService(
         HomeManagementDbContext context,
         ITenantProvider tenantProvider,
+        IReminderSyncPushService reminderSyncPush,
         ILogger<ChoreService> logger)
     {
         _context = context;
         _tenantProvider = tenantProvider;
+        _reminderSyncPush = reminderSyncPush;
         _logger = logger;
     }
 
@@ -64,6 +67,7 @@ public class ChoreService : IChoreService
         await _context.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation("Created chore: {Id} - {Name}", chore.Id, chore.Name);
+        RefreshReminders(chore.TenantId);
 
         var choreDto = ChoreMapper.ToDto(chore);
         ApplyNextDue(choreDto, await NextDueAsync(chore, null, cancellationToken));
@@ -127,28 +131,10 @@ public class ChoreService : IChoreService
                 .ToList();
         }
 
-        var memberNames = await GetMemberNamesAsync(chores, cancellationToken);
-
-        // Calculate next execution dates and overdue status
-        var summaries = new List<ChoreSummaryDto>();
-        foreach (var chore in chores)
+        var summaries = await SummarizeAsync(chores, cancellationToken);
+        if (filter?.IsOverdue is { } isOverdue)
         {
-            var lastExecution = await GetLastExecutionTimeAsync(chore.Id, cancellationToken);
-            var due = await NextDueAsync(chore, lastExecution, cancellationToken);
-
-            var summary = ChoreMapper.ToSummaryDto(chore);
-            ApplyMemberNames(summary, chore, memberNames);
-            summary.NextExecutionDate = due?.DueAtUtc;
-            summary.NextDueDate = due?.DueDate;
-            summary.IsOverdue = due?.IsOverdue(DateTime.UtcNow) ?? false;
-
-            // Apply overdue filter if specified
-            if (filter?.IsOverdue.HasValue == true && filter.IsOverdue.Value != summary.IsOverdue)
-            {
-                continue;
-            }
-
-            summaries.Add(summary);
+            summaries = summaries.Where(s => s.IsOverdue == isOverdue).ToList();
         }
 
         // Apply sorting
@@ -163,6 +149,35 @@ public class ChoreService : IChoreService
             _ => summaries.OrderBy(c => c.NextExecutionDate).ToList() // Default sort
         };
 
+        return summaries;
+    }
+
+    public async Task<ChoreSummaryDto?> GetSummaryAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        var chore = await _context.Chores
+            .Include(c => c.NextExecutionAssignedToUser)
+            .FirstOrDefaultAsync(c => c.Id == id, cancellationToken);
+        return chore == null ? null : (await SummarizeAsync([chore], cancellationToken)).Single();
+    }
+
+    /// <summary>The chores with their next due dates, whether they're overdue, and who they're for.</summary>
+    private async Task<List<ChoreSummaryDto>> SummarizeAsync(List<Chore> chores, CancellationToken cancellationToken)
+    {
+        var memberNames = await GetMemberNamesAsync(chores, cancellationToken);
+
+        var summaries = new List<ChoreSummaryDto>();
+        foreach (var chore in chores)
+        {
+            var lastExecution = await GetLastExecutionTimeAsync(chore.Id, cancellationToken);
+            var due = await NextDueAsync(chore, lastExecution, cancellationToken);
+
+            var summary = ChoreMapper.ToSummaryDto(chore);
+            ApplyMemberNames(summary, chore, memberNames);
+            summary.NextExecutionDate = due?.DueAtUtc;
+            summary.NextDueDate = due?.DueDate;
+            summary.IsOverdue = due?.IsOverdue(DateTime.UtcNow) ?? false;
+            summaries.Add(summary);
+        }
         return summaries;
     }
 
@@ -214,6 +229,7 @@ public class ChoreService : IChoreService
         await _context.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation("Updated chore: {Id} - {Name}", id, request.Name);
+        RefreshReminders(chore.TenantId);
 
         // Reload and calculate next execution date
         chore = await _context.Chores
@@ -244,6 +260,7 @@ public class ChoreService : IChoreService
         await _context.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation("Deleted chore: {Id}", id);
+        RefreshReminders(chore.TenantId);
     }
 
     // Execution
@@ -305,6 +322,7 @@ public class ChoreService : IChoreService
         await _context.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation("Executed chore: {ChoreId}, Log: {LogId}", choreId, log.Id);
+        RefreshReminders(chore.TenantId);
 
         // Reload with navigation properties
         log = await _context.ChoresLog
@@ -340,6 +358,7 @@ public class ChoreService : IChoreService
         await _context.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation("Undone chore execution: {LogId}", logId);
+        RefreshReminders(log.TenantId);
     }
 
     public async Task SkipChoreAsync(
@@ -389,6 +408,7 @@ public class ChoreService : IChoreService
         await _context.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation("Skipped chore: {ChoreId}", choreId);
+        RefreshReminders(chore.TenantId);
     }
 
     // Scheduling & querying
@@ -523,6 +543,13 @@ public class ChoreService : IChoreService
     }
 
     // Private helper methods
+
+    /// <summary>
+    /// A chore's due date is a reminder devices schedule for themselves, so every change that can
+    /// move it tells them to refresh (cloud: silent push; self-hosted: no-op). Not awaited: the
+    /// change is saved, and doesn't wait on push delivery.
+    /// </summary>
+    private void RefreshReminders(Guid tenantId) => _ = _reminderSyncPush.NotifyRemindersChangedAsync(tenantId);
 
     /// <summary>
     /// The latest occurrence the schedule moves on from, done or skipped. See

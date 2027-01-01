@@ -16,6 +16,7 @@ public class CalendarEventService : ICalendarEventService
 {
     private readonly HomeManagementDbContext _context;
     private readonly IFileUrlService _fileUrlService;
+    private readonly IReminderSyncPushService _reminderSyncPush;
     private readonly ILogger<CalendarEventService> _logger;
     private readonly TimeProvider _time;
 
@@ -23,19 +24,22 @@ public class CalendarEventService : ICalendarEventService
     public CalendarEventService(
         HomeManagementDbContext context,
         IFileUrlService fileUrlService,
+        IReminderSyncPushService reminderSyncPush,
         ILogger<CalendarEventService> logger)
-        : this(context, fileUrlService, logger, TimeProvider.System)
+        : this(context, fileUrlService, reminderSyncPush, logger, TimeProvider.System)
     {
     }
 
     public CalendarEventService(
         HomeManagementDbContext context,
         IFileUrlService fileUrlService,
+        IReminderSyncPushService reminderSyncPush,
         ILogger<CalendarEventService> logger,
         TimeProvider time)
     {
         _context = context;
         _fileUrlService = fileUrlService;
+        _reminderSyncPush = reminderSyncPush;
         _logger = logger;
         _time = time;
     }
@@ -168,6 +172,7 @@ public class CalendarEventService : ICalendarEventService
         await _context.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation("Calendar event created: {Id}", evt.Id);
+        RefreshReminders(evt.TenantId);
 
         return (await GetCalendarEventAsync(evt.Id, cancellationToken))!;
     }
@@ -215,6 +220,7 @@ public class CalendarEventService : ICalendarEventService
         await _context.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation("Calendar event updated: {Id}", eventId);
+        RefreshReminders(evt.TenantId);
 
         return (await GetCalendarEventAsync(eventId, cancellationToken))!;
     }
@@ -274,7 +280,15 @@ public class CalendarEventService : ICalendarEventService
         await _context.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation("Calendar event deleted: {Id}", eventId);
+        RefreshReminders(evt.TenantId);
     }
+
+    /// <summary>
+    /// Devices schedule event reminders for themselves, so a change to an event tells them to refresh
+    /// (cloud: silent push; self-hosted: no-op). Not awaited: the change is saved, and doesn't wait
+    /// on push delivery.
+    /// </summary>
+    private void RefreshReminders(Guid tenantId) => _ = _reminderSyncPush.NotifyRemindersChangedAsync(tenantId);
 
     public Task<List<CalendarOccurrenceDto>> GetUpcomingEventsAsync(
         int days = 7,

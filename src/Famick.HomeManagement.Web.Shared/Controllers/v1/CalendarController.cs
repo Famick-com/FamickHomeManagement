@@ -132,9 +132,6 @@ public class CalendarController : ApiControllerBase
         var calendarEvent = await _calendarEventService.CreateCalendarEventAsync(
             request, userId.Value, cancellationToken);
 
-        // Nudge devices to refresh their locally-scheduled reminders (cloud: silent push; self-hosted: no-op).
-        _ = _reminderSyncPush.NotifyRemindersChangedAsync(TenantId);
-
         return CreatedAtAction(nameof(GetEvent), new { id = calendarEvent.Id }, calendarEvent);
     }
 
@@ -160,8 +157,6 @@ public class CalendarController : ApiControllerBase
             id, TenantId, request.EditScope);
 
         var calendarEvent = await _calendarEventService.UpdateCalendarEventAsync(id, request, cancellationToken);
-
-        _ = _reminderSyncPush.NotifyRemindersChangedAsync(TenantId);
 
         return ApiResponse(calendarEvent);
     }
@@ -190,8 +185,6 @@ public class CalendarController : ApiControllerBase
             id, TenantId, request.EditScope);
 
         await _calendarEventService.DeleteCalendarEventAsync(id, request, cancellationToken);
-
-        _ = _reminderSyncPush.NotifyRemindersChangedAsync(TenantId);
 
         return NoContent();
     }

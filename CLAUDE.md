@@ -343,6 +343,9 @@ Each deployment model handles authentication differently:
   `McpPolicies.Write` and is registered by name in `AddMcp`. Read tools answer with short records of their own
   rather than the API's DTOs, in the household's dates and times, and say how many results were left out. A member's
   subscribed calendars go only to that member's own assistant (`GetUpcomingEventsForMemberAsync`).
+  Write tools check input with the API's own validators (`ToolInput`) and call the services
+  the controllers call, so a side effect a change needs (such as the reminder push) belongs in the service. Each
+  records what it changed through `McpChangeLog`: ids only, in `mcp_changes`, cleared after 90 days when the household's next change is recorded. No tool deletes anything.
   A host must wire everything listed on `Famick.HomeManagement.Mcp.StartupExtensions`. Off unless the `mcp_server_enabled` flag is on.
 
 **OAuth server for assistants** (`AddOAuthServer`, in `Web.Shared/OAuth`): OpenIddict 7, off unless

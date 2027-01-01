@@ -43,7 +43,7 @@ public class ChoreServiceAssignmentUsersTests : IDisposable
         _dave = AddUser(TenantId, active: false);
         _stranger = AddUser(OtherTenantId, active: true);
         _db.SaveChanges();
-        _service = new ChoreService(_db, tenantProvider, NullLogger<ChoreService>.Instance);
+        _service = new ChoreService(_db, tenantProvider, Mock.Of<IReminderSyncPushService>(), NullLogger<ChoreService>.Instance);
     }
 
     public void Dispose() => _db.Dispose();
@@ -306,7 +306,7 @@ public class ChoreServiceAssignmentUsersTests : IDisposable
         var otherNeighbour = AddUser(OtherTenantId, active: true);
         await _db.SaveChangesAsync();
         await using var anyHousehold = new HomeManagementDbContext(_options, Mock.Of<ITenantProvider>(p => p.TenantId == null));
-        var service = new ChoreService(anyHousehold, Mock.Of<ITenantProvider>(p => p.TenantId == null), NullLogger<ChoreService>.Instance);
+        var service = new ChoreService(anyHousehold, Mock.Of<ITenantProvider>(p => p.TenantId == null), Mock.Of<IReminderSyncPushService>(), NullLogger<ChoreService>.Instance);
         var edit = (Guid user) => service.UpdateAsync(chore.Id, new UpdateChoreRequest
         {
             Name = "Dishes", PeriodType = "daily", AssignmentType = "round-robin", AssignmentConfig = Rotation(_stranger, user)
@@ -327,7 +327,7 @@ public class ChoreServiceAssignmentUsersTests : IDisposable
     public async Task Without_a_household_on_the_request_a_new_chore_cannot_be_assigned()
     {
         await using var anyHousehold = new HomeManagementDbContext(_options, Mock.Of<ITenantProvider>(p => p.TenantId == null));
-        var service = new ChoreService(anyHousehold, Mock.Of<ITenantProvider>(p => p.TenantId == null), NullLogger<ChoreService>.Instance);
+        var service = new ChoreService(anyHousehold, Mock.Of<ITenantProvider>(p => p.TenantId == null), Mock.Of<IReminderSyncPushService>(), NullLogger<ChoreService>.Instance);
 
         var act = () => service.CreateAsync(new CreateChoreRequest
         {

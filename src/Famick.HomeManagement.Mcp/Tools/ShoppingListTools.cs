@@ -1,5 +1,9 @@
 using System.ComponentModel;
+using System.Security.Claims;
+using Famick.HomeManagement.Core.DTOs.ShoppingLists;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Domain.Entities;
+using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
@@ -50,12 +54,88 @@ public class ShoppingListTools
                 .OrderBy(i => i.IsPurchased)
                 .ThenBy(i => i.ProductName ?? i.Note, StringComparer.OrdinalIgnoreCase)
                 .Take(ToolLimits.MaxResults)
-                .Select(i => new ShoppingListItemResult(
-                    i.Id, i.ProductName, ToolLimits.Tidy(i.Amount),
-                    i.IsPurchased ? 0 : ToolLimits.Tidy(Math.Max(i.Amount - i.PurchasedQuantity - i.ChildPurchasedQuantity, 0)), i.QuantityUnitName, i.Note, i.Aisle, i.IsPurchased))
+                .Select(ToResult)
                 .ToList(),
             list.Items.Count);
     }
+
+    [McpServerTool(
+        Name = "add_to_shopping_list",
+        Title = "Add to a shopping list",
+        ReadOnly = false,
+        Destructive = false,
+        Idempotent = false,
+        OpenWorld = false,
+        UseStructuredContent = true)]
+    [Description("Adds one thing to buy to a shopping list. Each call adds another line, even for something already on the list, so check get_shopping_list first if it may be there. A name that matches none of the household's products adds it as a new product.")]
+    [Authorize(Policy = McpPolicies.Write)]
+    public static async Task<ShoppingListItemResult> AddToShoppingList(
+        IShoppingListService shoppingLists,
+        IProductsService products,
+        IValidator<AddToShoppingListRequest> validator,
+        McpChangeLog changes,
+        ClaimsPrincipal user,
+        [Description("The list's id, from get_shopping_lists.")] Guid shoppingListId,
+        [Description("What to buy, such as \"Oat milk\". Leave it out when giving a productId.")] string? name = null,
+        [Description("The id of one of the household's products, from search_products, instead of a name.")] Guid? productId = null,
+        [Description("How much to buy.")] decimal amount = 1,
+        [Description("A note for whoever shops, such as a brand or size.")] string? note = null,
+        CancellationToken cancellationToken = default)
+    {
+        var product = ToolInput.Text(name, "name", 200);
+        if (product is null == productId is null)
+        {
+            throw new McpException("Give either a name or a productId.");
+        }
+
+        var request = new AddToShoppingListRequest
+        {
+            ShoppingListId = shoppingListId,
+            ProductId = productId,
+            ProductName = product,
+            Amount = ToolInput.Amount(amount),
+            Note = ToolInput.Text(note, "note", 500)
+        };
+        await ToolInput.CheckAsync(validator, request, cancellationToken);
+        if (productId is { } id && await products.GetByIdAsync(id, cancellationToken) is null)
+        {
+            throw new McpException(StockTools.NoSuchProduct);
+        }
+
+        var item = await shoppingLists.QuickAddItemAsync(request, CancellationToken.None);
+        await changes.RecordAsync(user, "add_to_shopping_list", nameof(ShoppingListItem), item.Id);
+        return ToResult(item);
+    }
+
+    [McpServerTool(
+        Name = "check_off_shopping_item",
+        Title = "Check off a shopping list item",
+        ReadOnly = false,
+        Destructive = false,
+        Idempotent = true,
+        OpenWorld = false,
+        UseStructuredContent = true)]
+    [Description("Checks an item off a shopping list, or puts it back. It stays on the list. This doesn't add it to what's at home: use add_stock for that.")]
+    [Authorize(Policy = McpPolicies.Write)]
+    public static async Task<ShoppingListItemResult> CheckOffShoppingItem(
+        IShoppingListService shoppingLists,
+        McpChangeLog changes,
+        ClaimsPrincipal user,
+        [Description("The item's id, from get_shopping_list.")] Guid itemId,
+        [Description("Set to false to put back an item that was checked off.")] bool checkedOff = true)
+    {
+        var (item, changed) = await shoppingLists.SetPurchasedAsync(itemId, checkedOff, CancellationToken.None);
+        if (changed)
+        {
+            await changes.RecordAsync(user, "check_off_shopping_item", nameof(ShoppingListItem), item.Id);
+        }
+        return ToResult(item);
+    }
+
+    private static ShoppingListItemResult ToResult(ShoppingListItemDto i) => new(
+        i.Id, i.ProductName, ToolLimits.Tidy(i.Amount),
+        i.IsPurchased ? 0 : ToolLimits.Tidy(Math.Max(i.Amount - i.PurchasedQuantity - i.ChildPurchasedQuantity, 0)),
+        i.QuantityUnitName, i.Note, i.Aisle, i.IsPurchased);
 }
 
 public sealed record ShoppingListsResult(IReadOnlyList<ShoppingListResult> ShoppingLists);

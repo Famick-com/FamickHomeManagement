@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using Famick.HomeManagement.Core.DTOs.Mcp;
 using Famick.HomeManagement.Core.Interfaces;
+using Famick.HomeManagement.Core.Validators.Calendar;
 using Famick.HomeManagement.Domain.Entities;
 using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.FeatureFlags;
@@ -21,6 +22,7 @@ using Famick.HomeManagement.TestSupport.Containers;
 using Famick.HomeManagement.Web.Shared;
 using Famick.HomeManagement.Web.Shared.Authentication;
 using Famick.HomeManagement.Web.Shared.Middleware;
+using FluentValidation;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
@@ -54,8 +56,10 @@ internal sealed class McpTestHost : IAsyncDisposable
 
     private readonly IHost _host;
 
-    private McpTestHost(IHost host, LogSink logs, Mock<IAccountDeletionService> deletions)
+    private McpTestHost(
+        IHost host, LogSink logs, Mock<IAccountDeletionService> deletions, Mock<IReminderSyncPushService> reminders)
     {
+        Reminders = reminders;
         _host = host;
         Logs = logs;
         Deletions = deletions;
@@ -64,6 +68,9 @@ internal sealed class McpTestHost : IAsyncDisposable
     public LogSink Logs { get; }
 
     public Mock<IAccountDeletionService> Deletions { get; }
+
+    /// <summary>What tells the household's devices to refresh their reminders.</summary>
+    public Mock<IReminderSyncPushService> Reminders { get; }
 
     /// <param name="fixture">The database behind the host.</param>
     /// <param name="cloud">Many households, each with a plan. Otherwise self-hosted.</param>
@@ -86,6 +93,7 @@ internal sealed class McpTestHost : IAsyncDisposable
         }).Build();
         var logs = new LogSink();
         var deletions = new Mock<IAccountDeletionService>();
+        var reminders = new Mock<IReminderSyncPushService>();
         Func<HttpContext, string?> selectMcp = selectScheme ? McpEndpointAuthenticationExtensions.SelectScheme : _ => null;
 
         var host = await new HostBuilder()
@@ -105,9 +113,10 @@ internal sealed class McpTestHost : IAsyncDisposable
                     services.AddScoped<IShoppingListService>(sp => new ShoppingListService(
                         sp.GetRequiredService<HomeManagementDbContext>(), NullLogger<ShoppingListService>.Instance,
                         Mock.Of<IStoreIntegrationService>(), Mock.Of<IPluginLoader>(), Mock.Of<IStockService>(),
-                        Mock.Of<ITodoItemService>(), Mock.Of<IProductsService>(), Mock.Of<IFileUrlService>(),
+                        Mock.Of<ITodoItemService>(), sp.GetRequiredService<IProductsService>(), Mock.Of<IFileUrlService>(),
                         Mock.Of<ICatalogChildProductService>()));
                     AddToolServices(services);
+                    services.AddSingleton(reminders.Object);
                     services.AddSingleton(Mock.Of<IHouseholdDeviceService>());
                     services.AddSingleton(Mock.Of<IJwtMinIatService>());
                     services.AddSingleton(deletions.Object);
@@ -177,10 +186,10 @@ internal sealed class McpTestHost : IAsyncDisposable
                     });
                 }))
             .StartAsync();
-        return new McpTestHost(host, logs, deletions);
+        return new McpTestHost(host, logs, deletions, reminders);
     }
 
-    /// <summary>What the read tools use, with everything beyond the database left out.</summary>
+    /// <summary>What the tools use, with everything beyond the database left out.</summary>
     private static void AddToolServices(IServiceCollection services)
     {
         services.AddSingleton(Mock.Of<IFileStorageService>());
@@ -198,8 +207,10 @@ internal sealed class McpTestHost : IAsyncDisposable
         services.AddScoped<ITodoItemService, TodoItemService>();
         services.AddScoped<ICalendarEventService, CalendarEventService>();
         services.AddScoped<IMealTypeService, MealTypeService>();
+        services.AddScoped<IMealService, MealService>();
         services.AddScoped<IMealPlanService, MealPlanService>();
         services.AddScoped<IRecipeService, RecipeService>();
+        services.AddValidatorsFromAssemblyContaining<CreateCalendarEventRequestValidator>();
     }
 
     public HttpClient Client(string? bearer = null)
@@ -230,6 +241,15 @@ internal sealed class McpTestHost : IAsyncDisposable
         return result.TryGetProperty("structuredContent", out var content) && !IsError(result)
             ? content
             : throw new InvalidOperationException(result.ToString());
+    }
+
+    /// <summary>What a tool said when it refused, which it's expected to.</summary>
+    public async Task<string> RefusalAsync(string bearer, string tool, object? arguments = null)
+    {
+        var result = (await MessageAsync(await CallAsync(bearer, tool, arguments))).GetProperty("result");
+        return IsError(result)
+            ? result.GetProperty("content")[0].GetProperty("text").GetString()!
+            : throw new InvalidOperationException("It wasn't refused: " + result);
     }
 
     public static bool IsError(JsonElement result) => result.TryGetProperty("isError", out var error) && error.GetBoolean();
@@ -282,7 +302,7 @@ internal sealed class McpTestHost : IAsyncDisposable
 
 internal enum GatePlacement { AfterAuthentication, BeforeAuthentication, Missing }
 
-/// <summary>Stands in for the tools that make changes, which come later.</summary>
+/// <summary>A tool that needs to write, and changes nothing.</summary>
 [McpServerToolType]
 public class ProbeTools
 {
@@ -376,4 +396,57 @@ internal sealed class McpSeed(PostgresContainerFixture fixture)
         await change(db);
         await db.SaveChangesAsync();
     }
+}
+
+/// <summary>A pantry to put products in.</summary>
+internal sealed class Shelf
+{
+    private readonly HomeManagementDbContext _db;
+    private readonly Guid _tenantId;
+    private readonly Location _location;
+    private readonly QuantityUnit _unit;
+
+    public Shelf(HomeManagementDbContext db, Guid tenantId)
+    {
+        _db = db;
+        _tenantId = tenantId;
+        _location = new Location { Id = Guid.NewGuid(), TenantId = tenantId, Name = "Pantry" };
+        _unit = new QuantityUnit { Id = Guid.NewGuid(), TenantId = tenantId, Name = "Piece", NamePlural = "Pieces" };
+        db.AddRange(_location, _unit);
+    }
+
+    public Product Product(string name, decimal minimum = 0, Product? parent = null, string? unit = null)
+    {
+        var countedIn = _unit;
+        if (unit is not null)
+        {
+            countedIn = new QuantityUnit { Id = Guid.NewGuid(), TenantId = _tenantId, Name = unit, NamePlural = unit + "s" };
+            _db.Add(countedIn);
+        }
+        var product = new Product
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantId,
+            Name = name,
+            LocationId = _location.Id,
+            QuantityUnitIdPurchase = countedIn.Id,
+            QuantityUnitIdStock = countedIn.Id,
+            MinStockAmount = minimum,
+            ParentProductId = parent?.Id
+        };
+        _db.Products.Add(product);
+        return product;
+    }
+
+    public void Stock(Product product, decimal amount, DateOnly? bestBefore = null) => _db.Stock.Add(new StockEntry
+    {
+        Id = Guid.NewGuid(),
+        TenantId = _tenantId,
+        ProductId = product.Id,
+        Amount = amount,
+        LocationId = _location.Id,
+        StockId = Guid.NewGuid().ToString(),
+        PurchasedDate = DateTime.UtcNow,
+        BestBeforeDate = bestBefore?.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc)
+    });
 }

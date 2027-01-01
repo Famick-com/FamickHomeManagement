@@ -332,13 +332,27 @@ public class StockService : IStockService
             ?? throw new InvalidOperationException("Failed to retrieve updated stock entry");
     }
 
-    public async Task<StockEntryDto> OpenProductAsync(Guid id, OpenProductRequest request, CancellationToken cancellationToken = default)
+    public Task<StockEntryDto> OpenProductAsync(Guid id, OpenProductRequest request, CancellationToken cancellationToken = default) =>
+        OpenAsync(id, request.TrackingMode, request.RemainingAmount, cancellationToken);
+
+    public Task<StockEntryDto> OpenUnusedAsync(Guid id, CancellationToken cancellationToken = default) =>
+        OpenAsync(id, OpenTrackingMode.Count, null, cancellationToken);
+
+    /// <param name="remainingAmount">What's left after opening, or null to leave the amount as it is.</param>
+    private async Task<StockEntryDto> OpenAsync(
+        Guid id, OpenTrackingMode trackingMode, decimal? remainingAmount, CancellationToken cancellationToken)
     {
         var entry = await _context.Stock
             .Include(s => s.Product)
             .FirstOrDefaultAsync(s => s.Id == id, cancellationToken);
 
-        if (entry == null)
+        if (entry != null && remainingAmount == null)
+        {
+            // An entry this request already read keeps the values it had then
+            await _context.Entry(entry).ReloadAsync(cancellationToken);
+        }
+
+        if (entry == null || _context.Entry(entry).State == EntityState.Detached)
         {
             throw new EntityNotFoundException(nameof(StockEntry), id);
         }
@@ -352,12 +366,12 @@ public class StockService : IStockService
         entry.OriginalAmount = entry.Amount;
         entry.Open = true;
         entry.OpenedDate = DateTime.UtcNow;
-        entry.OpenTrackingMode = request.TrackingMode;
-        entry.Amount = request.RemainingAmount;
+        entry.OpenTrackingMode = trackingMode;
+        entry.Amount = remainingAmount ?? entry.Amount;
         entry.UpdatedAt = DateTime.UtcNow;
 
         // Create log entry
-        var log = CreateStockLog(entry, "product-opened", request.RemainingAmount);
+        var log = CreateStockLog(entry, "product-opened", entry.Amount);
         _context.StockLog.Add(log);
 
         await _context.SaveChangesAsync(cancellationToken);
