@@ -27,6 +27,9 @@ public class McpAccessTokenDto
     /// </summary>
     public bool AllowWrite { get; set; }
 
+    /// <summary>Whether it was allowed to make changes but can't now, because its member is a Viewer.</summary>
+    public bool WriteBlockedByRole { get; set; }
+
     public DateTime CreatedAt { get; set; }
 
     /// <summary>To within a few minutes. Null until the token is first used.</summary>

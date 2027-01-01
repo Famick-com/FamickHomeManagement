@@ -7,6 +7,7 @@
 @inject HttpClient Http
 @inject PlatformState PlatformState
 @inject SubscriptionStateProvider SubscriptionState
+@using Famick.HomeManagement.Core.DTOs.Mcp
 @using Famick.HomeManagement.Core.DTOs.Tenant
 @using Famick.HomeManagement.Core.Platform
 @using Famick.HomeManagement.UI.Components.Calendar
@@ -238,6 +239,31 @@
     </MudCard>
 </a>
 
+@* AI assistants - while the server has them switched on *@
+@if (_assistantsEnabled)
+{
+    <MudText Typo="Typo.h5" Class="mb-3">@L["assistants.title"]</MudText>
+    @* A real link, so the card can be reached and opened from the keyboard. *@
+    <a class="card-link mb-6"
+       href="@Famick.HomeManagement.UI.NavigationManagerExtensions.ToNavTarget(AiAssistants.Route)">
+        <MudCard Outlined="true">
+            <MudCardContent>
+                <div class="d-flex align-center gap-4">
+                    <MudIcon Icon="@Icons.Material.Filled.AutoAwesome" Size="Size.Large" Color="Color.Primary" />
+                    <div>
+                        <MudText Typo="Typo.subtitle1">@L["assistants.title"]</MudText>
+                        <MudText Typo="Typo.body2" Color="Color.Secondary">
+                            @L["assistants.description"]
+                        </MudText>
+                    </div>
+                    <MudSpacer />
+                    <MudIcon Icon="@Icons.Material.Filled.ChevronRight" />
+                </div>
+            </MudCardContent>
+        </MudCard>
+    </a>
+}
+
 @* Household Settings section *@
 <MudText Typo="Typo.h5" Class="mb-3">@L["settings.household.title"]</MudText>
 <div class="mb-6">
@@ -343,6 +369,7 @@
 
 @code {
     private bool _mobileAppSetupEnabled = false;
+    private bool _assistantsEnabled;
     // Nullable on purpose: null means "platform not resolved yet". Blazor
     // renders once while OnInitializedAsync is still pending, and a plain
     // false would flash the server-scoped sections on a multi-tenant server.
@@ -392,6 +419,16 @@
             {
                 _mobileAppSetupEnabled = false;
             }
+        }
+
+        try
+        {
+            var setup = await ApiClient.GetAsync<McpSetupDto>(AiAssistants.SetupEndpoint);
+            _assistantsEnabled = setup.Data?.Enabled ?? false;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            // Left out: the page would only say the same
         }
 
         // Load tenant timezone

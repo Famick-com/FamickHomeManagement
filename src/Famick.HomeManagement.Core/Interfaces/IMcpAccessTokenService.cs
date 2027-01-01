@@ -30,6 +30,13 @@ public interface IMcpAccessTokenService
     Task<bool> RevokeAsync(Guid id, bool anyMember, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// The latest changes made with one of the current member's tokens or connections or, with
+    /// <paramref name="anyMember"/>, any in the household, newest first. Null when there is no such
+    /// token or connection.
+    /// </summary>
+    Task<List<McpChangeDto>?> ListChangesAsync(Guid id, bool anyMember, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Looks up the token, or null when it is unknown, revoked or expired. Says nothing about
     /// whether its member may still use the endpoint: that is <see cref="IMcpAccessPolicy"/>.
     /// </summary>

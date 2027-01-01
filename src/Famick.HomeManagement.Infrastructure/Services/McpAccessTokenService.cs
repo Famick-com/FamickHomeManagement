@@ -5,6 +5,7 @@ using Famick.HomeManagement.Core.Configuration;
 using Famick.HomeManagement.Core.DTOs.Mcp;
 using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.Domain.Entities;
+using Famick.HomeManagement.Domain.Enums;
 using Famick.HomeManagement.Infrastructure.Data;
 using Famick.HomeManagement.Infrastructure.OAuth;
 using Microsoft.EntityFrameworkCore;
@@ -35,6 +36,9 @@ public class McpAccessTokenService : IMcpAccessTokenService
 
     public const int DefaultExpiryDays = 90;
     public const int MaxExpiryDays = 365;
+
+    /// <summary>How many changes a list of recent ones holds.</summary>
+    public const int RecentChanges = 20;
 
     /// <summary>
     /// Writing the last-used time on every request would turn each read into a write. Within this
@@ -195,6 +199,79 @@ public class McpAccessTokenService : IMcpAccessTokenService
         return true;
     }
 
+    public async Task<List<McpChangeDto>?> ListChangesAsync(
+        Guid id, bool anyMember, CancellationToken cancellationToken = default)
+    {
+        var (tenantId, userId) = CurrentMember();
+        var known = await _context.McpAccessTokens.AnyAsync(
+                t => t.Id == id && t.TenantId == tenantId && t.RevokedAt == null && (anyMember || t.UserId == userId),
+                cancellationToken)
+            || await _context.OAuthConnections.AnyAsync(
+                c => c.Id == id && c.TenantId == tenantId && c.Status == OpenIddictConstants.Statuses.Valid
+                    && (anyMember || c.UserId == userId), cancellationToken);
+        if (!known)
+        {
+            return null;
+        }
+
+        var changes = await _context.McpChanges
+            .AsNoTracking()
+            .Where(c => c.TenantId == tenantId && c.CredentialId == id)
+            .OrderByDescending(c => c.CreatedAt)
+            .Take(RecentChanges)
+            .ToListAsync(cancellationToken);
+        var names = await RecordNamesAsync(changes, tenantId, cancellationToken);
+        return changes.Select(c => new McpChangeDto
+        {
+            Id = c.Id,
+            Tool = c.Tool,
+            RecordName = names.GetValueOrDefault(c.RecordId),
+            CreatedAt = c.CreatedAt
+        }).ToList();
+    }
+
+    /// <summary>What the records changed are called now, leaving out any that are gone.</summary>
+    private async Task<Dictionary<Guid, string?>> RecordNamesAsync(
+        List<McpChange> changes, Guid tenantId, CancellationToken cancellationToken)
+    {
+        var names = new Dictionary<Guid, string?>();
+        foreach (var kind in changes.GroupBy(c => c.RecordType))
+        {
+            var ids = kind.Select(c => c.RecordId).Distinct().ToList();
+            var query = kind.Key switch
+            {
+                nameof(Chore) => _context.Chores
+                    .Where(r => ids.Contains(r.Id) && r.TenantId == tenantId)
+                    .Select(r => new { r.Id, Name = (string?)r.Name }),
+                nameof(Product) => _context.Products
+                    .Where(r => ids.Contains(r.Id) && r.TenantId == tenantId)
+                    .Select(r => new { r.Id, Name = (string?)r.Name }),
+                nameof(ShoppingListItem) => _context.ShoppingListItems
+                    .Where(r => ids.Contains(r.Id) && r.TenantId == tenantId)
+                    .Select(r => new { r.Id, Name = r.ProductName ?? (r.Product != null ? r.Product.Name : r.Note) }),
+                nameof(TodoItem) => _context.TodoItems
+                    .Where(r => ids.Contains(r.Id) && r.TenantId == tenantId)
+                    .Select(r => new { r.Id, Name = string.IsNullOrWhiteSpace(r.Description) ? r.Reason : r.Description }),
+                nameof(MealPlanEntry) => _context.MealPlanEntries
+                    .Where(r => ids.Contains(r.Id) && r.MealPlan.TenantId == tenantId)
+                    .Select(r => new { r.Id, Name = r.Meal != null ? r.Meal.Name : r.InlineNote }),
+                nameof(CalendarEvent) => _context.CalendarEvents
+                    .Where(r => ids.Contains(r.Id) && r.TenantId == tenantId)
+                    .Select(r => new { r.Id, Name = (string?)r.Title }),
+                _ => null
+            };
+            if (query is null)
+            {
+                continue;
+            }
+            foreach (var record in await query.ToListAsync(cancellationToken))
+            {
+                names[record.Id] = record.Name;
+            }
+        }
+        return names;
+    }
+
     public async Task<McpTokenIdentity?> FindAsync(string token, CancellationToken cancellationToken = default)
     {
         // Anything that could not have been issued is refused before it costs a lookup
@@ -276,6 +353,7 @@ public class McpAccessTokenService : IMcpAccessTokenService
         var tokens = await _context.McpAccessTokens
             .AsNoTracking()
             .Include(t => t.User)
+            .ThenInclude(u => u.UserRoles)
             .Where(t => t.TenantId == tenantId && t.RevokedAt == null)
             .Where(which)
             .OrderByDescending(t => t.CreatedAt)
@@ -288,6 +366,7 @@ public class McpAccessTokenService : IMcpAccessTokenService
             UserId = t.UserId,
             UserName = $"{t.User.FirstName} {t.User.LastName}".Trim(),
             AllowWrite = t.AllowWrite,
+            WriteBlockedByRole = t.AllowWrite && !t.User.UserRoles.Any(r => r.Role is Role.Editor or Role.Admin),
             CreatedAt = t.CreatedAt,
             LastUsedAt = t.LastUsedAt,
             ExpiresAt = t.ExpiresAt,
@@ -314,6 +393,7 @@ public class McpAccessTokenService : IMcpAccessTokenService
                 c.UserId,
                 c.User!.FirstName,
                 c.User.LastName,
+                MemberMayWrite = c.User.UserRoles.Any(r => r.Role == Role.Editor || r.Role == Role.Admin),
                 c.Scopes,
                 c.CreatedAt,
                 c.LastUsedAt,
@@ -331,12 +411,16 @@ public class McpAccessTokenService : IMcpAccessTokenService
             Name = c.Client ?? string.Empty,
             UserId = c.UserId,
             UserName = $"{c.FirstName} {c.LastName}".Trim(),
-            AllowWrite = JsonSerializer.Deserialize<string[]>(c.Scopes ?? "[]")!.Contains(McpScopes.Write),
+            AllowWrite = MayWrite(c.Scopes),
+            WriteBlockedByRole = MayWrite(c.Scopes) && !c.MemberMayWrite,
             CreatedAt = c.CreatedAt,
             LastUsedAt = c.LastUsedAt,
             ExpiresAt = c.ExpiresAt
         }).ToList();
     }
+
+    private static bool MayWrite(string? scopes) =>
+        JsonSerializer.Deserialize<string[]>(scopes ?? "[]")!.Contains(McpScopes.Write);
 
     private static List<McpAccessTokenDto> NewestFirst(
         IEnumerable<McpAccessTokenDto> tokens, IEnumerable<McpAccessTokenDto> connections) =>

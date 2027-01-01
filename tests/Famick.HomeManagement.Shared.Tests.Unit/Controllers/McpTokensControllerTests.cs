@@ -4,6 +4,7 @@ using Famick.HomeManagement.Core.Interfaces;
 using Famick.HomeManagement.FeatureFlags;
 using Famick.HomeManagement.Web.Shared.Authorization;
 using Famick.HomeManagement.Web.Shared.Controllers.v1;
+using Famick.HomeManagement.Web.Shared.OAuth;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -19,6 +20,9 @@ public class McpTokensControllerTests
 {
     private readonly Mock<IMcpAccessTokenService> _tokens = new();
     private readonly Mock<IFeatureFlagService> _flags = new();
+    private readonly Mock<IMcpAccessPolicy> _policy = new();
+    private readonly Guid _userId = Guid.NewGuid();
+    private readonly Guid _tenantId = Guid.NewGuid();
 
     public McpTokensControllerTests()
     {
@@ -80,8 +84,61 @@ public class McpTokensControllerTests
             .IsDefined(typeof(StepUpAttribute), inherit: true).Should().BeTrue();
     }
 
-    private McpTokensController Controller(string role) =>
-        new(_tokens.Object, _flags.Object, Mock.Of<ITenantProvider>(), NullLogger<McpTokensController>.Instance)
+    [Theory]
+    [InlineData(McpAccessStatus.Allowed, true, true, true)]
+    [InlineData(McpAccessStatus.Allowed, false, true, false)]
+    [InlineData(McpAccessStatus.PlanNotIncluded, false, false, false)]
+    public async Task Setup_says_what_the_caller_can_connect(McpAccessStatus status, bool canWrite, bool planIncluded, bool mayAllowWrite)
+    {
+        _policy.Setup(p => p.CheckAsync(_userId, _tenantId, true, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new McpAccess(status, canWrite));
+
+        var setup = await SetupAsync(Controller("Editor", OAuthServerAddress.From("https://home.example.com", out _)));
+
+        setup.Should().BeEquivalentTo(new McpSetupDto
+        {
+            Enabled = true, PlanIncluded = planIncluded, MayAllowWrite = mayAllowWrite, PublicAddress = "https://home.example.com/mcp"
+        });
+    }
+
+    [Fact]
+    public async Task Setup_gives_no_public_address_where_assistants_cannot_sign_in()
+    {
+        _policy.Setup(p => p.CheckAsync(_userId, _tenantId, true, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new McpAccess(McpAccessStatus.Allowed, true));
+
+        (await SetupAsync(Controller("Editor"))).PublicAddress.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Setup_says_only_that_assistants_are_off_while_the_flag_is()
+    {
+        _flags.Setup(f => f.IsEnabledAsync("mcp_server_enabled", It.IsAny<CancellationToken>())).ReturnsAsync(false);
+
+        (await SetupAsync(Controller("Editor", OAuthServerAddress.From("https://home.example.com", out _))))
+            .Should().BeEquivalentTo(new McpSetupDto());
+    }
+
+    [Theory]
+    [InlineData("Viewer", false)]
+    [InlineData("Editor", false)]
+    [InlineData("Admin", true)]
+    public async Task Only_an_admin_sees_what_anyone_elses_changed(string role, bool anyMember)
+    {
+        var id = Guid.NewGuid();
+        _tokens.Setup(t => t.ListChangesAsync(id, anyMember, It.IsAny<CancellationToken>())).ReturnsAsync([]);
+
+        (await Controller(role).Changes(id, CancellationToken.None)).Should().BeOfType<OkObjectResult>();
+        (await Controller(role).Changes(Guid.NewGuid(), CancellationToken.None)).Should().BeOfType<NotFoundObjectResult>();
+        _tokens.Verify(t => t.ListChangesAsync(It.IsAny<Guid>(), !anyMember, It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    private static async Task<McpSetupDto> SetupAsync(McpTokensController controller) =>
+        (await controller.Setup(CancellationToken.None)).Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<McpSetupDto>().Subject;
+
+    private McpTokensController Controller(string role, OAuthServerAddress? address = null) =>
+        new(_tokens.Object, _flags.Object, _policy.Object,
+            Mock.Of<ITenantProvider>(t => t.TenantId == _tenantId && t.UserId == _userId), NullLogger<McpTokensController>.Instance, address)
         {
             ControllerContext = new ControllerContext
             {

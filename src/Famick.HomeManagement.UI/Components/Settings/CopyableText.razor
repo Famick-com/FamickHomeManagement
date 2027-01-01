@@ -1,0 +1,44 @@
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+@inject ILocalizer L
+
+@* Text to paste somewhere else, exactly as shown. *@
+
+@if (MultiLine)
+{
+    <MudPaper Outlined="true" Class="d-flex align-start pa-3">
+        <pre class="flex-grow-1 ma-0" style="font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0">@Text</pre>
+        <MudIconButton Icon="@Icons.Material.Filled.ContentCopy" Size="Size.Small" aria-label="@L["common.copy"]" OnClick="CopyAsync" />
+    </MudPaper>
+}
+else
+{
+    <MudTextField Value="@Text" Label="@Label" Variant="Variant.Outlined" ReadOnly="true"
+                  Style="font-family: monospace" Adornment="Adornment.End"
+                  AdornmentIcon="@Icons.Material.Filled.ContentCopy" AdornmentAriaLabel="@L["common.copy"]"
+                  OnAdornmentClick="CopyAsync" />
+}
+
+@code {
+    [Parameter, EditorRequired] public string Text { get; set; } = string.Empty;
+    [Parameter] public string? Label { get; set; }
+    [Parameter] public bool MultiLine { get; set; }
+    [Parameter] public EventCallback Copied { get; set; }
+
+    private async Task CopyAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", Text);
+        }
+        catch (JSException)
+        {
+            // No clipboard outside a secure context (a self-hosted server over plain http), or permission refused.
+            // The text can still be selected by hand
+            Snackbar.Add(L["assistants.copyFailed"], Severity.Error);
+            return;
+        }
+        Snackbar.Add(L["common.copied"], Severity.Success);
+        await Copied.InvokeAsync();
+    }
+}

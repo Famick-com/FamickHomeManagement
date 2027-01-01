@@ -346,6 +346,8 @@ Each deployment model handles authentication differently:
   Write tools check input with the API's own validators (`ToolInput`) and call the services
   the controllers call, so a side effect a change needs (such as the reminder push) belongs in the service. Each
   records what it changed through `McpChangeLog`: ids only, in `mcp_changes`, cleared after 90 days when the household's next change is recorded. No tool deletes anything.
+  Members manage tokens and connections on Settings → AI assistants (`AiAssistants.razor`), which `api/v1/mcp-tokens/setup`
+  hides while the flag is off; a new write tool needs a line in its `KnownTools` and in `en.json`.
   A host must wire everything listed on `Famick.HomeManagement.Mcp.StartupExtensions`. Off unless the `mcp_server_enabled` flag is on.
 
 **OAuth server for assistants** (`AddOAuthServer`, in `Web.Shared/OAuth`): OpenIddict 7, off unless

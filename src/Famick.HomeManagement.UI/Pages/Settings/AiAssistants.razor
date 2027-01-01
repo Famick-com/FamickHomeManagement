@@ -1,0 +1,400 @@
+@page "/settings/assistants"
+@attribute [Authorize]
+@inject IApiClient ApiClient
+@inject ISnackbar Snackbar
+@inject ILocalizer L
+@inject IDialogService DialogService
+@inject NavigationManager Navigation
+@inject PlatformState PlatformState
+@inject AuthenticationStateProvider Authentication
+@using Famick.HomeManagement.Core.DTOs.Mcp
+@using Famick.HomeManagement.Core.Platform
+
+@* The AI assistants that can use the household: tokens members created, and connections assistants
+   made by having a member sign in. Members manage their own, and admins everyone's. Ending one takes
+   effect on its next request, since the server looks it up every time. *@
+
+<PageTitle>@L["assistants.title"] - @L["nav.settings"]</PageTitle>
+
+<MudContainer MaxWidth="MaxWidth.Large" Class="py-4">
+    <MudBreadcrumbs Items="_breadcrumbs" />
+
+    <div class="d-flex align-center flex-wrap gap-2 mb-2">
+        <MudText Typo="Typo.h4">@L["assistants.title"]</MudText>
+        <MudSpacer />
+        @if (CanConnect)
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" OnClick="CreateAsync">
+                @L["assistants.create.title"]
+            </MudButton>
+        }
+    </div>
+    <MudText Typo="Typo.body1" Color="Color.Secondary" Class="mb-4">@L["assistants.intro"]</MudText>
+
+    @if (_loading)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    }
+    else if (_setup == null || _items == null)
+    {
+        <MudAlert Severity="Severity.Error">@L["assistants.loadFailed"]</MudAlert>
+        <MudButton Variant="Variant.Text" Color="Color.Primary" Class="mt-2" OnClick="LoadAsync">@L["common.retry"]</MudButton>
+    }
+    else
+    {
+        @if (_platform == ServerPlatform.HomeAssistant)
+        {
+            <MudAlert Severity="Severity.Info" Class="mb-4">@L["assistants.homeAssistant"]</MudAlert>
+        }
+        else if (!_setup.PlanIncluded)
+        {
+            <MudAlert Severity="Severity.Warning" Class="mb-4">
+                @L["assistants.planNeeded"]
+                @if (_isAdmin)
+                {
+                    @* Served by the server rather than this app, so it is loaded rather than routed *@
+                    <MudLink Href="@BillingRoutes.Billing" Target="_top">@L["assistants.seePlans"]</MudLink>
+                }
+                else
+                {
+                    @L["assistants.askAdmin"]
+                }
+            </MudAlert>
+        }
+
+        @if (_items.Count == 0)
+        {
+            @if (CanConnect)
+            {
+                <MudText Color="Color.Secondary">@L["assistants.empty"]</MudText>
+            }
+        }
+        else
+        {
+            <MudTable T="McpAccessTokenDto" Items="_items" Hover="true" Dense="true" Breakpoint="Breakpoint.Sm" Elevation="1">
+                <HeaderContent>
+                    <MudTh>@L["assistants.name"]</MudTh>
+                    @if (_isAdmin)
+                    {
+                        <MudTh>@L["assistants.member"]</MudTh>
+                    }
+                    <MudTh>@L["assistants.access"]</MudTh>
+                    <MudTh>@L["assistants.created.date"]</MudTh>
+                    <MudTh>@L["assistants.lastUsed"]</MudTh>
+                    <MudTh>@L["assistants.expires"]</MudTh>
+                    <MudTh></MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="@L["assistants.name"]" Style="overflow-wrap: anywhere">
+                        @* One element, so the narrow layout keeps the two lines together *@
+                        <div>
+                            @context.Name
+                            <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block">
+                                @(context.IsConnection ? L["assistants.signedIn"] : L["assistants.tokenStarting", context.DisplayPrefix])
+                            </MudText>
+                        </div>
+                    </MudTd>
+                    @if (_isAdmin)
+                    {
+                        <MudTd DataLabel="@L["assistants.member"]">@(context.UserId == _userId ? L["common.you"] : context.UserName)</MudTd>
+                    }
+                    <MudTd DataLabel="@L["assistants.access"]">
+                        <div>
+                            @L[context.AllowWrite && !context.WriteBlockedByRole ? "assistants.readWrite" : "assistants.readOnly"]
+                            @if (context.WriteBlockedByRole)
+                            {
+                                <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block">@L["assistants.viewerNow"]</MudText>
+                            }
+                        </div>
+                    </MudTd>
+                    <MudTd DataLabel="@L["assistants.created.date"]">@context.CreatedAt.ToLocalTime().ToString("d")</MudTd>
+                    <MudTd DataLabel="@L["assistants.lastUsed"]">
+                        @(context.LastUsedAt is { } used ? used.ToLocalTime().ToString("g") : L["common.never"])
+                    </MudTd>
+                    <MudTd DataLabel="@L["assistants.expires"]">
+                        @if (context.IsExpired)
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Warning">@L["assistants.expired"]</MudChip>
+                        }
+                        else
+                        {
+                            @Expires(context)
+                        }
+                    </MudTd>
+                    <MudTd>
+                        <div class="d-flex flex-wrap justify-end">
+                            @if (context.AllowWrite)
+                            {
+                                <MudButton Variant="Variant.Text" Color="Color.Primary" Size="Size.Small"
+                                           OnClick="@(() => ToggleChangesAsync(context))">
+                                    @L[_open == context.Id ? "assistants.changes.hide" : "assistants.changes.show"]
+                                </MudButton>
+                            }
+                            <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small"
+                                       Disabled="@(_working == context.Id)" OnClick="@(() => RevokeAsync(context))">
+                                @L[context.IsConnection ? "assistants.disconnect.action" : "assistants.revoke.action"]
+                            </MudButton>
+                        </div>
+                    </MudTd>
+                </RowTemplate>
+                <ChildRowContent>
+                    @if (_open == context.Id)
+                    {
+                        <MudTr>
+                            <td colspan="@(_isAdmin ? 7 : 6)" class="pa-4">
+                                @if (_changesFailed)
+                                {
+                                    <MudText Typo="Typo.body2" Color="Color.Error">@L["assistants.changes.loadFailed"]</MudText>
+                                }
+                                else if (_changes == null)
+                                {
+                                    <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+                                }
+                                else if (_changes.Count == 0)
+                                {
+                                    <MudText Typo="Typo.body2" Color="Color.Secondary">@L["assistants.changes.none"]</MudText>
+                                }
+                                else
+                                {
+                                    <MudText Typo="Typo.subtitle2" Class="mb-1">@L["assistants.changes.title"]</MudText>
+                                    @foreach (var change in _changes)
+                                    {
+                                        <MudText Typo="Typo.body2" Style="overflow-wrap: anywhere">
+                                            @change.CreatedAt.ToLocalTime().ToString("g") · @Describe(change)
+                                        </MudText>
+                                    }
+                                }
+                            </td>
+                        </MudTr>
+                    }
+                </ChildRowContent>
+            </MudTable>
+        }
+
+        @if (CanConnect)
+        {
+            <MudText Typo="Typo.h5" Class="mt-8 mb-2">@L["assistants.setup.title"]</MudText>
+            @if (_setup.PublicAddress != null)
+            {
+                <MudText Typo="Typo.body1" Class="mb-3">@L["assistants.setup.intro"]</MudText>
+                <div class="mb-4" style="max-width: 640px">
+                    <CopyableText Label="@L["assistants.setup.address"]" Text="@Address" />
+                </div>
+            }
+            else
+            {
+                <MudAlert Severity="Severity.Info" Class="mb-4">
+                    @L["assistants.setup.homeOnly"]
+                    @if (_isAdmin)
+                    {
+                        @(" " + L["assistants.setup.homeOnlyAdmin"])
+                    }
+                </MudAlert>
+            }
+
+            <MudExpansionPanels MultiExpansion="true" Elevation="1">
+                @if (_setup.PublicAddress != null)
+                {
+                    <MudExpansionPanel Text="@L["assistants.setup.claude.title"]">
+                        <ol class="pl-6">
+                            <li>@L["assistants.setup.claude.open"]
+                                <MudLink Href="https://claude.ai/customize/connectors" Target="_blank" rel="noopener">claude.ai/customize/connectors</MudLink>
+                            </li>
+                            <li>@L["assistants.setup.claude.add"]</li>
+                            <li>@L["assistants.setup.claude.address"]</li>
+                            <li>@L["assistants.setup.claude.connect"]</li>
+                        </ol>
+                        <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mt-2">@L["assistants.setup.claude.team"]</MudText>
+                    </MudExpansionPanel>
+                    <MudExpansionPanel Text="@L["assistants.setup.chatgpt.title"]">
+                        <ol class="pl-6">
+                            <li>@L["assistants.setup.chatgpt.open"]</li>
+                            <li>@L["assistants.setup.chatgpt.address"]</li>
+                            <li>@L["assistants.setup.chatgpt.connect"]</li>
+                        </ol>
+                        <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mt-2">@L["assistants.setup.chatgpt.plans"]</MudText>
+                    </MudExpansionPanel>
+                }
+                <MudExpansionPanel Text="@L["assistants.setup.claudeCode.title"]">
+                    <MudText Typo="Typo.body2" Class="mb-3">@L["assistants.setup.claudeCode.token"]</MudText>
+                    <CopyableText Text="@AssistantSetup.ClaudeCodeCommand(Address, AssistantSetup.TokenPlaceholder)" MultiLine="true" />
+                </MudExpansionPanel>
+                <MudExpansionPanel Text="@L["assistants.setup.other.title"]">
+                    <MudText Typo="Typo.body2" Class="mb-3">@L["assistants.setup.other.token"]</MudText>
+                    <CopyableText Text="@AssistantSetup.JsonConfig(Address, AssistantSetup.TokenPlaceholder)" MultiLine="true" />
+                </MudExpansionPanel>
+            </MudExpansionPanels>
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-4">@L["assistants.sharedWarning"]</MudAlert>
+        }
+    }
+</MudContainer>
+
+@code {
+    public const string Route = "/settings/assistants";
+
+    /// <summary>Where the server says whether assistants are available, which decides if Settings links here.</summary>
+    public const string SetupEndpoint = "api/v1/mcp-tokens/setup";
+
+    private const string Endpoint = "api/v1/mcp-tokens";
+
+    private McpSetupDto? _setup;
+    private List<McpAccessTokenDto>? _items;
+    private ServerPlatform _platform;
+    private bool _isAdmin;
+    private Guid? _userId;
+    private bool _loading = true;
+    private Guid? _working;
+    private Guid? _open;
+    private List<McpChangeDto>? _changes;
+    private bool _changesFailed;
+    private List<BreadcrumbItem> _breadcrumbs = new();
+
+    // Home Assistant's own sign-in stands in front of the add-on, so nothing outside reaches it
+    private bool CanConnect => _setup is { Enabled: true, PlanIncluded: true } && _platform != ServerPlatform.HomeAssistant;
+
+    // Without a public address, the one this page was opened at, which reaches the server from here
+    private string Address => _setup?.PublicAddress ?? Navigation.ToAbsoluteUri("mcp").ToString();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _breadcrumbs = new()
+        {
+            new(L["nav.settings"], "/settings"),
+            new(L["assistants.title"], null!, disabled: true),
+        };
+        var user = (await Authentication.GetAuthenticationStateAsync()).User;
+        _isAdmin = user.IsInRole("Admin");
+        _userId = Guid.TryParse(user.FindFirst("sub")?.Value, out var id) ? id : null;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        try
+        {
+            _platform = await PlatformState.GetAsync();
+            var setup = await ApiClient.GetAsync<McpSetupDto>(SetupEndpoint);
+            _setup = setup.IsSuccess ? setup.Data : null;
+            if (_setup is { Enabled: false })
+            {
+                Navigation.NotFound();
+                return;
+            }
+
+            var items = await ApiClient.GetAsync<List<McpAccessTokenDto>>(_isAdmin ? $"{Endpoint}/household" : Endpoint);
+            _items = items.IsSuccess ? items.Data ?? [] : null;
+        }
+        catch (Exception ex) when (Unreachable(ex))
+        {
+            // Show the error with Retry rather than loading forever
+            _items = null;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task CreateAsync()
+    {
+        if (await CreateAssistantTokenDialog.ShowAsync(DialogService, L, Address, _setup!.MayAllowWrite))
+            await LoadAsync();
+    }
+
+    private async Task ToggleChangesAsync(McpAccessTokenDto item)
+    {
+        _changes = null;
+        _changesFailed = false;
+        if (_open == item.Id)
+        {
+            _open = null;
+            return;
+        }
+
+        _open = item.Id;
+        List<McpChangeDto>? changes = null;
+        try
+        {
+            var result = await ApiClient.GetAsync<List<McpChangeDto>>($"{Endpoint}/{item.Id}/changes");
+            changes = result.IsSuccess ? result.Data ?? [] : null;
+        }
+        catch (Exception ex) when (Unreachable(ex))
+        {
+        }
+
+        // Another row may have been opened while this one's were on the way
+        if (_open == item.Id)
+        {
+            _changes = changes;
+            _changesFailed = changes == null;
+        }
+    }
+
+    private async Task RevokeAsync(McpAccessTokenDto item)
+    {
+        if (_working != null)
+            return;
+
+        // Taken before asking, so a second click while the question is open is ignored
+        _working = item.Id;
+        var kind = item.IsConnection ? "disconnect" : "revoke";
+        ApiResult result;
+        try
+        {
+            var confirmed = await DialogService.ShowMessageBoxAsync(
+                L[$"assistants.{kind}.title"],
+                L[$"assistants.{kind}.confirm", item.Name],
+                yesText: L[$"assistants.{kind}.action"],
+                cancelText: L["common.cancel"]);
+            if (confirmed != true)
+                return;
+
+            result = await ApiClient.DeleteAsync($"{Endpoint}/{item.Id}");
+        }
+        catch (Exception ex) when (Unreachable(ex))
+        {
+            result = ApiResult.Failure(L["common.error"], 0);
+        }
+        finally
+        {
+            _working = null;
+        }
+
+        // Already gone, perhaps ended from another tab: the list catches up either way
+        if (result.IsSuccess || result.StatusCode == 404)
+        {
+            Snackbar.Add(L[$"assistants.{kind}.done"], Severity.Success);
+        }
+        else
+        {
+            Snackbar.Add(result.ErrorMessage ?? L["common.error"], Severity.Error);
+        }
+        await LoadAsync();
+    }
+
+    // A connection's date moves on whenever the assistant is used
+    private string Expires(McpAccessTokenDto item) => item.ExpiresAt?.ToLocalTime().ToString("d") switch
+    {
+        null => L["common.never"],
+        var date when item.IsConnection => L["assistants.expiresUnlessUsed", date],
+        var date => date
+    };
+
+    private string Describe(McpChangeDto change)
+    {
+        var known = KnownTools.Contains(change.Tool);
+        var what = known ? L[$"assistants.changes.tools.{change.Tool}"] : L["assistants.changes.tools.other"];
+        return string.IsNullOrWhiteSpace(change.RecordName) ? what : $"{what}: {change.RecordName}";
+    }
+
+    /// <summary>The tools that have a line of their own. A newer server's may not.</summary>
+    public static readonly IReadOnlySet<string> KnownTools = new HashSet<string>
+    {
+        "add_to_shopping_list", "check_off_shopping_item", "add_stock", "consume_stock", "mark_opened", "complete_chore",
+        "skip_chore", "add_todo", "complete_todo", "add_meal_to_plan", "create_calendar_event"
+    };
+
+    // The API client returns a result for every response; these mean there wasn't one
+    private static bool Unreachable(Exception ex) => ex is HttpRequestException or TaskCanceledException;
+}

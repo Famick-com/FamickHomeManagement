@@ -1,0 +1,210 @@
+@inject IApiClient ApiClient
+@inject IDialogService Dialogs
+@inject ILocalizer L
+@using Famick.HomeManagement.Core.DTOs.Mcp
+
+@* Creates a token for an assistant. The server keeps only a hash of it, so it is shown this once:
+   leaving before it's copied asks first. *@
+<NavigationLock OnBeforeInternalNavigation="OnBeforeInternalNavigation" ConfirmExternalNavigation="@HoldsUncopiedToken" />
+<MudDialog>
+    <DialogContent>
+        @if (_created == null)
+        {
+            <MudStack Spacing="4">
+                <MudTextField @bind-Value="_name" Label="@L["assistants.create.name"]" Variant="Variant.Outlined"
+                              MaxLength="100" Immediate="true" AutoFocus="true" HelperText="@L["assistants.create.nameHint"]" />
+                <MudSelect T="int" @bind-Value="_days" Label="@L["assistants.create.expires"]" Variant="Variant.Outlined">
+                    @foreach (var days in ExpiryChoices)
+                    {
+                        <MudSelectItem T="int" Value="@days">@L["assistants.create.expiresInDays", days]</MudSelectItem>
+                    }
+                    <MudSelectItem T="int" Value="@Never">@L["common.never"]</MudSelectItem>
+                </MudSelect>
+                @if (_days == Never)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true">@L["assistants.create.neverWarning"]</MudAlert>
+                }
+                <div>
+                    <MudText Typo="Typo.subtitle2">@L["connect.access"]</MudText>
+                    @if (MayAllowWrite)
+                    {
+                        <MudRadioGroup @bind-Value="_allowWrite">
+                            <MudStack Spacing="1">
+                                <MudRadio Value="@false" Color="Color.Primary" Dense="true">@L["connect.readOnly"]</MudRadio>
+                                <MudRadio Value="@true" Color="Color.Primary" Dense="true">@L["assistants.create.readWrite"]</MudRadio>
+                            </MudStack>
+                        </MudRadioGroup>
+                    }
+                    else
+                    {
+                        <MudText Typo="Typo.body1">@L["connect.readOnly"]</MudText>
+                        <MudText Typo="Typo.body2" Color="Color.Secondary">@L["assistants.create.viewerReadOnly"]</MudText>
+                    }
+                </div>
+                <MudAlert Severity="Severity.Info" Dense="true">@L["assistants.sharedWarning"]</MudAlert>
+                @if (_problem != null)
+                {
+                    <MudAlert Severity="Severity.Error" Dense="true">@_problem</MudAlert>
+                }
+            </MudStack>
+        }
+        else
+        {
+            <MudStack Spacing="4">
+                <MudAlert Severity="Severity.Warning" Dense="true">@L["assistants.created.onlyNow"]</MudAlert>
+                <CopyableText Label="@L["assistants.created.token"]" Text="@_created.Token" Copied="MarkCopied" />
+                <MudText Typo="Typo.subtitle2">@L["assistants.setup.claudeCode.title"]</MudText>
+                <MudText Typo="Typo.body2">@L["assistants.setup.claudeCode.run"]</MudText>
+                <CopyableText Text="@AssistantSetup.ClaudeCodeCommand(Address, _created.Token)" MultiLine="true" Copied="MarkCopied" />
+                <MudText Typo="Typo.subtitle2">@L["assistants.setup.other.title"]</MudText>
+                <MudText Typo="Typo.body2">@L["assistants.setup.other.config"]</MudText>
+                <CopyableText Text="@AssistantSetup.JsonConfig(Address, _created.Token)" MultiLine="true" Copied="MarkCopied" />
+            </MudStack>
+        }
+    </DialogContent>
+    <DialogActions>
+        @if (_created == null)
+        {
+            <MudButton OnClick="Close" Disabled="@_busy">@L["common.cancel"]</MudButton>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="CreateAsync"
+                       Disabled="@(_busy || string.IsNullOrWhiteSpace(_name))">
+                @L["assistants.create.create"]
+            </MudButton>
+        }
+        else
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Close">@L["assistants.created.done"]</MudButton>
+        }
+    </DialogActions>
+</MudDialog>
+
+@code {
+    private const int Never = 0;
+    private static readonly int[] ExpiryChoices = [30, 90, 365];
+
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = null!;
+
+    /// <summary>Where the assistant connects.</summary>
+    [Parameter, EditorRequired] public string Address { get; set; } = string.Empty;
+
+    [Parameter] public bool MayAllowWrite { get; set; }
+
+    private string _name = string.Empty;
+    private int _days = 90;
+    private bool _allowWrite;
+    private string? _problem;
+    private bool _busy;
+    private CreatedMcpAccessTokenDto? _created;
+    private bool _copied;
+
+    // The member already answered, or a leave question is open
+    private bool _leaving;
+    private bool _asking;
+
+    private bool HoldsUncopiedToken => _created != null && !_copied;
+
+    /// <summary>Opens the dialog, and says once it has closed whether a token was created.</summary>
+    public static async Task<bool> ShowAsync(IDialogService dialogs, ILocalizer l, string address, bool mayAllowWrite)
+    {
+        var parameters = new DialogParameters<CreateAssistantTokenDialog>
+        {
+            { x => x.Address, address },
+            { x => x.MayAllowWrite, mayAllowWrite }
+        };
+        // A click outside, Escape or going back a page would lose a token that can't be shown again
+        var options = new DialogOptions
+        {
+            MaxWidth = MaxWidth.Small, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false, CloseOnNavigation = false
+        };
+        var dialog = await dialogs.ShowAsync<CreateAssistantTokenDialog>(l["assistants.create.title"], parameters, options);
+        return await dialog.Result is { Canceled: false };
+    }
+
+    // A step-up prompt may come first: the token outlasts the member's sign-in
+    private async Task CreateAsync()
+    {
+        if (_busy)
+            return;
+
+        _busy = true;
+        _problem = null;
+        try
+        {
+            var result = await ApiClient.PostAsync<CreateMcpAccessTokenRequest, CreatedMcpAccessTokenDto>(
+                "api/v1/mcp-tokens", new CreateMcpAccessTokenRequest
+                {
+                    Name = _name.Trim(),
+                    AllowWrite = MayAllowWrite && _allowWrite,
+                    ExpiresInDays = _days == Never ? null : _days,
+                    NeverExpires = _days == Never
+                });
+            if (result.IsSuccess && result.Data != null)
+            {
+                _created = result.Data;
+                await MudDialog.SetTitleAsync(L["assistants.created.title"]);
+            }
+            else
+            {
+                _problem = result.ErrorCode == "STEP_UP_REQUIRED"
+                    ? L["assistants.create.confirmToCreate"]
+                    : result.ErrorMessage ?? L["common.error"];
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            _problem = L["common.error"];
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void MarkCopied() => _copied = true;
+
+    private async Task Close()
+    {
+        if (await CanLeaveAsync())
+            CloseDialog();
+    }
+
+    private void CloseDialog()
+    {
+        _leaving = true;
+        MudDialog.Close(_created == null ? DialogResult.Cancel() : DialogResult.Ok(true));
+    }
+
+    private async Task OnBeforeInternalNavigation(LocationChangingContext context)
+    {
+        if (_leaving)
+            return;
+
+        if (await CanLeaveAsync())
+            CloseDialog();
+        else
+            context.PreventNavigation();
+    }
+
+    private async Task<bool> CanLeaveAsync()
+    {
+        if (_busy || _asking)
+            return false;
+
+        if (!HoldsUncopiedToken)
+            return true;
+
+        _asking = true;
+        try
+        {
+            return await Dialogs.ShowMessageBoxAsync(
+                L["assistants.created.leaveTitle"],
+                L["assistants.created.leaveConfirm"],
+                yesText: L["common.close"],
+                cancelText: L["common.cancel"]) == true;
+        }
+        finally
+        {
+            _asking = false;
+        }
+    }
+}

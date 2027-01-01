@@ -134,6 +134,100 @@ public class McpAccessTokenServiceTests
     }
 
     [Theory]
+    [InlineData(Role.Viewer, true)]
+    [InlineData(Role.Editor, false)]
+    public async Task The_list_says_when_a_token_cannot_make_changes_because_of_the_members_role(Role role, bool blocked)
+    {
+        var member = await _seed.HouseholdAsync();
+        await _seed.TokenAsync(member, allowWrite: true);
+        await _seed.ChangeAsync(db => db.UserRoles.IgnoreQueryFilters().Where(r => r.UserId == member.UserId)
+            .ExecuteUpdateAsync(r => r.SetProperty(x => x.Role, role)));
+
+        (await _seed.Tokens(member).ListOwnAsync()).Should().ContainSingle(t => t.AllowWrite && t.WriteBlockedByRole == blocked);
+    }
+
+    [Fact]
+    public async Task Changes_are_listed_newest_first_by_what_they_changed_for_the_member_and_admins()
+    {
+        var member = await _seed.HouseholdAsync();
+        var admin = await _seed.MemberAsync(member.TenantId, Role.Admin);
+        var outsider = await _seed.HouseholdAsync(role: Role.Admin);
+        var used = (await _seed.TokenAsync(member, allowWrite: true)).Details.Id;
+        var other = (await _seed.TokenAsync(member, allowWrite: true)).Details.Id;
+        var todo = new TodoItem
+        {
+            Id = Guid.NewGuid(), TenantId = member.TenantId, TaskType = TaskType.Other, DateEntered = DateTime.UtcNow, Reason = "", Description = "Fix the gate"
+        };
+        // As the app adds one for a product to review: only a reason
+        var review = new TodoItem
+        {
+            Id = Guid.NewGuid(), TenantId = member.TenantId, TaskType = TaskType.Other, DateEntered = DateTime.UtcNow, Reason = "Review product: Tea"
+        };
+        // Another household's record is never named, whatever a change points at
+        var theirs = new TodoItem
+        {
+            Id = Guid.NewGuid(), TenantId = outsider.TenantId, TaskType = TaskType.Other, DateEntered = DateTime.UtcNow, Reason = "", Description = "Secret"
+        };
+        Guid milk = default;
+        await _seed.ChangeAsync(async db =>
+        {
+            milk = new Shelf(db, member.TenantId).Product("Milk").Id;
+            var type = new MealType { Id = Guid.NewGuid(), TenantId = member.TenantId, Name = "Dinner" };
+            var plan = new MealPlan { Id = Guid.NewGuid(), TenantId = member.TenantId, WeekStartDate = new DateOnly(2026, 12, 28) };
+            var dinner = new MealPlanEntry { Id = Guid.NewGuid(), MealPlan = plan, MealType = type, InlineNote = "Leftovers" };
+            var list = await db.ShoppingLists.FirstAsync(l => l.TenantId == member.TenantId);
+            var item = new ShoppingListItem { Id = Guid.NewGuid(), TenantId = member.TenantId, ShoppingListId = list.Id, ProductId = milk, Amount = 1 };
+            var chore = new Chore { Id = Guid.NewGuid(), TenantId = member.TenantId, Name = "Vacuum", PeriodType = "manually" };
+            var party = new CalendarEvent
+            {
+                Id = Guid.NewGuid(), TenantId = member.TenantId, Title = "Party", CreatedByUserId = member.UserId,
+                StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow.AddHours(1)
+            };
+            db.AddRange(todo, review, theirs, type, plan, dinner, item, chore, party);
+            // Saving stamps the time, so it's set afterwards
+            McpChange[] changes =
+            [
+                Change("create_calendar_event", nameof(CalendarEvent), party.Id, 1),
+                Change("complete_chore", nameof(Chore), chore.Id, 2),
+                Change("add_to_shopping_list", nameof(ShoppingListItem), item.Id, 3),
+                Change("add_meal_to_plan", nameof(MealPlanEntry), dinner.Id, 4),
+                Change("add_stock", nameof(Product), milk, 5),
+                Change("add_todo", nameof(TodoItem), todo.Id, 6),
+                Change("add_todo", nameof(TodoItem), Guid.NewGuid(), 7),
+                Change("add_todo", nameof(TodoItem), theirs.Id, 8),
+                Change("complete_todo", nameof(TodoItem), review.Id, 9)
+            ];
+            var times = changes.ToDictionary(c => c.Id, c => c.CreatedAt);
+            db.AddRange(changes);
+            await db.SaveChangesAsync();
+            foreach (var (id, at) in times)
+            {
+                await db.McpChanges.IgnoreQueryFilters().Where(c => c.Id == id)
+                    .ExecuteUpdateAsync(u => u.SetProperty(c => c.CreatedAt, at));
+            }
+        });
+
+        var changes = await _seed.Tokens(member).ListChangesAsync(used, anyMember: false);
+        changes!.Select(c => (c.Tool, c.RecordName)).Should().Equal(
+            ("create_calendar_event", "Party"), ("complete_chore", "Vacuum"), ("add_to_shopping_list", "Milk"),
+            ("add_meal_to_plan", "Leftovers"), ("add_stock", "Milk"), ("add_todo", "Fix the gate"), ("add_todo", null), ("add_todo", null),
+            ("complete_todo", "Review product: Tea"));
+        (await _seed.Tokens(member).ListChangesAsync(other, anyMember: false)).Should().BeEmpty();
+
+        (await _seed.Tokens(admin).ListChangesAsync(used, anyMember: true)).Should().HaveCount(9);
+        (await _seed.Tokens(admin).ListChangesAsync(used, anyMember: false)).Should().BeNull();
+        (await _seed.Tokens(outsider).ListChangesAsync(used, anyMember: true)).Should().BeNull();
+        await _seed.Tokens(member).RevokeAsync(used, anyMember: false);
+        (await _seed.Tokens(member).ListChangesAsync(used, anyMember: false)).Should().BeNull();
+
+        McpChange Change(string tool, string recordType, Guid recordId, int minutesAgo) => new()
+        {
+            Id = Guid.NewGuid(), TenantId = member.TenantId, UserId = member.UserId, CredentialId = used, Tool = tool,
+            RecordType = recordType, RecordId = recordId, CreatedAt = DateTime.UtcNow.AddMinutes(-minutesAgo)
+        };
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(0)] // The same second, so it could have ended after the session began
     public async Task A_session_that_has_ended_leaves_no_token_behind(int endedAfter)
