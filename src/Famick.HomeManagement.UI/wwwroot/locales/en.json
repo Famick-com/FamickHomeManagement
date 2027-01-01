@@ -3225,8 +3225,8 @@
       },
       "chatgpt": {
         "title": "ChatGPT",
-        "open": "In ChatGPT's settings on the web, open Apps or Connectors, turn on developer mode under the advanced settings, and create an app.",
-        "address": "Paste the address above and choose OAuth for signing in.",
+        "open": "In ChatGPT on the web, open Plugins, which may be in Settings under Integrations. Choose the plus button or Browse, then the option to add a custom MCP server.",
+        "address": "Name it Famick, paste the address above as the server URL, and set Authentication to OAuth.",
         "connect": "Connect it, sign in to Famick, and pick what ChatGPT can do.",
         "plans": "OpenAI decides which ChatGPT plans can add an app this way, and whether it can make changes."
       },

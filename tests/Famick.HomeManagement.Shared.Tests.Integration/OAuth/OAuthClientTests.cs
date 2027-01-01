@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using OpenIddict.Abstractions;
 using Xunit;
 
 namespace Famick.HomeManagement.Shared.Tests.Integration.OAuth;
@@ -82,6 +83,9 @@ public partial class OAuthServerTests
     [InlineData("""{"client_id":"$ID","redirect_uris":["http://assistant.example/callback",7,null]}""")]
     [InlineData("""{"client_id":"$ID","redirect_uris":["https://assistant.example/callback"],"client_secret":"x"}""")]
     [InlineData("""{"client_id":"$ID","redirect_uris":["https://assistant.example/callback"],"token_endpoint_auth_method":"private_key_jwt"}""")]
+    [InlineData("""{"client_id":"$ID","redirect_uris":["https://assistant.example/callback"],"token_endpoint_auth_method":"private_key_jwt","token_endpoint_auth_methods_supported":["private_key_jwt",7,null]}""")]
+    [InlineData("""{"client_id":"$ID","redirect_uris":["https://assistant.example/callback"],"token_endpoint_auth_method":"private_key_jwt","token_endpoint_auth_methods_supported":"none"}""")]
+    [InlineData("""{"client_id":"$ID","redirect_uris":["https://assistant.example/callback"],"token_endpoint_auth_methods_supported":["private_key_jwt"]}""")]
     [InlineData("""{"client_id":"\ud800","redirect_uris":["https://assistant.example/callback"]}""")]
     [InlineData("""{"client_id":"$ID","redirect_uris":["\ud800"]}""")]
     [InlineData("""["$ID"]""")]
@@ -93,6 +97,46 @@ public partial class OAuthServerTests
 
         await ShouldRefuseAsync(_documentId);
         (await KnownAsync(_documentId)).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("""{"client_id":"$ID","redirect_uris":["https://assistant.example/callback"]}""")]
+    [InlineData("""{"client_id":"$ID","redirect_uris":["https://assistant.example/callback"],"token_endpoint_auth_methods_supported":"private_key_jwt"}""")]
+    [InlineData("""{"client_id":"$ID","redirect_uris":["https://assistant.example/callback"],"token_endpoint_auth_method":"none","token_endpoint_auth_methods_supported":["private_key_jwt"]}""")]
+    public async Task A_document_that_leaves_room_for_PKCE_alone_is_accepted(string document)
+    {
+        Publish(_documentId, document.Replace("$ID", _documentId));
+
+        (await GetAsync(Authorize(("client_id", _documentId)))).StatusCode.Should().Be(HttpStatusCode.Redirect);
+    }
+
+    /// <summary>The way ChatGPT's document is written.</summary>
+    [Fact]
+    public async Task A_client_that_prefers_signed_assertions_connects_without_one()
+    {
+        Publish(_documentId, JsonSerializer.Serialize(new
+        {
+            client_id = _documentId,
+            client_name = "Document assistant",
+            redirect_uris = new[] { Callback },
+            token_endpoint_auth_method = "private_key_jwt",
+            token_endpoint_auth_methods_supported = new[] { "none", "private_key_jwt" },
+            token_endpoint_auth_signing_alg = "RS256",
+            jwks_uri = "https://assistant.example/jwks.json",
+            grant_types = new[] { "authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer" }
+        }));
+        var code = await CodeAsync(await SeedMemberAsync(), changes: ("client_id", _documentId));
+
+        // An assertion nobody checks must not pass for proof
+        (await ExchangeAsync(code, ("client_id", _documentId),
+            ("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"),
+            ("client_assertion", "e30.e30.c2ln"))).Status.Should().Be(HttpStatusCode.Unauthorized);
+
+        var tokens = await ExchangeAsync(code, ("client_id", _documentId));
+        tokens.Status.Should().Be(HttpStatusCode.OK);
+        (await PostAsync("/oauth/token", ("grant_type", "refresh_token"), ("client_id", _documentId),
+            ("refresh_token", tokens["refresh_token"]))).Status.Should().Be(HttpStatusCode.OK);
+        (await KnownAsync(_documentId))!.ClientType.Should().Be(OpenIddictConstants.ClientTypes.Public);
     }
 
     [Fact]

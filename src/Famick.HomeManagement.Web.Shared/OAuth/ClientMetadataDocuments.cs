@@ -202,10 +202,8 @@ internal sealed class ClientMetadataDocuments(
             throw new InvalidDocumentException("The client's metadata document is for another client_id.");
         }
 
-        // A public document can't hold a secret, and signed assertions aren't supported
-        if (document.TryGetProperty("client_secret", out _)
-            || (document.TryGetProperty("token_endpoint_auth_method", out _)
-                && Text(document, "token_endpoint_auth_method") != ClientAuthenticationMethods.None))
+        // A public document can't hold a secret
+        if (document.TryGetProperty("client_secret", out _) || !CanUsePkceAlone(document))
         {
             throw new InvalidDocumentException("The client's metadata document asks for an unsupported token_endpoint_auth_method.");
         }
@@ -225,6 +223,24 @@ internal sealed class ClientMetadataDocuments(
         return descriptor.RedirectUris.Count > 0
             ? descriptor
             : throw new InvalidDocumentException("The client's metadata document lists no usable redirect_uris.");
+    }
+
+    /// <summary>
+    /// Whether the client can do without proof of its own beyond PKCE. Signed assertions aren't supported, but a
+    /// client that prefers them may list this way too, and then picks the one it shares with this server's metadata.
+    /// </summary>
+    private static bool CanUsePkceAlone(JsonElement document)
+    {
+        if (document.TryGetProperty("token_endpoint_auth_methods_supported", out var supported)
+            && supported.ValueKind == JsonValueKind.Array
+            && supported.EnumerateArray().Any(m => m.ValueKind == JsonValueKind.String && m.ValueEquals(ClientAuthenticationMethods.None)))
+        {
+            return true;
+        }
+
+        return !document.TryGetProperty("token_endpoint_auth_method", out _)
+            ? supported.ValueKind != JsonValueKind.Array
+            : Text(document, "token_endpoint_auth_method") == ClientAuthenticationMethods.None;
     }
 
     /// <summary>A website, or an app listening on the member's own computer.</summary>
